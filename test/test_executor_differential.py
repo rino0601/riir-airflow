@@ -1,5 +1,6 @@
 """Verify ASGI executor task retries against Airflow 3.4 SQLite state transitions."""
 
+import json
 import os
 import signal
 import socket
@@ -9,10 +10,13 @@ import sys
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from uuid import UUID
 
 import airflow
 import httpx
 import pytest
+from riir_airflow import _lowlevel, _task_runtime
 
 from ._compat import BASELINE_AIRFLOW_VERSION
 
@@ -185,3 +189,160 @@ def test_asgi_executor_retry_keeps_airflow_states(tmp_path, migrated_db_factory)
         ["1", "2"],
     )
     assert states == expected
+
+
+_NATIVE_CHILD = """\
+import sys
+
+from riir_airflow import _lowlevel
+
+assert _lowlevel.register_attempt(sys.argv[1], sys.argv[2])
+print('ready', flush=True)
+sys.stdin.buffer.read(1)
+"""
+
+
+def _seed_native_attempt(database, run_id, generation, state):
+    attempt = "64a72def22874711a9ee11aa441121f4"
+    now = "2026-01-01 00:00:00.000000"
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "INSERT INTO dag (dag_id, is_paused, is_stale, bundle_name, timetable_type, "
+            "partition_mapper_info, owners, max_active_tasks, max_active_runs, "
+            "max_consecutive_failed_dag_runs, has_task_concurrency_limits) "
+            "VALUES ('native_probe', 0, 0, 'bundle', 'CronTriggerTimetable', '', "
+            "'owner', 1, 1, 0, 0)"
+        )
+        db.execute(
+            "INSERT INTO dag_run (dag_id, run_id, state, run_type, run_after) "
+            "VALUES ('native_probe', ?, 'running', 'manual', ?)",
+            (run_id, now),
+        )
+        db.execute(
+            "INSERT INTO job (id, job_type, state, latest_heartbeat) "
+            "VALUES (1, 'SchedulerJob', 'failed', ?)",
+            (now,),
+        )
+        db.execute(
+            "INSERT INTO task_instance (id, task_id, dag_id, run_id, try_number, "
+            "working_set, state, pool, pool_slots, queue, priority_weight, operator, "
+            "queued_by_job_id, external_executor_id, start_date, updated_at) "
+            "VALUES (?, 'work', 'native_probe', ?, 1, 1, ?, 'default_pool', 1, "
+            "'default', 1, 'PythonOperator', 1, ?, ?, ?)",
+            (attempt, run_id, state, generation, now, now),
+        )
+        db.execute(
+            "INSERT INTO log (dttm, event, task_instance_id, task_id, dag_id, run_id, "
+            "map_index, try_number, extra) "
+            "VALUES (?, 'queued', ?, 'work', 'native_probe', ?, -1, 1, ?)",
+            (
+                now,
+                attempt,
+                run_id,
+                json.dumps({"executor_id": generation, "job_id": 1}),
+            ),
+        )
+    return attempt
+
+
+def _current_supervisor_identity(database, generation, attempt):
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text()
+    start = Path(f"/proc/{os.getpid()}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "UPDATE log SET extra = json_set(extra, '$.boot_id', ?, '$.process_start', ?) "
+            "WHERE task_instance_id = ? AND event = 'queued' "
+            "AND json_extract(extra, '$.executor_id') = ?",
+            (boot, start, attempt, generation),
+        )
+
+
+def _outcome(database, generation, attempt, state):
+    workload = SimpleNamespace(
+        token="native-recovery-test-token",
+        ti=SimpleNamespace(id=UUID(hex=attempt)),
+    )
+    with _task_runtime.OutcomeClient(
+        str(database), generation, workload, "http://127.0.0.1:1/execution/"
+    ) as client:
+        return client._outcome(
+            "PATCH",
+            client.state_path,
+            json.dumps({"state": state, "end_date": "2026-01-01T00:00:01Z"}),
+        )
+
+
+def test_native_outcome_receipt_fences_duplicate_and_stale_reports(
+    tmp_path, migrated_db_factory
+):
+    database = migrated_db_factory.prepare(tmp_path / "fence", {})
+    generation = "native-fence-generation"
+    attempt = _seed_native_attempt(database, "fence", generation, "running")
+    _current_supervisor_identity(database, generation, attempt)
+
+    assert _outcome(database, generation, attempt, "success") == 204
+    assert _outcome(database, generation, attempt, "success") == 204
+    assert _outcome(database, generation, attempt, "failed") == 409
+    assert _outcome(database, "stale-generation", attempt, "success") == 409
+
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute(
+            "SELECT state FROM task_instance WHERE id = ?", (attempt,)
+        ).fetchone() == ("success",)
+        assert db.execute(
+            "SELECT count(*) FROM log WHERE task_instance_id = ? AND event = 'success' "
+            "AND json_extract(extra, '$.executor_id') = ?",
+            (attempt, generation),
+        ).fetchone() == (1,)
+
+
+def test_native_recovery_keeps_live_group_and_fences_late_report(
+    tmp_path, migrated_db_factory
+):
+    database = migrated_db_factory.prepare(tmp_path / "recovery", {})
+    generation = "native-recovery-generation"
+    attempt = _seed_native_attempt(database, "recovery", generation, "queued")
+    native = _lowlevel.NativeScheduler(str(database))
+    stale_before = "2000-01-01 00:00:00.000000"
+    child = subprocess.Popen(
+        [sys.executable, "-c", _NATIVE_CHILD, str(database), generation],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    )
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        assert native.recover_queued_workloads(object(), 2, 1, stale_before) == 0
+        with closing(sqlite3.connect(database)) as db:
+            assert db.execute(
+                "SELECT state, external_executor_id, queued_by_job_id "
+                "FROM task_instance WHERE id = ?",
+                (attempt,),
+            ).fetchone() == ("queued", generation, 1)
+            assert db.execute(
+                "SELECT count(*) FROM log WHERE task_instance_id = ? AND event = 'queued'",
+                (attempt,),
+            ).fetchone() == (1,)
+    finally:
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        child.wait(timeout=10)
+
+    assert native.recover_queued_workloads(object(), 2, 1, stale_before) == 0
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute(
+            "SELECT state, external_executor_id, queued_by_job_id "
+            "FROM task_instance WHERE id = ?",
+            (attempt,),
+        ).fetchone() == ("scheduled", None, None)
+
+    _current_supervisor_identity(database, generation, attempt)
+    assert _outcome(database, generation, attempt, "success") == 409
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute(
+            "SELECT count(*) FROM log WHERE task_instance_id = ? AND event = 'success'",
+            (attempt,),
+        ).fetchone() == (0,)

@@ -105,7 +105,7 @@ def test_native_scheduler_evaluates_task_dependencies(admission_probe, mode):
     "mode",
     [
         f"{case}-{owner}"
-        for case in ("failure", "skip", "partial")
+        for case in ("failure", "skip", "partial", "blocked")
         for owner in ("native", "fallback")
     ],
 )

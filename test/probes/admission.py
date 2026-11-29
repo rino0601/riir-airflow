@@ -741,7 +741,7 @@ def dependency_propagation(mode):
             settled = (states(), run_state())
             iteration(runner)
             assert (states(), run_state()) == settled
-        else:
+        elif case == "partial":
             mark("root", "failed")
             mark("left", "upstream_failed")
             future = (timezone.utcnow() + timedelta(hours=1)).strftime(
@@ -759,6 +759,48 @@ def dependency_propagation(mode):
             assert exceeds() == 1
             iteration(runner)
             assert states()["right"] == "upstream_failed", states()
+            if run_state()[0] == "running":
+                iteration(runner)
+            assert run_state()[0] == "failed" and run_state()[1] is not None, (
+                run_state(),
+                states(),
+            )
+            assert exceeds() == 0
+            settled = (states(), run_state())
+            iteration(runner)
+            assert (states(), run_state()) == settled, (
+                (states(), run_state()),
+                settled,
+            )
+        else:
+            mark("root", "failed")
+            future = (timezone.utcnow() + timedelta(hours=1)).strftime(
+                "%Y-%m-%d %H:%M:%S.%f"
+            )
+            mark("left", "up_for_retry", future)
+            iteration(runner)
+            tick1 = states()
+            assert tick1["root"] == "failed", tick1
+            assert tick1["left"] == "up_for_retry", tick1
+            assert tick1["right"] == "upstream_failed", tick1
+            assert tick1["leaf"] in {None, "upstream_failed"}, tick1
+            assert run_state() == ("running", None), run_state()
+            iteration(runner)
+            tick2 = states()
+            assert tick2["root"] == "failed", tick2
+            assert tick2["left"] == "up_for_retry", tick2
+            assert tick2["right"] == "upstream_failed", tick2
+            assert tick2["leaf"] == "upstream_failed", tick2
+            assert run_state() == ("running", None), run_state()
+            iteration(runner)
+            assert states() == {
+                "root": "failed",
+                "left": "upstream_failed",
+                "right": "upstream_failed",
+                "leaf": "upstream_failed",
+            }, states()
+            if run_state()[0] == "running":
+                iteration(runner)
             assert run_state()[0] == "failed" and run_state()[1] is not None, (
                 run_state(),
                 states(),

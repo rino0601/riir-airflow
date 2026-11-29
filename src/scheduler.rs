@@ -959,65 +959,153 @@ impl NativeScheduler {
                 delegate.push(run_id);
                 continue;
             }
-            let premature_only = propagatable.is_empty();
-            let propagation_candidates = if premature_only {
-                premature
-            } else {
-                propagatable
-            };
-            let mut propagated = HashSet::new();
-            for (id, task_id) in propagation_candidates {
-                let parents = &graph.upstreams[&task_id];
-                let failed = parents.iter().any(|parent| {
+            let propagatable_progress = propagatable.iter().any(|(_, task_id)| {
+                let parents = &graph.upstreams[task_id];
+                parents.iter().any(|parent| {
                     matches!(
                         ti_states.get(parent).and_then(|state| state.as_deref()),
-                        Some("failed" | "upstream_failed")
+                        Some("failed" | "upstream_failed" | "skipped")
                     )
-                });
-                let skipped = parents.iter().any(|parent| {
-                    ti_states.get(parent).and_then(|state| state.as_deref()) == Some("skipped")
-                });
-                let Some(state) = (if failed {
-                    Some("upstream_failed")
-                } else if skipped {
-                    Some("skipped")
-                } else {
-                    None
-                }) else {
-                    continue;
-                };
-                let updated = match transaction.execute(
-                    "UPDATE task_instance AS t
-                     SET state = ?1, start_date = coalesce(t.start_date, ?2),
-                         end_date = coalesce(t.end_date, ?2),
-                         duration = (julianday(coalesce(t.end_date, ?2))
-                             - julianday(coalesce(t.start_date, ?2))) * 86400.0,
-                         retry_reason = NULL, retry_delay_override = NULL,
-                         retry_at = NULL, updated_at = ?2
-                      WHERE t.id = ?3 AND t.working_set IS TRUE
-                          AND (t.state IS NULL OR t.state = 'up_for_retry')
-                          AND EXISTS (
-
-                             SELECT 1 FROM dag_run AS r
-                             WHERE r.id = ?4 AND r.state = 'running'
-                                 AND r.dag_id = t.dag_id AND r.run_id = t.run_id
-                         )",
-                    params![state, now, id, run_id],
-                ) {
-                    Ok(updated) => updated,
-                    Err(error) if is_busy(&error) => return Ok(None),
-                    Err(error) => return Err(sql_error(error)),
-                };
-                if updated != 1 {
-                    return Ok(None);
+                })
+            });
+            let premature_only = propagatable.is_empty() || !propagatable_progress;
+            if premature_only {
+                let mut propagation_candidates = propagatable.clone();
+                propagation_candidates.extend(premature);
+                let mut changed = true;
+                while changed {
+                    changed = false;
+                    for (id, task_id) in &propagation_candidates {
+                        if ti_states
+                            .get(task_id)
+                            .and_then(|state| state.as_deref())
+                            .is_some_and(|state| {
+                                matches!(
+                                    state,
+                                    "success" | "failed" | "upstream_failed" | "skipped"
+                                )
+                            })
+                        {
+                            continue;
+                        }
+                        let parents = &graph.upstreams[task_id];
+                        let failed = parents.iter().any(|parent| {
+                            matches!(
+                                ti_states.get(parent).and_then(|state| state.as_deref()),
+                                Some("failed" | "upstream_failed")
+                            )
+                        });
+                        let skipped = !failed
+                            && parents.iter().all(|parent| {
+                                matches!(
+                                    ti_states.get(parent).and_then(|state| state.as_deref()),
+                                    Some("success" | "skipped")
+                                )
+                            })
+                            && parents.iter().any(|parent| {
+                                ti_states.get(parent).and_then(|state| state.as_deref())
+                                    == Some("skipped")
+                            });
+                        let Some(state) = (if failed {
+                            Some("upstream_failed")
+                        } else if skipped {
+                            Some("skipped")
+                        } else {
+                            None
+                        }) else {
+                            continue;
+                        };
+                        let updated = match transaction.execute(
+                            "UPDATE task_instance AS t
+                             SET state = ?1, start_date = coalesce(t.start_date, ?2),
+                                 end_date = coalesce(t.end_date, ?2),
+                                 duration = (julianday(coalesce(t.end_date, ?2))
+                                     - julianday(coalesce(t.start_date, ?2))) * 86400.0,
+                                 retry_reason = NULL, retry_delay_override = NULL,
+                                 retry_at = NULL, updated_at = ?2
+                              WHERE t.id = ?3 AND t.working_set IS TRUE
+                                  AND (t.state IS NULL OR t.state = 'up_for_retry')
+                                  AND EXISTS (
+                                     SELECT 1 FROM dag_run AS r
+                                     WHERE r.id = ?4 AND r.state = 'running'
+                                         AND r.dag_id = t.dag_id AND r.run_id = t.run_id
+                                 )",
+                            params![state, now, id, run_id],
+                        ) {
+                            Ok(updated) => updated,
+                            Err(error) if is_busy(&error) => return Ok(None),
+                            Err(error) => return Err(sql_error(error)),
+                        };
+                        if updated != 1 {
+                            return Ok(None);
+                        }
+                        ti_states.insert(task_id.clone(), Some(state.to_string()));
+                        match state {
+                            "upstream_failed" => {
+                                failed_states.insert(task_id.clone());
+                                success_states.remove(task_id);
+                            }
+                            "skipped" => {
+                                success_states.insert(task_id.clone());
+                                failed_states.remove(task_id);
+                            }
+                            _ => {}
+                        }
+                        unfinished_ids.remove(id);
+                        changed = true;
+                    }
                 }
-                propagated.insert(id);
-            }
-            if premature_only
-                && !unfinished_ids.is_empty()
-                && unfinished_ids.iter().all(|id| propagated.contains(id))
-            {
-                finished = true;
+                if unfinished_ids.is_empty() {
+                    finished = true;
+                }
+            } else {
+                let mut propagated = HashSet::new();
+                for (id, task_id) in propagatable {
+                    let parents = &graph.upstreams[&task_id];
+                    let failed = parents.iter().any(|parent| {
+                        matches!(
+                            ti_states.get(parent).and_then(|state| state.as_deref()),
+                            Some("failed" | "upstream_failed")
+                        )
+                    });
+                    let skipped = parents.iter().any(|parent| {
+                        ti_states.get(parent).and_then(|state| state.as_deref()) == Some("skipped")
+                    });
+                    let Some(state) = (if failed {
+                        Some("upstream_failed")
+                    } else if skipped {
+                        Some("skipped")
+                    } else {
+                        None
+                    }) else {
+                        continue;
+                    };
+                    let updated = match transaction.execute(
+                        "UPDATE task_instance AS t
+                         SET state = ?1, start_date = coalesce(t.start_date, ?2),
+                             end_date = coalesce(t.end_date, ?2),
+                             duration = (julianday(coalesce(t.end_date, ?2))
+                                 - julianday(coalesce(t.start_date, ?2))) * 86400.0,
+                             retry_reason = NULL, retry_delay_override = NULL,
+                             retry_at = NULL, updated_at = ?2
+                          WHERE t.id = ?3 AND t.working_set IS TRUE
+                              AND (t.state IS NULL OR t.state = 'up_for_retry')
+                              AND EXISTS (
+                                 SELECT 1 FROM dag_run AS r
+                                 WHERE r.id = ?4 AND r.state = 'running'
+                                     AND r.dag_id = t.dag_id AND r.run_id = t.run_id
+                             )",
+                        params![state, now, id, run_id],
+                    ) {
+                        Ok(updated) => updated,
+                        Err(error) if is_busy(&error) => return Ok(None),
+                        Err(error) => return Err(sql_error(error)),
+                    };
+                    if updated != 1 {
+                        return Ok(None);
+                    }
+                    propagated.insert(id);
+                }
             }
             let terminal = if finished {
                 if graph.leaves.is_empty()
@@ -1090,11 +1178,13 @@ impl NativeScheduler {
             }
             let ready: Vec<String> = ready
                 .into_iter()
-                .filter(|(id, task_id)| {
-                    !propagated.contains(id)
-                        && graph.upstreams.get(task_id).is_some_and(|parents| {
-                            parents.iter().all(|parent| success.contains(parent))
-                        })
+                .filter(|(_id, task_id)| {
+                    !matches!(
+                        ti_states.get(task_id).and_then(|state| state.as_deref()),
+                        Some("upstream_failed" | "skipped")
+                    ) && graph.upstreams.get(task_id).is_some_and(|parents| {
+                        parents.iter().all(|parent| success.contains(parent))
+                    })
                 })
                 .map(|(id, _)| id)
                 .collect();

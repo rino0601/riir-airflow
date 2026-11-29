@@ -19,7 +19,7 @@ repo = "local"
 [[repos.hooks]]
 id = "mise-format"
 name = "mise run format"
-entry = "uv run mise run format"
+entry = "mise run format"
 language = "system"
 pass_filenames = false
 always_run = true
@@ -29,7 +29,7 @@ fail_fast = true
 [[repos.hooks]]
 id = "mise-check"
 name = "mise run check"
-entry = "uv run mise run check"
+entry = "mise run check"
 language = "system"
 pass_filenames = false
 always_run = true

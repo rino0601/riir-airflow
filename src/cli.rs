@@ -12,6 +12,14 @@ pub enum ServeMode {
 }
 
 impl ServeMode {
+    pub fn from_mode(mode: &OsStr) -> Option<Self> {
+        match mode.to_str()? {
+            "prod" => Some(Self::Prod),
+            "dev" => Some(Self::Dev),
+            _ => None,
+        }
+    }
+
     pub fn default_port(&self) -> u16 {
         match self {
             Self::Prod => 80,
@@ -31,6 +39,7 @@ pub enum Subcommand {
     SchedulerStatus { database: OsString },
 }
 
+#[derive(Debug)]
 pub struct CliExit {
     pub code: u8,
     pub message: String,
@@ -251,5 +260,38 @@ mod tests {
     fn serve_modes_resolve_default_ports() {
         assert_eq!(ServeMode::Dev.default_port(), 8080);
         assert_eq!(ServeMode::Prod.default_port(), 80);
+    }
+
+    fn resolved_port(args: &[&str], env_serve: Option<&str>) -> Option<u16> {
+        let mut matches = command()
+            .try_get_matches_from(std::iter::once("riir-airflow").chain(args.iter().copied()))
+            .unwrap();
+        let (_, args) = matches.remove_subcommand().unwrap();
+        match resolve_serve(args, env_serve.map(OsStr::new)).unwrap() {
+            Subcommand::Serve { port } => port,
+            _ => panic!("expected serve subcommand"),
+        }
+    }
+
+    #[test]
+    fn serve_port_uses_cli_precedence_and_environment_defaults() {
+        assert_eq!(resolved_port(&["serve"], None), None);
+        assert_eq!(
+            resolved_port(&["serve"], Some(r#"{"PORT":"1_000.0"}"#)),
+            Some(1000)
+        );
+        assert_eq!(
+            resolved_port(&["serve"], Some(r#"{"port":1000,"PORT":0}"#)),
+            Some(0)
+        );
+        assert_eq!(
+            resolved_port(&["serve", "--port=null"], Some(r#"{"port":1000}"#)),
+            None
+        );
+        assert_eq!(
+            resolved_port(&["serve", "--port=+80"], Some(r#"{"port":1000}"#)),
+            Some(80)
+        );
+        assert_eq!(resolved_port(&["serve"], Some("invalid JSON")), None);
     }
 }

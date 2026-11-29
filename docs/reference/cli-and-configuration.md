@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | `riir-airflow` | `riir_airflow.__main__:cli_app` | 최상위 CLI입니다. |
 | `riir-airflow --version` | Rust CLI 파서 | 설치된 버전을 출력합니다. |
-| `riir-airflow show` | `riir_airflow.cli.show:Show` | 현재 `RIIR_MODE` 값을 출력합니다. |
+| `riir-airflow show` | Rust CLI (`Subcommand::Show`) | 해석된 `RIIR_MODE` 값을 출력합니다. |
 | `riir-airflow serve` | Rust Axum 서버 | `127.0.0.1`에서 단일 HTTP 리스너를 열고 `/health`는 Rust가 처리합니다. 다른 경로는 같은 프로세스의 호환 ASGI 앱으로 전달합니다. 기본 포트는 `dev`에서 8080, `prod`에서 80입니다. |
 | `riir-airflow scheduler-status --database PATH` | Rust SQLite 조회 | 기존 Airflow 3.4 SQLite 메타데이터의 스케줄링 상태별 건수를 JSON으로 출력합니다. |
 
@@ -41,8 +41,8 @@ riir API 문서를 제공하고, `prod`에서는 Airflow UI·API·인증을 `/ai
 `--port null` 또는 JSON의 `"port":null`은 모드의 기본 포트를 선택합니다.
 
 Python에서는 `riir_airflow.configuration.Settings()`로 환경 변수에서 모드를
-읽고 `Settings(mode="prod")`로 직접 지정할 수 있습니다. CLI가 Python 명령을
-실행하는 동안 `get_settings()`는 해석을 마친 모드를 반환합니다.
+읽고 `Settings(mode="prod")`로 직접 지정할 수 있습니다. CLI가 해석한 모드는
+Rust에서 출력과 서버 실행에 직접 사용합니다.
 
 기본 wheel에는 호환 앱 실행에 필요한 Python 런타임 의존성이 포함되어 있습니다.
 별도의 `compat` extra는 없습니다.

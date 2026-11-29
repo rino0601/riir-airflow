@@ -1,7 +1,7 @@
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from unittest.mock import patch
@@ -645,6 +645,181 @@ def dependency_evaluation(mode):
             assert delegate_calls == []
 
 
+def dependency_propagation(mode):
+    case, native = mode.split("-", 1)
+    native = native == "native"
+    _, runner = start_runner(mode)
+    delegate_calls = []
+    graph_calls = []
+    update_calls = []
+    if native:
+        observe_delegate(runner, delegate_calls)
+        observe_graphs(runner, graph_calls)
+    observe_run_updates(update_calls)
+    trigger_run("probe")
+
+    def states():
+        return dict(
+            query("SELECT task_id, state FROM task_instance WHERE run_id = 'probe'")
+        )
+
+    def run_state():
+        return query("SELECT state, end_date FROM dag_run WHERE run_id = 'probe'")[0]
+
+    def exceeds():
+        return query(
+            "SELECT exceeds_max_non_backfill FROM dag WHERE dag_id = 'admission_probe'"
+        )[0][0]
+
+    def mark(task, state, retry_at=None):
+        write(
+            "UPDATE task_instance SET state = ?, retry_at = ?, "
+            "retry_reason = NULL, retry_delay_override = NULL "
+            "WHERE run_id = 'probe' AND task_id = ?",
+            (state, retry_at, task),
+        )
+
+    fallback = (
+        nullcontext()
+        if native
+        else patch.object(runner.native_driver, "supported", return_value=False)
+    )
+    with fallback, patch.object(runner, "_parallelism", 0):
+        iteration(runner)
+        assert states() == {
+            "root": "scheduled",
+            "left": None,
+            "right": None,
+            "leaf": None,
+        }, states()
+        write(
+            "UPDATE dag SET exceeds_max_non_backfill = 1 "
+            "WHERE dag_id = 'admission_probe'"
+        )
+
+        if case == "failure":
+            mark("root", "failed")
+            iteration(runner)
+            assert states() == {
+                "root": "failed",
+                "left": "upstream_failed",
+                "right": "upstream_failed",
+                "leaf": None,
+            }, states()
+            assert run_state()[0] == "running"
+            iteration(runner)
+            assert states()["leaf"] == "upstream_failed", states()
+            assert run_state() == ("running", None), run_state()
+            iteration(runner)
+            assert run_state()[0] == "failed" and run_state()[1] is not None, (
+                run_state(),
+                states(),
+            )
+            assert exceeds() == 0
+            settled = (states(), run_state())
+            iteration(runner)
+            assert (states(), run_state()) == settled
+        elif case == "skip":
+            mark("root", "skipped")
+            iteration(runner)
+            assert states() == {
+                "root": "skipped",
+                "left": "skipped",
+                "right": "skipped",
+                "leaf": None,
+            }, states()
+            assert run_state()[0] == "running"
+            iteration(runner)
+            assert states()["leaf"] == "skipped", states()
+            assert run_state() == ("running", None), run_state()
+            iteration(runner)
+            assert run_state()[0] == "success" and run_state()[1] is not None, (
+                run_state(),
+                states(),
+            )
+            assert exceeds() == 0
+            settled = (states(), run_state())
+            iteration(runner)
+            assert (states(), run_state()) == settled
+        elif case == "partial":
+            mark("root", "failed")
+            mark("left", "upstream_failed")
+            future = (timezone.utcnow() + timedelta(hours=1)).strftime(
+                "%Y-%m-%d %H:%M:%S.%f"
+            )
+            mark("right", "up_for_retry", future)
+            iteration(runner)
+            assert states() == {
+                "root": "failed",
+                "left": "upstream_failed",
+                "right": "up_for_retry",
+                "leaf": "upstream_failed",
+            }, states()
+            assert run_state() == ("running", None), run_state()
+            assert exceeds() == 1
+            iteration(runner)
+            assert states()["right"] == "upstream_failed", states()
+            if run_state()[0] == "running":
+                iteration(runner)
+            assert run_state()[0] == "failed" and run_state()[1] is not None, (
+                run_state(),
+                states(),
+            )
+            assert exceeds() == 0
+            settled = (states(), run_state())
+            iteration(runner)
+            assert (states(), run_state()) == settled, (
+                (states(), run_state()),
+                settled,
+            )
+        else:
+            mark("root", "failed")
+            future = (timezone.utcnow() + timedelta(hours=1)).strftime(
+                "%Y-%m-%d %H:%M:%S.%f"
+            )
+            mark("left", "up_for_retry", future)
+            iteration(runner)
+            tick1 = states()
+            assert tick1["root"] == "failed", tick1
+            assert tick1["left"] == "up_for_retry", tick1
+            assert tick1["right"] == "upstream_failed", tick1
+            assert tick1["leaf"] in {None, "upstream_failed"}, tick1
+            assert run_state() == ("running", None), run_state()
+            iteration(runner)
+            tick2 = states()
+            assert tick2["root"] == "failed", tick2
+            assert tick2["left"] == "up_for_retry", tick2
+            assert tick2["right"] == "upstream_failed", tick2
+            assert tick2["leaf"] == "upstream_failed", tick2
+            assert run_state() == ("running", None), run_state()
+            iteration(runner)
+            assert states() == {
+                "root": "failed",
+                "left": "upstream_failed",
+                "right": "upstream_failed",
+                "leaf": "upstream_failed",
+            }, states()
+            if run_state()[0] == "running":
+                iteration(runner)
+            assert run_state()[0] == "failed" and run_state()[1] is not None, (
+                run_state(),
+                states(),
+            )
+            assert exceeds() == 0
+            settled = (states(), run_state())
+            iteration(runner)
+            assert (states(), run_state()) == settled, (
+                (states(), run_state()),
+                settled,
+            )
+
+    if native:
+        assert delegate_calls == []
+        assert update_calls == []
+        assert all(call[0] is not None for call in graph_calls)
+        assert len(graph_calls) == (3 if case == "partial" else 4)
+
+
 def future_logical_dates(mode):
     _, runner = start_runner(mode)
     delegate_calls = []
@@ -981,6 +1156,7 @@ PROBES = {
     "runner_native_claims": runner_native_claims,
     "python_module_entry_point": python_module_entry_point,
     "dependency_evaluation": dependency_evaluation,
+    "dependency_propagation": dependency_propagation,
     "future_logical_dates": future_logical_dates,
     "changed_unpinned_runs": changed_unpinned_runs,
     "dagrun_timeouts": dagrun_timeouts,

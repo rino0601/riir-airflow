@@ -868,12 +868,29 @@ impl NativeScheduler {
                 .ok_or_else(|| PyValueError::new_err("missing run id in dependency candidate"))?;
             let version = optional_string(dto, "created_dag_version_id")?;
             let tis = dependency_tis(&transaction, &dag_id, &run_name)?;
+            let mut ti_states = HashMap::new();
+            let mut propagatable = Vec::new();
+            let mut premature = Vec::new();
+            for ti in &tis {
+                ti_states.insert(ti.task_id.clone(), ti.state.clone());
+                let up_for_retry = ti.state.as_deref() == Some("up_for_retry");
+                let due_retry = up_for_retry
+                    && ti
+                        .retry_at
+                        .as_deref()
+                        .is_some_and(|retry_at| retry_at <= now);
+                if ti.state.is_none() || due_retry {
+                    propagatable.push((ti.id.clone(), ti.task_id.clone()));
+                } else if up_for_retry && ti.retry_at.is_some() {
+                    premature.push((ti.id.clone(), ti.task_id.clone()));
+                }
+            }
             let mut success = HashSet::new();
             let mut success_states = HashSet::new();
             let mut failed_states = HashSet::new();
+            let mut unfinished_ids = HashSet::new();
             let mut ready = Vec::new();
             let mut unsupported = tis.is_empty();
-            let mut skipped = false;
             let mut finished = true;
             let mut seen = HashSet::new();
             for ti in tis {
@@ -898,16 +915,17 @@ impl NativeScheduler {
                         success_states.insert(task_id);
                     }
                     Some("skipped") => {
-                        skipped = true;
                         success_states.insert(task_id);
                     }
                     Some("failed") | Some("upstream_failed") => {
                         failed_states.insert(task_id);
                     }
                     Some("scheduled") | Some("queued") | Some("running") => {
+                        unfinished_ids.insert(ti.id.clone());
                         finished = false;
                     }
                     None => {
+                        unfinished_ids.insert(ti.id.clone());
                         finished = false;
                         ready.push((ti.id, task_id));
                     }
@@ -917,10 +935,12 @@ impl NativeScheduler {
                             break;
                         }
                         Some(retry_at) if retry_at <= now => {
+                            unfinished_ids.insert(ti.id.clone());
                             finished = false;
                             ready.push((ti.id, task_id));
                         }
                         Some(_) => {
+                            unfinished_ids.insert(ti.id.clone());
                             finished = false;
                         }
                     },
@@ -938,6 +958,66 @@ impl NativeScheduler {
             {
                 delegate.push(run_id);
                 continue;
+            }
+            let premature_only = propagatable.is_empty();
+            let propagation_candidates = if premature_only {
+                premature
+            } else {
+                propagatable
+            };
+            let mut propagated = HashSet::new();
+            for (id, task_id) in propagation_candidates {
+                let parents = &graph.upstreams[&task_id];
+                let failed = parents.iter().any(|parent| {
+                    matches!(
+                        ti_states.get(parent).and_then(|state| state.as_deref()),
+                        Some("failed" | "upstream_failed")
+                    )
+                });
+                let skipped = parents.iter().any(|parent| {
+                    ti_states.get(parent).and_then(|state| state.as_deref()) == Some("skipped")
+                });
+                let Some(state) = (if failed {
+                    Some("upstream_failed")
+                } else if skipped {
+                    Some("skipped")
+                } else {
+                    None
+                }) else {
+                    continue;
+                };
+                let updated = match transaction.execute(
+                    "UPDATE task_instance AS t
+                     SET state = ?1, start_date = coalesce(t.start_date, ?2),
+                         end_date = coalesce(t.end_date, ?2),
+                         duration = (julianday(coalesce(t.end_date, ?2))
+                             - julianday(coalesce(t.start_date, ?2))) * 86400.0,
+                         retry_reason = NULL, retry_delay_override = NULL,
+                         retry_at = NULL, updated_at = ?2
+                      WHERE t.id = ?3 AND t.working_set IS TRUE
+                          AND (t.state IS NULL OR t.state = 'up_for_retry')
+                          AND EXISTS (
+
+                             SELECT 1 FROM dag_run AS r
+                             WHERE r.id = ?4 AND r.state = 'running'
+                                 AND r.dag_id = t.dag_id AND r.run_id = t.run_id
+                         )",
+                    params![state, now, id, run_id],
+                ) {
+                    Ok(updated) => updated,
+                    Err(error) if is_busy(&error) => return Ok(None),
+                    Err(error) => return Err(sql_error(error)),
+                };
+                if updated != 1 {
+                    return Ok(None);
+                }
+                propagated.insert(id);
+            }
+            if premature_only
+                && !unfinished_ids.is_empty()
+                && unfinished_ids.iter().all(|id| propagated.contains(id))
+            {
+                finished = true;
             }
             let terminal = if finished {
                 if graph.leaves.is_empty()
@@ -963,10 +1043,6 @@ impl NativeScheduler {
                     continue;
                 }
             } else {
-                if !failed_states.is_empty() || skipped {
-                    delegate.push(run_id);
-                    continue;
-                }
                 None
             };
             if let Some(state) = terminal {
@@ -1014,10 +1090,11 @@ impl NativeScheduler {
             }
             let ready: Vec<String> = ready
                 .into_iter()
-                .filter(|(_, task_id)| {
-                    graph.upstreams.get(task_id).is_some_and(|parents| {
-                        parents.iter().all(|parent| success.contains(parent))
-                    })
+                .filter(|(id, task_id)| {
+                    !propagated.contains(id)
+                        && graph.upstreams.get(task_id).is_some_and(|parents| {
+                            parents.iter().all(|parent| success.contains(parent))
+                        })
                 })
                 .map(|(id, _)| id)
                 .collect();

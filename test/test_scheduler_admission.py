@@ -101,6 +101,18 @@ def test_native_scheduler_evaluates_task_dependencies(admission_probe, mode):
     admission_probe([dag], "dependency_evaluation", mode)
 
 
+@pytest.mark.parametrize(
+    "mode",
+    [
+        f"{case}-{owner}"
+        for case in ("failure", "skip", "partial")
+        for owner in ("native", "fallback")
+    ],
+)
+def test_native_scheduler_propagates_task_outcomes(admission_probe, mode):
+    admission_probe(["propagation_probe.py"], "dependency_propagation", mode)
+
+
 @pytest.mark.parametrize("mode", ["future-native"])
 def test_native_scheduler_defers_future_logical_dates(admission_probe, mode):
     admission_probe(["dependency_probe.py"], "future_logical_dates", mode)

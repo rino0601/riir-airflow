@@ -75,5 +75,5 @@ def create_app(mode: str, *, manage_lifespan: bool = False) -> Starlette:
     return app
 
 
-def start_native_runtime(mode: str) -> ASGIRuntime:
+def start_compat_runtime(mode: str) -> ASGIRuntime:
     return ASGIRuntime(partial(create_app, mode, manage_lifespan=True))

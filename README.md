@@ -20,16 +20,14 @@ Rewrite airflow in rust. it might be help to simplify to operate airflow.
 
 ## Serve
 
-Install `riir-airflow` and run `riir-airflow serve --native` for the Axum
-listener. It serves `/health` on loopback. The default wheel has
-zero Python runtime dependencies.
+Install `riir-airflow` and run `riir-airflow serve`. The Rust Axum listener
+serves `/health` on loopback and delegates every other HTTP path to the
+compatibility ASGI app in the same process. The compatibility app serves riir
+API docs in both modes and mounts Airflow UI, API, and authentication at
+`/airflow` in prod. The default wheel includes the runtime dependencies, so
+no extra is needed.
 
-Install `riir-airflow[compat]` to enable the default Uvicorn server or to let
-Axum delegate unmatched HTTP paths to the same compatibility app. Axum
-keeps one HTTP/1 listener and runs the Python app in the same process.
-The compatibility app serves riir API docs in both modes and mounts
-Airflow UI, API, and authentication at `/airflow` in prod. Uvicorn reloads
-the app in dev. Both servers accept `serve --port PORT`. WebSockets and
-HTTP/2 are outside native fallback support.
+The listener accepts `serve --port PORT`. It uses one HTTP/1 port; WebSockets,
+HTTP/2, and automatic reload are outside its support scope.
 
 [Architecture and fallback routing](./docs/explanation/architecture.md)

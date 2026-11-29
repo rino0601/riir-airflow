@@ -4,13 +4,13 @@ use std::path::PathBuf;
 use crate::HEALTH_BODY;
 use crate::cli::{self, ServeMode, Subcommand};
 use crate::executor::{register_attempt, register_task_group, report_outcome};
+use crate::http::serve;
 use crate::local_executor::drain_local_commands;
-use crate::native::serve;
 use crate::scheduler;
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyString, PyTuple};
 
 /// Prints a message.
 #[pyfunction]
@@ -37,24 +37,6 @@ fn py_serve_mode(mode: &Bound<'_, PyString>) -> PyResult<Option<ServeMode>> {
     } else {
         Ok(None)
     }
-}
-
-/// Resolve the Uvicorn options for a supported serve mode.
-#[pyfunction]
-fn serve_options<'py>(mode: &Bound<'py, PyString>) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let Some(serve_mode) = py_serve_mode(mode)? else {
-        return Ok(None);
-    };
-    let options = PyDict::new(mode.py());
-    options.set_item("port", serve_mode.default_port())?;
-    match serve_mode {
-        ServeMode::Prod => {
-            options.set_item("log_level", "info")?;
-            options.set_item("workers", 1)?;
-        }
-        ServeMode::Dev => options.set_item("reload", true)?,
-    }
-    Ok(Some(options))
 }
 
 /// Resolve the Airflow mount path for the ASGI application.
@@ -86,18 +68,11 @@ fn parse_cli<'py>(
         Ok(config) => {
             let mode = config.mode;
             let parsed = match config.command {
-                Subcommand::Show => (mode, "show", false, Option::<u16>::None).into_pyobject(py)?,
-                Subcommand::Serve { native, port } => {
-                    (mode, "serve", native, port).into_pyobject(py)?
+                Subcommand::Show => (mode, "show", Option::<u16>::None).into_pyobject(py)?,
+                Subcommand::Serve { port } => (mode, "serve", port).into_pyobject(py)?,
+                Subcommand::SchedulerStatus { database } => {
+                    (mode, "scheduler-status", Option::<u16>::None, database).into_pyobject(py)?
                 }
-                Subcommand::SchedulerStatus { database } => (
-                    mode,
-                    "scheduler-status",
-                    false,
-                    Option::<u16>::None,
-                    database,
-                )
-                    .into_pyobject(py)?,
             };
             Ok((Some(parsed), None))
         }
@@ -119,7 +94,7 @@ fn settings_mode() -> OsString {
 
 #[pyfunction]
 #[pyo3(signature = (mode, port=None))]
-fn serve_native(py: Python<'_>, mode: &Bound<'_, PyString>, port: Option<u16>) -> PyResult<bool> {
+fn serve_http(py: Python<'_>, mode: &Bound<'_, PyString>, port: Option<u16>) -> PyResult<bool> {
     let Some(serve_mode) = py_serve_mode(mode)? else {
         return Ok(false);
     };
@@ -136,7 +111,6 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(drain_local_commands, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(format_show_mode, m)?)?;
-    m.add_function(wrap_pyfunction!(serve_options, m)?)?;
     m.add_function(wrap_pyfunction!(airflow_mount_path, m)?)?;
     m.add_function(wrap_pyfunction!(health_response, m)?)?;
     m.add_function(wrap_pyfunction!(parse_cli, m)?)?;
@@ -146,6 +120,6 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(register_task_group, m)?)?;
     m.add_function(wrap_pyfunction!(report_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(settings_mode, m)?)?;
-    m.add_function(wrap_pyfunction!(serve_native, m)?)?;
+    m.add_function(wrap_pyfunction!(serve_http, m)?)?;
     Ok(())
 }

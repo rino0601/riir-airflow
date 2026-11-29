@@ -17,14 +17,16 @@ riir-airflow serve → PyO3 → Axum
 ## CLI에서 서버 시작까지
 
 패키지의 `riir-airflow` 명령과 `python -m riir_airflow`는 모두
-`riir_airflow.__main__:cli_app`으로 들어갑니다. 이 엔트리 포인트는
-PyO3를 통해 Rust의 clap 파서를 호출합니다. 이 파서가 명령과 도움말을 처리하고,
-Rust에서 읽은 `RIIR_MODE`와 `RIIR_SERVE` 위에 명령줄 옵션을 적용합니다.
+`riir_airflow.__main__:cli_app`을 거쳐 PyO3의 `cli_entry`로 들어갑니다. Python
+모듈은 인자와 프로그램 이름만 전달하고, Rust의 clap 파서가 명령과 도움말을
+처리한 뒤 `Subcommand` 값에 따라 실행합니다. Rust에서 읽은 `RIIR_MODE`와
+`RIIR_SERVE` 위에 명령줄 옵션을 적용합니다.
 
-- `show`는 선택한 모드를 Rust 함수 `format_show_mode`에 넘기고 반환된 문자열을 표준 출력에 씁니다.
-- `serve`는 모드와 포트 옵션을 Rust 함수 `serve_http`에 넘깁니다.
-  이 함수는 모드를 확인하고 포트를 결정한 뒤 Axum 서버를 시작합니다.
-  지원하지 않는 모드에는 안내 메시지를 출력하고 서버를 시작하지 않습니다.
+- `show`는 해석된 모드를 Rust에서 형식화해 표준 출력에 씁니다.
+- `serve`는 해석된 모드와 포트로 Axum 서버를 시작합니다. 지원하지 않는 모드에는
+  안내 메시지를 출력하고 서버를 시작하지 않습니다.
+- `scheduler-status`는 기존 Airflow SQLite 메타데이터를 Rust에서 읽어 상태
+  건수를 JSON으로 출력합니다.
 
 | 모드 | 기본 포트 | ASGI 앱에서 같은 모드를 읽었을 때 |
 | --- | --- | --- |

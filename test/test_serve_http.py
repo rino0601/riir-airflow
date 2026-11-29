@@ -92,26 +92,33 @@ def server(directory, port, env=None, mode="dev", launcher=None):
                 process.wait(timeout=5)
 
 
+@pytest.mark.parametrize(
+    ("launcher", "program"),
+    [
+        (None, "riir-airflow"),
+        ([sys.executable, "-m", "riir_airflow"], "__main__.py"),
+    ],
+)
 @pytest.mark.parametrize("use_environment", [False, True])
-def test_installed_server_dispatches_through_rust(tmp_path, use_environment):
+def test_installed_entry_points_delegate_to_rust(
+    tmp_path, use_environment, launcher, program
+):
     (tmp_path / "sitecustomize.py").write_text(
         """
-import sys
 from pathlib import Path
 
 from riir_airflow import _lowlevel
 
 
-parse = _lowlevel.parse_cli
+entry = _lowlevel.cli_entry
 
 
-def record_dispatch(*args):
-    result = parse(*args)
-    Path("cli-dispatch.txt").write_text(repr(result))
-    return result
+def record(*args):
+    Path("cli-dispatch.txt").write_text(repr(args))
+    return entry(*args)
 
 
-_lowlevel.parse_cli = record_dispatch
+_lowlevel.cli_entry = record
 """
     )
     port = free_port()
@@ -125,11 +132,12 @@ _lowlevel.parse_cli = record_dispatch
     if use_environment:
         env.update(riir_serve='{"native": true, "port": 0}', RIIR_MODE="prod")
         mode = "prod"
-    with server(tmp_path, port, env=env, mode=mode):
+    with server(tmp_path, port, env=env, mode=mode, launcher=launcher):
         assert request(port, "GET", "/health")[0] == 200
-        assert (
-            tmp_path / "cli-dispatch.txt"
-        ).read_text() == f"(('{mode}', 'serve', {port}), None)"
+        expected_args = ["--mode", mode, "serve", "--port", str(port)]
+        assert (tmp_path / "cli-dispatch.txt").read_text() == repr(
+            (expected_args, program)
+        )
 
 
 def test_installed_server_shared_http_routes(tmp_path):

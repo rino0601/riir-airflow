@@ -2,9 +2,9 @@ import sys
 
 import pytest
 from riir_airflow.__main__ import cli_app
-from riir_airflow.cli.serve import INVALID_MODE, Serve
-from riir_airflow.cli.show import Show
-from riir_airflow.configuration import Settings, get_settings
+from riir_airflow.configuration import Settings
+
+INVALID_MODE = "Invalid parameter. Use 'prod' or 'dev'."
 
 
 def test_settings_default_mode(monkeypatch):
@@ -22,11 +22,20 @@ def test_settings_explicit_mode_wins(monkeypatch):
     assert Settings(mode="dev").model_dump() == {"mode": "dev"}
 
 
-def test_show_cli_cmd(capsys):
-    Show().cli_cmd()
-    output = capsys.readouterr().out
-    assert "dev" in output
-    assert output == "show \"settings.mode='dev'\"\n"
+def test_cli_app_delegates_arguments_to_rust(monkeypatch):
+    calls = []
+
+    def record(args, program):
+        calls.append((args, program))
+
+    monkeypatch.setattr("riir_airflow.__main__.cli_entry", record)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["riir-airflow", "--mode", "prod", "serve", "--port", "8081"],
+    )
+    cli_app()
+    assert calls == [(["--mode", "prod", "serve", "--port", "8081"], "riir-airflow")]
 
 
 def test_cli_mode_show(monkeypatch, capsys):
@@ -54,65 +63,6 @@ def test_cli_env_mode_show(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["riir-airflow", "show"])
     cli_app()
     assert capsys.readouterr().out == "show \"settings.mode='prod'\"\n"
-
-
-def test_cli_mode_prod_serve(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        Serve, "_run_server", lambda self, mode, port: calls.append((mode, port))
-    )
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "--mode", "prod", "serve"])
-    cli_app()
-    assert calls == [("prod", None)]
-
-
-def test_cli_mode_dev_serve(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        Serve, "_run_server", lambda self, mode, port: calls.append((mode, port))
-    )
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "--mode", "dev", "serve"])
-    cli_app()
-    assert calls == [("dev", None)]
-
-
-@pytest.mark.parametrize(
-    ("env_serve", "mode_args", "port_args", "expected"),
-    [
-        (None, [], [], ("dev", None)),
-        ('{"PORT":"1_000.0"}', [], [], ("dev", 1000)),
-        ('{"port":1000,"PORT":0}', [], [], ("dev", 0)),
-        ('{"port":1000}', [], ["--port=null"], ("dev", None)),
-        ('{"native":true,"port":1000}', [], ["--port=+80"], ("dev", 80)),
-        ("invalid JSON", ["--mode", "prod"], [], ("prod", None)),
-    ],
-)
-def test_cli_resolves_serve_port(
-    monkeypatch, env_serve, mode_args, port_args, expected
-):
-    if env_serve is None:
-        monkeypatch.delenv("RIIR_SERVE", raising=False)
-    else:
-        monkeypatch.setenv("RIIR_SERVE", env_serve)
-    calls = []
-    monkeypatch.setattr(
-        Serve, "_run_server", lambda self, mode, port: calls.append((mode, port))
-    )
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", *mode_args, "serve", *port_args])
-    cli_app()
-    assert calls == [expected]
-
-
-def test_environment_serve_uses_environment_mode_and_port(monkeypatch):
-    monkeypatch.setenv("RIIR_MODE", "prod")
-    monkeypatch.setenv("RIIR_SERVE", '{"port": 12345}')
-    calls = []
-    monkeypatch.setattr(
-        Serve, "_run_server", lambda self, mode, port: calls.append((mode, port))
-    )
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "serve"])
-    cli_app()
-    assert calls == [("prod", 12345)]
 
 
 @pytest.mark.parametrize(
@@ -172,23 +122,6 @@ def test_cli_help(monkeypatch, capsys, args, features):
     assert all(feature in output.out for feature in features)
     assert "--native" not in output.out
     assert "--no-native" not in output.out
-
-
-def test_cli_restores_settings_context_on_error(monkeypatch):
-    initial_settings = get_settings()
-
-    def fail(self, mode, port):
-        assert mode == "prod"
-        assert port is None
-        assert get_settings().mode == "prod"
-        raise RuntimeError("server failed")
-
-    monkeypatch.setenv("RIIR_MODE", "dev")
-    monkeypatch.setattr(Serve, "_run_server", fail)
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "--mode=prod", "serve"])
-    with pytest.raises(RuntimeError, match="server failed"):
-        cli_app()
-    assert get_settings() is initial_settings
 
 
 @pytest.mark.parametrize("mode", ["", "Prod", "staging"])

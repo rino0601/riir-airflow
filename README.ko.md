@@ -6,15 +6,14 @@ apache-airflow 를 Rust 로 재작성하여, airflow 운영을 단순화 합니�
 
 ## HTTP 서버 실행
 
-기본 패키지에서 `riir-airflow serve --native`를 실행하면 Axum이 루프백에서
-`/health`를 처리합니다. `riir-airflow[compat]`를 설치하면
-Axum에 일치하지 않는 HTTP 경로는 같은 프로세스의 호환 ASGI 앱으로 전달합니다.
-Axum은 단일 HTTP/1 포트를 사용합니다.
+`pip install riir-airflow` 후 `riir-airflow serve`를 실행하면 Rust Axum이
+루프백에서 `/health`를 처리하고, 그 외 HTTP 경로는 같은 프로세스의 호환
+ASGI 앱으로 전달합니다. 기본 휠에 실행에 필요한 의존성이 포함되어 있으므로
+별도 extra는 없습니다.
 
-기본 `riir-airflow serve`는 Uvicorn을 실행합니다. 두 서버 모두 호환 앱에서
-riir API 문서를 제공하고 `prod` 모드에서 Airflow UI·API·인증을
-`/airflow`에 마운트합니다. 자동 리로드는 Uvicorn의 `dev` 모드에서 제공됩니다.
-두 서버의 포트는 `serve --port PORT`로 지정할 수 있습니다.
+호환 앱은 두 모드에서 riir API 문서를 제공하고 `prod` 모드에서 Airflow
+UI·API·인증을 `/airflow`에 마운트합니다. 단일 HTTP/1 포트를 사용하며
+자동 리로드는 지원하지 않습니다. 포트는 `serve --port PORT`로 지정합니다.
 
 [아키텍처와 fallback 라우팅](./docs/explanation/architecture.md)
 
@@ -30,7 +29,7 @@ repo 를 여는 시점에, 이 프로젝트는 4가지 목표를 가지고 있�
 간단히 예를 들자면, 아래와 같은 provider 설치는 유효할 것입니다.
 
 ```shell
-pip install "riir-airflow[compat]" apache-airflow-providers-apache-flink[cncf.kubernetes]
+pip install riir-airflow apache-airflow-providers-apache-flink[cncf.kubernetes]
 # apache-airflow-providers-*** 들이 apache-airflow 에 의존성을 가지고 있기에, apache-airflow 와 그 의존성이 설치되는걸 막지는 못 함.
 ```
 

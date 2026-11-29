@@ -1,4 +1,4 @@
-"""Exercise the installed console script and both HTTP listeners."""
+"""Exercise the installed console script and the default Rust HTTP listener."""
 
 import http.client
 import json
@@ -13,15 +13,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from riir_airflow import _lowlevel
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="Uses Unix process signals")
 STARTUP_TIMEOUT = 60
 
 
-def cli(port, *args, mode="dev"):
+def cli(port, mode="dev"):
     executable = Path(sys.executable).with_name("riir-airflow")
-    return [str(executable), "--mode", mode, "serve", "--port", str(port), *args]
+    return [str(executable), "--mode", mode, "serve", "--port", str(port)]
 
 
 def free_port():
@@ -33,7 +32,6 @@ def free_port():
 def http_request(port, method, path, *, headers=None, body=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
     try:
-        # Both listeners see the same authority when building redirect locations.
         connection.request(
             method, path, body, {"Host": "test.example:8080", **(headers or {})}
         )
@@ -57,8 +55,8 @@ def request(port, method, path):
 
 
 @contextmanager
-def server(directory, port, *args, env=None, mode="dev", launcher=None):
-    executable, *arguments = cli(port, *args, mode=mode)
+def server(directory, port, env=None, mode="dev", launcher=None):
+    executable, *arguments = cli(port, mode=mode)
     command = [*(launcher or [executable]), *arguments]
     with (directory / f"serve-{port}.log").open("w+") as log:
         process = subprocess.Popen(
@@ -83,7 +81,6 @@ def server(directory, port, *args, env=None, mode="dev", launcher=None):
                 pytest.fail(f"Server did not become ready:\n{log.read()}")
             yield process
         finally:
-            # The compatibility server also starts a reloader and worker.
             try:
                 os.killpg(process.pid, signal.SIGTERM)
             except ProcessLookupError:
@@ -96,7 +93,7 @@ def server(directory, port, *args, env=None, mode="dev", launcher=None):
 
 
 @pytest.mark.parametrize("use_environment", [False, True])
-def test_installed_native_server_dispatches_through_rust(tmp_path, use_environment):
+def test_installed_server_dispatches_through_rust(tmp_path, use_environment):
     (tmp_path / "sitecustomize.py").write_text(
         """
 import sys
@@ -105,24 +102,16 @@ from pathlib import Path
 from riir_airflow import _lowlevel
 
 
-class RejectSettingsImports:
-    def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] == "pydantic_settings" or fullname == "riir_airflow.configuration":
-            raise AssertionError(f"Unexpected native startup import: {fullname}")
-
-
-sys.meta_path.insert(0, RejectSettingsImports())
-
 parse = _lowlevel.parse_cli
 
 
-def record_native_dispatch(*args):
+def record_dispatch(*args):
     result = parse(*args)
-    Path("native-dispatch.txt").write_text(repr(result))
+    Path("cli-dispatch.txt").write_text(repr(result))
     return result
 
 
-_lowlevel.parse_cli = record_native_dispatch
+_lowlevel.parse_cli = record_dispatch
 """
     )
     port = free_port()
@@ -132,18 +121,18 @@ _lowlevel.parse_cli = record_native_dispatch
         if key.lower() not in {"riir_mode", "riir_serve", "riir_show"}
     }
     env["PYTHONPATH"] = str(tmp_path)
-    args = ["--native"]
+    mode = "dev"
     if use_environment:
         env.update(riir_serve='{"native": true, "port": 0}', RIIR_MODE="prod")
-        args = []
-    with server(tmp_path, port, *args, env=env):
+        mode = "prod"
+    with server(tmp_path, port, env=env, mode=mode):
         assert request(port, "GET", "/health")[0] == 200
         assert (
-            tmp_path / "native-dispatch.txt"
-        ).read_text() == f"(('dev', 'serve', True, {port}), None)"
+            tmp_path / "cli-dispatch.txt"
+        ).read_text() == f"(('{mode}', 'serve', {port}), None)"
 
 
-def test_installed_servers_match_on_shared_http_routes(tmp_path):
+def test_installed_server_shared_http_routes(tmp_path):
     paths = [
         ("GET", "/health", 200),
         ("GET", "/show", 404),
@@ -157,23 +146,20 @@ def test_installed_servers_match_on_shared_http_routes(tmp_path):
         ("POST", "/health//?keep=%2F", 307),
         ("POST", "/show//?keep=%2F", 404),
     ]
-    native_port = free_port()
-    with server(tmp_path, native_port, "--native"):
-        asgi_port = free_port()
-        with server(tmp_path, asgi_port):
-            for method, path, status in paths:
-                native = request(native_port, method, path)
-                asgi = request(asgi_port, method, path)
-                assert native[0] == status, (method, path, native)
-                assert native == asgi, (method, path, native, asgi)
+    port = free_port()
+    with server(tmp_path, port):
+        for method, path, status in paths:
+            response = request(port, method, path)
+            assert response[0] == status, (method, path, response)
+        assert request(port, "GET", "/health")[2] == b'{"status":"healthy"}'
 
 
 @pytest.mark.parametrize("shutdown_signal", [signal.SIGINT, signal.SIGTERM])
-def test_native_collision_and_shutdown(tmp_path, shutdown_signal):
+def test_collision_and_shutdown(tmp_path, shutdown_signal):
     port = free_port()
-    with server(tmp_path, port, "--native") as process:
+    with server(tmp_path, port) as process:
         collision = subprocess.run(
-            cli(port, "--native"), capture_output=True, text=True, timeout=10
+            cli(port), capture_output=True, text=True, timeout=10
         )
         assert collision.returncode != 0
         assert f"Could not bind 127.0.0.1:{port}" in collision.stderr
@@ -184,7 +170,7 @@ def test_native_collision_and_shutdown(tmp_path, shutdown_signal):
             process.send_signal(shutdown_signal)
             assert process.wait(timeout=5) == 0
 
-    with server(tmp_path, port, "--native"):
+    with server(tmp_path, port):
         assert request(port, "GET", "/health")[0] == 200
 
 
@@ -298,10 +284,10 @@ compat_app.create_web_app = app_with_fallback_marker
 
 
 @pytest.mark.parametrize("shutdown_signal", [signal.SIGINT, signal.SIGTERM])
-def test_native_prod_uses_mounted_app(tmp_path, fake_airflow, shutdown_signal):
+def test_prod_uses_mounted_app(tmp_path, fake_airflow, shutdown_signal):
     fake_airflow["RIIR_MODE"] = "dev"
     port = free_port()
-    with server(tmp_path, port, "--native", mode="prod", env=fake_airflow) as process:
+    with server(tmp_path, port, env=fake_airflow, mode="prod") as process:
         assert (tmp_path / "started").is_file()
         assert request(port, "GET", "/health")[2] == b'{"status":"healthy"}'
         assert request(port, "POST", "/health")[0] == 405
@@ -348,9 +334,9 @@ def test_native_prod_uses_mounted_app(tmp_path, fake_airflow, shutdown_signal):
         assert (tmp_path / "stopped").is_file()
 
 
-def test_native_delegated_head_preserves_unknown_content_length(tmp_path, fake_airflow):
+def test_delegated_head_preserves_unknown_content_length(tmp_path, fake_airflow):
     port = free_port()
-    with server(tmp_path, port, "--native", mode="prod", env=fake_airflow):
+    with server(tmp_path, port, env=fake_airflow, mode="prod"):
         assert request(port, "HEAD", "/airflow/stream") == (
             200,
             {"content-type": "application/octet-stream"},
@@ -358,32 +344,13 @@ def test_native_delegated_head_preserves_unknown_content_length(tmp_path, fake_a
         )
 
 
-def test_native_dev_uses_cli_mode(tmp_path, fake_airflow):
+def test_dev_uses_cli_mode(tmp_path, fake_airflow):
     fake_airflow["RIIR_MODE"] = "prod"
     port = free_port()
-    with server(tmp_path, port, "--native", env=fake_airflow):
+    with server(tmp_path, port, env=fake_airflow):
         assert request(port, "GET", "/docs")[0] == 200
         assert request(port, "GET", "/airflow/docs")[0] == 404
         assert not (tmp_path / "factory-called").exists()
-
-
-@pytest.mark.parametrize("mode", ["dev", "prod"])
-def test_native_without_compat_retains_404(tmp_path, mode):
-    # Run with only the riir package and the standard library on sys.path.
-    # Linking just the package also works when pytest is using a built wheel.
-    package = Path(_lowlevel.__file__).parent
-    (tmp_path / "riir_airflow").symlink_to(package, target_is_directory=True)
-    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
-    launcher = [sys.executable, "-S", "-m", "riir_airflow"]
-    port = free_port()
-    with server(tmp_path, port, "--native", mode=mode, env=env, launcher=launcher):
-        assert request(port, "GET", "/health")[0] == 200
-        for path in ("/docs", "/show"):
-            assert request(port, "GET", path) == (
-                404,
-                {"content-type": "application/json", "content-length": "22"},
-                b'{"detail":"Not Found"}',
-            )
 
 
 @pytest.mark.parametrize(
@@ -393,10 +360,10 @@ def test_native_without_compat_retains_404(tmp_path, mode):
         ("FAIL_STARTUP", "fake Airflow startup failed"),
     ],
 )
-def test_native_surfaces_installed_compat_failure(tmp_path, fake_airflow, flag, error):
+def test_surfaces_installed_compat_failure(tmp_path, fake_airflow, flag, error):
     port = free_port()
     result = subprocess.run(
-        cli(port, "--native", mode="prod"),
+        cli(port, mode="prod"),
         cwd=tmp_path,
         env={**fake_airflow, flag: "1"},
         capture_output=True,
@@ -468,15 +435,15 @@ def login(port, password):
 
 
 @pytest.mark.differential
-def test_real_airflow_fallback_matches_uvicorn(tmp_path, isolated_airflow):
-    def exercise(port):
+def test_real_airflow_fallback_through_default_server(tmp_path, isolated_airflow):
+    port = free_port()
+    with server(tmp_path, port, env=isolated_airflow, mode="prod") as process:
         denied = comparable(login(port, "wrong-password"))
+        assert denied[0] == 401
         status, headers, body = comparable(login(port, "test-password"))
         assert status == 201
         token = body.pop("access_token")
         assert token
-        # Compare the response without the per-login signed JWT or its length.
-        # The requests below use the token as issued by this server.
         headers.pop("content-length")
         auth = {"Authorization": f"Bearer {token}"}
 
@@ -501,23 +468,11 @@ def test_real_airflow_fallback_matches_uvicorn(tmp_path, isolated_airflow):
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(fetch, cases))
 
-        assert denied[0] == 401
         assert results[0][2] == {"dags": [], "total_entries": 0}
         assert "not an integer" in str(results[2][2])
         assert b"/airflow/openapi.json" in results[3][2]
         assert results[4][1]["location"] == [
             "http://test.example:8080/airflow/?keep=%2F&keep=%2B"
         ]
-        return denied, (status, headers, body), results
-
-    uvicorn_port = free_port()
-    with server(tmp_path, uvicorn_port, mode="prod", env=isolated_airflow):
-        uvicorn = exercise(uvicorn_port)
-
-    native_port = free_port()
-    with server(
-        tmp_path, native_port, "--native", mode="prod", env=isolated_airflow
-    ) as process:
-        assert exercise(native_port) == uvicorn
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=10) == 0

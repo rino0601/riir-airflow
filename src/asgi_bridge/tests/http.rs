@@ -381,7 +381,7 @@ async fn sigterm_cancels_active_http_before_lifespan_shutdown() {
     const CHILD: &str = "RIIR_ASGI_SIGTERM_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let signal = crate::native::shutdown_signal().await.unwrap();
+        let signal = crate::http::shutdown_signal().await.unwrap();
         let app = Arc::new(App::new(STREAM_APP, 0, 128));
         println!("{}", listener.local_addr().unwrap());
         serve(listener, app, signal).await;

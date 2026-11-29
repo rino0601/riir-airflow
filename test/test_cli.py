@@ -2,8 +2,7 @@ import sys
 
 import pytest
 from riir_airflow.__main__ import cli_app
-from riir_airflow.cli import _native, serve
-from riir_airflow.cli.serve import Serve
+from riir_airflow.cli.serve import INVALID_MODE, Serve
 from riir_airflow.cli.show import Show
 from riir_airflow.configuration import Settings, get_settings
 
@@ -60,108 +59,58 @@ def test_cli_env_mode_show(monkeypatch, capsys):
 def test_cli_mode_prod_serve(monkeypatch):
     calls = []
     monkeypatch.setattr(
-        Serve, "_run_server", lambda self, mode, **kwargs: calls.append((mode, kwargs))
+        Serve, "_run_server", lambda self, mode, port: calls.append((mode, port))
     )
     monkeypatch.setattr(sys, "argv", ["riir-airflow", "--mode", "prod", "serve"])
     cli_app()
-    assert calls == [("prod", {"port": 80, "log_level": "info", "workers": 1})]
+    assert calls == [("prod", None)]
 
 
 def test_cli_mode_dev_serve(monkeypatch):
     calls = []
     monkeypatch.setattr(
-        Serve, "_run_server", lambda self, mode, **kwargs: calls.append((mode, kwargs))
+        Serve, "_run_server", lambda self, mode, port: calls.append((mode, port))
     )
     monkeypatch.setattr(sys, "argv", ["riir-airflow", "--mode", "dev", "serve"])
     cli_app()
-    assert calls == [("dev", {"port": 8080, "reload": True})]
+    assert calls == [("dev", None)]
 
 
 @pytest.mark.parametrize(
-    ("env_mode", "mode_args", "port_args", "expected"),
+    ("env_serve", "mode_args", "port_args", "expected"),
     [
         (None, [], [], ("dev", None)),
-        ("prod", [], [], ("prod", None)),
-        ("prod", ["--mode", "dev"], ["--port", "0"], ("dev", 0)),
+        ('{"PORT":"1_000.0"}', [], [], ("dev", 1000)),
+        ('{"port":1000,"PORT":0}', [], [], ("dev", 0)),
+        ('{"port":1000}', [], ["--port=null"], ("dev", None)),
+        ('{"native":true,"port":1000}', [], ["--port=+80"], ("dev", 80)),
+        ("invalid JSON", ["--mode", "prod"], [], ("prod", None)),
     ],
 )
-def test_native_cli_skips_uvicorn_options(
-    monkeypatch, env_mode, mode_args, port_args, expected
+def test_cli_resolves_serve_port(
+    monkeypatch, env_serve, mode_args, port_args, expected
 ):
-    if env_mode is None:
-        monkeypatch.delenv("RIIR_MODE", raising=False)
+    if env_serve is None:
+        monkeypatch.delenv("RIIR_SERVE", raising=False)
     else:
-        monkeypatch.setenv("RIIR_MODE", env_mode)
-
-    def unexpected_options(*args):
-        pytest.fail("Native serve must skip Uvicorn options")
-
+        monkeypatch.setenv("RIIR_SERVE", env_serve)
     calls = []
-    monkeypatch.setattr(serve, "serve_options", unexpected_options)
     monkeypatch.setattr(
-        _native, "serve_native", lambda mode, port: calls.append((mode, port)) or True
+        Serve, "_run_server", lambda self, mode, port: calls.append((mode, port))
     )
-    monkeypatch.setattr(
-        sys, "argv", ["riir-airflow", *mode_args, "serve", "--native", *port_args]
-    )
+    monkeypatch.setattr(sys, "argv", ["riir-airflow", *mode_args, "serve", *port_args])
     cli_app()
     assert calls == [expected]
 
 
-def test_native_cli_preserves_subcommand_environment(monkeypatch):
-    monkeypatch.setenv("riir_mode", "prod")
-    monkeypatch.setenv("riir_serve", '{"port": 12345}')
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "serve", "--native"])
-    calls = []
-    monkeypatch.setattr(
-        _native, "serve_native", lambda mode, port: calls.append((mode, port)) or True
-    )
-    cli_app()
-    assert calls == [("prod", 12345)]
-
-
-@pytest.mark.parametrize(
-    ("args", "env_serve", "expected"),
-    [
-        ([], '{"NATIVE":"YES","port":"1_000.0"}', ("dev", 1000)),
-        ([], '{"native":true,"port":1000,"PORT":0}', ("dev", 0)),
-        (["--port=null"], '{"native":true,"port":1000}', ("dev", None)),
-        (["--port=+80", "--native"], '{"native":null,"port":-1}', ("dev", 80)),
-        (["--no-native", "--native"], "invalid JSON", ("dev", None)),
-    ],
-)
-def test_native_cli_resolves_serve_options(monkeypatch, args, env_serve, expected):
-    monkeypatch.setenv("RIIR_MODE", "dev")
-    monkeypatch.setenv("RIIR_SERVE", env_serve)
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "serve", *args])
-    calls = []
-    monkeypatch.setattr(
-        _native, "serve_native", lambda mode, port: calls.append((mode, port)) or True
-    )
-    cli_app()
-    assert calls == [expected]
-
-
-def test_environment_native_selection_preserves_cli_negation(monkeypatch):
-    monkeypatch.setenv("RIIR_MODE", "dev")
-    monkeypatch.setenv("RIIR_SERVE", '{"native": true, "port": 12345}')
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "serve", "--no-native"])
-    calls = []
-    monkeypatch.setattr(
-        Serve, "_run_server", lambda self, mode, **kwargs: calls.append((mode, kwargs))
-    )
-    cli_app()
-    assert calls == [("dev", {"port": 12345, "reload": True})]
-
-
-def test_environment_selected_native_serve_uses_environment_mode_and_port(monkeypatch):
+def test_environment_serve_uses_environment_mode_and_port(monkeypatch):
     monkeypatch.setenv("RIIR_MODE", "prod")
-    monkeypatch.setenv("RIIR_SERVE", '{"native": true, "port": 12345}')
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "serve"])
+    monkeypatch.setenv("RIIR_SERVE", '{"port": 12345}')
     calls = []
     monkeypatch.setattr(
-        _native, "serve_native", lambda mode, port: calls.append((mode, port)) or True
+        Serve, "_run_server", lambda self, mode, port: calls.append((mode, port))
     )
+    monkeypatch.setattr(sys, "argv", ["riir-airflow", "serve"])
     cli_app()
     assert calls == [("prod", 12345)]
 
@@ -173,7 +122,8 @@ def test_environment_selected_native_serve_uses_environment_mode_and_port(monkey
         (["bogus"], None, 2, "unrecognized subcommand"),
         (["show", "--mode", "dev"], None, 2, "--mode"),
         (["serve", "--port"], None, 2, "--port"),
-        (["serve", "--native=true"], None, 2, "--native"),
+        (["serve", "--native"], None, 2, "--native"),
+        (["serve", "--no-native"], None, 2, "--no-native"),
         (["--mode=null", "show"], None, 1, "mode: Input should be a valid string"),
         (["serve", "--port", "-1"], None, 1, "greater than or equal to 0"),
         (["serve", "--port", "-.5"], None, 1, "valid integer"),
@@ -185,15 +135,9 @@ def test_environment_selected_native_serve_uses_environment_mode_and_port(monkey
         ),
         (
             ["serve"],
-            '{"native": true, "port": 65536}',
+            '{"port": 65536}',
             1,
             "less than or equal to 65535",
-        ),
-        (
-            ["serve"],
-            '{"native":null}',
-            1,
-            "serve.native: Input should be a valid boolean",
         ),
     ],
 )
@@ -213,7 +157,7 @@ def test_cli_errors(monkeypatch, capsys, args, settings, code, message):
     ("args", "features"),
     [
         (["-h"], ["--mode", "serve", "show"]),
-        (["serve", "--help"], ["--native", "--no-native", "--port"]),
+        (["serve", "--help"], ["--port"]),
         (["show", "--help"], ["show", "--help"]),
     ],
 )
@@ -226,13 +170,16 @@ def test_cli_help(monkeypatch, capsys, args, features):
     output = capsys.readouterr()
     assert not output.err
     assert all(feature in output.out for feature in features)
+    assert "--native" not in output.out
+    assert "--no-native" not in output.out
 
 
 def test_cli_restores_settings_context_on_error(monkeypatch):
     initial_settings = get_settings()
 
-    def fail(self, mode, **options):
+    def fail(self, mode, port):
         assert mode == "prod"
+        assert port is None
         assert get_settings().mode == "prod"
         raise RuntimeError("server failed")
 
@@ -245,14 +192,7 @@ def test_cli_restores_settings_context_on_error(monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["", "Prod", "staging"])
-@pytest.mark.parametrize("native_args", [[], ["--native"]])
-def test_cli_invalid_serve_mode(monkeypatch, capsys, mode, native_args):
-    def unexpected_server(*args, **kwargs):
-        pytest.fail("Uvicorn must not start for an invalid mode")
-
-    monkeypatch.setattr(Serve, "_run_server", unexpected_server)
-    monkeypatch.setattr(
-        sys, "argv", ["riir-airflow", "--mode", mode, "serve", *native_args]
-    )
+def test_cli_invalid_serve_mode(monkeypatch, capsys, mode):
+    monkeypatch.setattr(sys, "argv", ["riir-airflow", "--mode", mode, "serve"])
     cli_app()
-    assert capsys.readouterr().out == "Invalid parameter. Use 'prod' or 'dev'.\n"
+    assert capsys.readouterr().out == INVALID_MODE + "\n"

@@ -2200,12 +2200,9 @@ wheels = [
 name = "riir-airflow"
 version = "0.1.0"
 source = { editable = "." }
-
-[package.optional-dependencies]
-compat = [
+dependencies = [
     { name = "a2wsgi" },
     { name = "apache-airflow" },
-    { name = "sh" },
     { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
 ]
@@ -2215,27 +2212,23 @@ dev = [
     { name = "apache-airflow" },
     { name = "prek" },
     { name = "pytest" },
-    { name = "riir-airflow", extra = ["compat"] },
     { name = "ruff" },
     { name = "zensical" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "a2wsgi", marker = "extra == 'compat'", specifier = ">=1.10.10" },
-    { name = "apache-airflow", marker = "extra == 'compat'", specifier = ">=3.4" },
-    { name = "sh", marker = "extra == 'compat'", specifier = ">=2.4.0" },
-    { name = "starlette", marker = "extra == 'compat'", specifier = ">=1.10.0" },
-    { name = "uvicorn", extras = ["standard"], marker = "extra == 'compat'", specifier = ">=0.54.0" },
+    { name = "a2wsgi", specifier = ">=1.10.10" },
+    { name = "apache-airflow", specifier = ">=3.4" },
+    { name = "starlette", specifier = ">=1.10.0" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
 ]
-provides-extras = ["compat"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "apache-airflow", specifier = "==3.4.0" },
     { name = "prek", specifier = ">=0.5.11" },
     { name = "pytest", specifier = ">=9.2.0" },
-    { name = "riir-airflow", extras = ["compat"] },
     { name = "ruff", specifier = ">=0.17.6" },
     { name = "zensical", specifier = ">=0.1.3,<0.2" },
 ]
@@ -2412,15 +2405,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/42/94/f3e16c3a7949fa28a777aa30830bf89098026e13669144b0ec1b147f17f4/setproctitle-1.3.8-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:97b35b15f81363a314baca76674c19027dce19eed1590abd51c2d285830efd50", size = 34488, upload-time = "2026-10-01T21:09:11.756Z" },
     { url = "https://files.pythonhosted.org/packages/4c/e7/9baa826fc44c6f607a39ad35d419da7f51dec2df31ef169e7a4a34e1cc75/setproctitle-1.3.8-cp315-cp315t-win32.whl", hash = "sha256:ecf44731e351c6100885120cecf53a0f43a1bb975a92480de1f9e022ab542bc1", size = 12260, upload-time = "2026-10-01T21:09:13.6Z" },
     { url = "https://files.pythonhosted.org/packages/71/fb/08f55fab7294d18a6b1bc6d13340706c998b4641bd5f99ed9c7a626fcbf0/setproctitle-1.3.8-cp315-cp315t-win_amd64.whl", hash = "sha256:61aac898128dade36438da9387fea570f00cd519ad5231d3b268913afc2fc329", size = 13170, upload-time = "2026-10-01T21:09:15.351Z" },
-]
-
-[[package]]
-name = "sh"
-version = "2.4.0"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/e9/c8/137093889a8b8c9a66c9b46079cf2a0e155a8be027df212a4041e3b7b09c/sh-2.4.0.tar.gz", hash = "sha256:a250aef68509ed93419c9a1d90b0647cd5cbe26107ba94d3717ef5b6d595ffd9", size = 136950, upload-time = "2026-07-25T21:44:42.705Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/23/dd/6b9aceecddbb3df894003d6a5005bd90bce3cf4743c28c406ebecc8d80f6/sh-2.4.0-py3-none-any.whl", hash = "sha256:98eba32eeb5ecdd310668737d7461e668afc42b273550d0bc198a1c5c2b1ab36", size = 48619, upload-time = "2026-07-25T21:44:41.216Z" },
 ]
 
 [[package]]

@@ -5,7 +5,7 @@ from riir_airflow._lowlevel import parse_cli
 
 
 def _run(
-    mode: str, command: str, native: bool, port: int | None, database: str | None = None
+    mode: str, command: str, port: int | None, database: str | None = None
 ) -> None:
     if command == "scheduler-status":
         from riir_airflow._lowlevel import scheduler_status
@@ -18,12 +18,6 @@ def _run(
                 file=sys.stderr,
             )
             raise SystemExit(1) from None
-        return
-
-    if native:
-        from riir_airflow.cli._native import run_native
-
-        run_native(mode, port)
         return
 
     from riir_airflow.configuration import Settings, active_settings

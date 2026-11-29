@@ -5,10 +5,9 @@
 | 이름 | 엔트리 포인트 | 설명 |
 | --- | --- | --- |
 | `riir-airflow` | `riir_airflow.__main__:cli_app` | 최상위 CLI입니다. |
-| `riir-airflow --version` | Rust CLI 파서 | 설치된 버전을 출력합니다. 기본 패키지만 설치하면 됩니다. |
+| `riir-airflow --version` | Rust CLI 파서 | 설치된 버전을 출력합니다. |
 | `riir-airflow show` | `riir_airflow.cli.show:Show` | 현재 `RIIR_MODE` 값을 출력합니다. |
-| `riir-airflow serve` | `riir_airflow.cli.serve:Serve` | `dev` 모드에서는 8080 포트, `prod` 모드에서는 80 포트로 ASGI 앱을 실행합니다. `riir-airflow[compat]` 설치가 필요합니다. |
-| `riir-airflow serve --native` | Rust Axum 서버 | `127.0.0.1`에서 `/health`를 제공합니다. 기본 패키지만 설치하면 됩니다. |
+| `riir-airflow serve` | Rust Axum 서버 | `127.0.0.1`에서 단일 HTTP 리스너를 열고 `/health`는 Rust가 처리합니다. 다른 경로는 같은 프로세스의 호환 ASGI 앱으로 전달합니다. 기본 포트는 `dev`에서 8080, `prod`에서 80입니다. |
 | `riir-airflow scheduler-status --database PATH` | Rust SQLite 조회 | 기존 Airflow 3.4 SQLite 메타데이터의 스케줄링 상태별 건수를 JSON으로 출력합니다. |
 
 `scheduler-status`는 단일 호스트의 SQLite 파일 경로를 받아 읽기 전용으로 엽니다.
@@ -17,15 +16,14 @@
 `up_for_reschedule`, `deferred`, `awaiting_input` 건수가 포함됩니다.
 상태가 SQL `NULL`인 태스크 인스턴스는 `no_state`로 집계합니다. 각 상태에 해당하는 행이 없으면 건수는 `0`입니다.
 
-최상위 `--mode` 옵션이 `show`와 `serve`가 사용하는 모드를 결정하며, 없으면 `RIIR_MODE`(기본값 `dev`)를 사용합니다.
+최상위 `--mode` 옵션은 `dev`/`prod` 배포 프로필만 선택하며, 실행 경로는 바꾸지 않습니다.
+없으면 `RIIR_MODE`(기본값 `dev`)를 사용합니다.
 
-두 방식 모두 `serve --port PORT`로 포트를 바꿀 수 있습니다. Axum 서버에는
-`compat`가 설치되어 있으면 미매칭 HTTP 경로를 같은 프로세스의 호환 ASGI 앱에
-전달합니다. 두 서버의 호환 앱은 `dev`와 `prod`에서 riir API 문서를 제공합니다.
-`prod`에서는 Airflow UI·API·인증을 `/airflow`에 마운트합니다.
-자동 리로드는 Uvicorn의 `dev` 모드에서 제공됩니다. 기본 wheel만 설치한 Axum은
-미매칭 경로에 JSON 404를 반환합니다. Axum은 루프백의 단일 HTTP/1 포트를
-사용하며 WebSocket은 지원 범위 밖입니다.
+`serve --port PORT`로 포트를 바꿀 수 있습니다. 호환 앱은 `dev`와 `prod`에서
+riir API 문서를 제공하고, `prod`에서는 Airflow UI·API·인증을 `/airflow`에
+마운트합니다. Axum 라우터에 일치하는 경로는 Rust가 직접 처리하고 그 외 경로만
+호환 앱으로 전달합니다. 단일 HTTP/1 포트를 사용하며 WebSocket과 자동 리로드는
+지원 범위 밖입니다.
 
 설치한 Python 환경에서는 `python -m riir_airflow`로 같은 하위 명령과 옵션을 사용할 수 있습니다.
 
@@ -37,17 +35,17 @@
 | 환경 변수 | 기본값 | 타입 | 설명 |
 | --- | --- | --- | --- |
 | `RIIR_MODE` | `dev` | 문자열 | 실행 모드. `dev` 또는 `prod`를 사용합니다. |
-| `RIIR_SERVE` | `{}` | JSON 객체 | `serve`의 `native`와 `port`를 지정합니다. 예를 들어 `{"native":true,"port":8081}`을 사용할 수 있습니다. |
+| `RIIR_SERVE` | `{}` | JSON 객체 | `serve`의 `port`를 지정합니다. 예를 들어 `{"port":8081}`을 사용할 수 있습니다. |
 
-`serve --no-native`는 환경 변수의 네이티브 서버 선택을 덮어씁니다.
+명령줄 `--port`는 `RIIR_SERVE`의 값보다 우선합니다.
 `--port null` 또는 JSON의 `"port":null`은 모드의 기본 포트를 선택합니다.
 
 Python에서는 `riir_airflow.configuration.Settings()`로 환경 변수에서 모드를
 읽고 `Settings(mode="prod")`로 직접 지정할 수 있습니다. CLI가 Python 명령을
 실행하는 동안 `get_settings()`는 해석을 마친 모드를 반환합니다.
 
-기본 wheel에는 Python 런타임 의존성이 없습니다. `compat`를 설치하면
-Airflow가 사용하는 FastAPI를 통해 `pydantic-settings`가 전이 의존성으로 설치될 수 있습니다.
+기본 wheel에는 호환 앱 실행에 필요한 Python 런타임 의존성이 포함되어 있습니다.
+별도의 `compat` extra는 없습니다.
 
 ## Airflow 환경 변수
 
@@ -75,6 +73,7 @@ Airflow가 사용하는 FastAPI를 통해 `pydantic-settings`가 전이 의존�
 | `mise run lint` | `ruff check` |
 | `mise run lint-fix` | `ruff check --fix` |
 | `mise run test` | `pytest` |
+| `mise run test-wheel` | 기본 휠을 extra 없이 설치한 뒤 두 CLI 진입점과 HTTP·호환·Rust 경로 테스트를 실행합니다. |
 | `mise run docs` | `zensical serve` |
 | `mise run docs-check` | `zensical build` |
 | `mise run run` | 애플리케이션 실행 |

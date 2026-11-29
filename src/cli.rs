@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 
 use clap::builder::OsStringValueParser;
 use clap::error::ErrorKind;
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, Command};
 use serde_json::Value;
 
 pub enum ServeMode {
@@ -27,7 +27,7 @@ pub struct Config {
 
 pub enum Subcommand {
     Show,
-    Serve { native: bool, port: Option<u16> },
+    Serve { port: Option<u16> },
     SchedulerStatus { database: OsString },
 }
 
@@ -85,21 +85,7 @@ fn command() -> Command {
         )
         .subcommand(
             Command::new("serve")
-                .about("Start the ASGI or native HTTP server")
-                .arg(
-                    Arg::new("native")
-                        .long("native")
-                        .action(ArgAction::SetTrue)
-                        .overrides_with("no-native")
-                        .help("Serve /health directly with Axum"),
-                )
-                .arg(
-                    Arg::new("no-native")
-                        .long("no-native")
-                        .action(ArgAction::SetTrue)
-                        .overrides_with("native")
-                        .help("Serve through Uvicorn"),
-                )
+                .about("Start the HTTP server")
                 .arg(
                     Arg::new("port")
                         .long("port")
@@ -207,16 +193,6 @@ fn resolve_serve(
             .rfind(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value)
     };
-    let native = if args.get_flag("native") {
-        true
-    } else if args.get_flag("no-native") {
-        false
-    } else {
-        field("native")
-            .map(parse_native)
-            .transpose()?
-            .unwrap_or(false)
-    };
     let port = match args.remove_one::<OsString>("port") {
         Some(value) if value == "null" => None,
         Some(value) => Some(parse_port_string(value.to_str().unwrap_or_default())?),
@@ -230,24 +206,7 @@ fn resolve_serve(
             _ => return Err(invalid_port()),
         },
     };
-    Ok(Subcommand::Serve { native, port })
-}
-
-fn parse_native(value: &Value) -> Result<bool, CliExit> {
-    match value {
-        Value::Bool(value) => return Ok(*value),
-        Value::Number(value) if value.as_f64() == Some(1.0) => return Ok(true),
-        Value::Number(value) if value.as_f64() == Some(0.0) => return Ok(false),
-        Value::String(value) => match value.to_ascii_lowercase().as_str() {
-            "1" | "true" | "t" | "on" | "yes" | "y" => return Ok(true),
-            "0" | "false" | "f" | "off" | "no" | "n" => return Ok(false),
-            _ => {}
-        },
-        _ => {}
-    }
-    Err(CliExit::validation(
-        "serve.native: Input should be a valid boolean\n",
-    ))
+    Ok(Subcommand::Serve { port })
 }
 
 fn invalid_port() -> CliExit {
@@ -281,5 +240,16 @@ fn parse_port_number(value: f64) -> Result<u16, CliExit> {
         ))
     } else {
         Ok(value as u16)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_modes_resolve_default_ports() {
+        assert_eq!(ServeMode::Dev.default_port(), 8080);
+        assert_eq!(ServeMode::Prod.default_port(), 80);
     }
 }

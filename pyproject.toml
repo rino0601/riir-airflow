@@ -6,18 +6,14 @@ build-backend = "maturin"
 name = "riir-airflow"
 version = "0.1.0"
 description = "Add your description here"
-dependencies = []
-readme = "README.md"
-requires-python = ">=3.13"
-
-[project.optional-dependencies]
-compat = [
+dependencies = [
     "a2wsgi>=1.10.10",
     "apache-airflow>=3.4",
-    "sh>=2.4.0",
     "starlette>=1.10.0",
     "uvicorn[standard]>=0.54.0",
 ]
+readme = "README.md"
+requires-python = ">=3.13"
 
 [project.scripts]
 riir-airflow = 'riir_airflow.__main__:cli_app'
@@ -29,7 +25,6 @@ features = ["pyo3/extension-module"]
 
 [dependency-groups]
 dev = [
-    "riir-airflow[compat]",
     "apache-airflow==3.4.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",

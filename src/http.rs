@@ -135,7 +135,7 @@ fn start_bridge(mode: &str) -> PyResult<Option<AsgiBridge>> {
         }
         let runtime = py
             .import("riir_airflow._core.compat_app")?
-            .call_method1("start_native_runtime", (mode,))?;
+            .call_method1("start_compat_runtime", (mode,))?;
         Ok(Some(AsgiBridge::new(
             runtime.unbind(),
             ASGI_BODY_LIMIT,
@@ -205,7 +205,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn native_handler_errors_do_not_reach_the_fallback() {
+    async fn rust_handler_errors_do_not_reach_the_fallback() {
         Python::initialize();
         // Any call to this fake runtime fails with a different response body.
         let runtime = Python::attach(|py| py.None());
@@ -216,7 +216,7 @@ mod tests {
             bridge: Some(AsgiBridge::new(runtime, 1024, 1024)),
         }))
         .route(
-            "/native-error/{status}",
+            "/rust-error/{status}",
             get(|Path(status): Path<u16>| async move {
                 (StatusCode::from_u16(status).unwrap(), "native error")
             }),
@@ -233,7 +233,7 @@ mod tests {
         for status in [404, 405, 500] {
             let mut stream = TcpStream::connect(address).await.unwrap();
             let request = format!(
-                "GET /native-error/{status} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                "GET /rust-error/{status} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
             );
             stream.write_all(request.as_bytes()).await.unwrap();
             let mut response = String::new();

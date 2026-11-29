@@ -854,7 +854,7 @@ impl NativeScheduler {
         }
 
         let mut delegate = Vec::new();
-        for (dto, graph) in candidates.iter().zip(graphs.iter()) {
+        'runs: for (dto, graph) in candidates.iter().zip(graphs.iter()) {
             let run_id: i64 = item(dto, "id")?.extract()?;
             if !supported_dependency_run(dto)? || graph.is_none() {
                 delegate.push(run_id);
@@ -867,7 +867,30 @@ impl NativeScheduler {
             let run_name = optional_string(dto, "run_id")?
                 .ok_or_else(|| PyValueError::new_err("missing run id in dependency candidate"))?;
             let version = optional_string(dto, "created_dag_version_id")?;
-            let tis = dependency_tis(&transaction, &dag_id, &run_name)?;
+            let mut tis = dependency_tis(&transaction, &dag_id, &run_name)?;
+            for ti in &mut tis {
+                if ti.state.as_deref() != Some("up_for_retry") || ti.retry_at.is_some() {
+                    continue;
+                }
+                let Some(deadline) = graph.retry_at.get(&ti.id) else {
+                    delegate.push(run_id);
+                    continue 'runs;
+                };
+                let updated = match transaction.execute(
+                    "UPDATE task_instance SET retry_at = ?1 WHERE id = ?2
+                     AND working_set IS TRUE AND state = 'up_for_retry' AND retry_at IS NULL",
+                    params![deadline, ti.id],
+                ) {
+                    Ok(updated) => updated,
+                    Err(error) if is_busy(&error) => return Ok(None),
+                    Err(error) => return Err(sql_error(error)),
+                };
+                if updated != 1 {
+                    delegate.push(run_id);
+                    continue 'runs;
+                }
+                ti.retry_at = Some(deadline.clone());
+            }
             let mut ti_states = HashMap::new();
             let mut propagatable = Vec::new();
             let mut premature = Vec::new();
@@ -1442,6 +1465,7 @@ fn supported_dependency_run(dto: &Bound<'_, PyDict>) -> PyResult<bool> {
 struct DependencyGraph {
     upstreams: HashMap<String, Vec<String>>,
     leaves: HashSet<String>,
+    retry_at: HashMap<String, String>,
 }
 
 fn dependency_graph(entry: &Bound<'_, PyDict>) -> PyResult<DependencyGraph> {
@@ -1452,9 +1476,14 @@ fn dependency_graph(entry: &Bound<'_, PyDict>) -> PyResult<DependencyGraph> {
         predecessors.insert(task_id.extract()?, parents.extract()?);
     }
     let leaves: Vec<String> = item(entry, "leaves")?.extract()?;
+    let retry_at = match entry.get_item("retry_at")? {
+        Some(value) if !value.is_none() => value.extract()?,
+        _ => HashMap::new(),
+    };
     Ok(DependencyGraph {
         upstreams: predecessors,
         leaves: leaves.into_iter().collect(),
+        retry_at,
     })
 }
 

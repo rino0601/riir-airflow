@@ -1,4 +1,8 @@
+import os
+import signal
+import socket
 import sqlite3
+import subprocess
 import sys
 import time
 from contextlib import closing, nullcontext
@@ -6,6 +10,8 @@ from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from unittest.mock import patch
 
+import httpx
+import pytest
 from airflow.jobs.job import Job
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
@@ -1141,8 +1147,102 @@ def phase_handoff(mode):
         assert set(update_calls) == {"native_run", "delegated_run"}
 
 
+_EXECUTION_API = """\
+import sys
+import uvicorn
+from airflow.api_fastapi.app import create_app
+uvicorn.run(create_app(apps="execution"), fd=int(sys.argv[1]))
+"""
+
+
+def native_task_execution(mode):
+    from pathlib import Path
+
+    from airflow.executors.workloads import WorkloadType
+
+    attempts_file = Path("execution-attempts.txt").resolve()
+    attempts_file.unlink(missing_ok=True)
+    os.environ["EXECUTION_PROBE_ATTEMPTS"] = str(attempts_file)
+    api_log = Path("execution-api.log")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        url = f"http://127.0.0.1:{port}/execution/"
+        os.environ["AIRFLOW__CORE__EXECUTION_API_SERVER_URL"] = url
+        with api_log.open("w") as output:
+            api = subprocess.Popen(
+                [sys.executable, "-c", _EXECUTION_API, str(listener.fileno())],
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                env=os.environ.copy(),
+                cwd=os.getcwd(),
+                start_new_session=True,
+                pass_fds=(listener.fileno(),),
+            )
+    try:
+        deadline = time.monotonic() + 60
+        with httpx.Client(timeout=1, trust_env=False) as client:
+            while api.poll() is None and time.monotonic() < deadline:
+                try:
+                    if client.get(f"http://127.0.0.1:{port}/openapi.json").is_success:
+                        break
+                except httpx.TransportError:
+                    pass
+            else:
+                pytest.fail(f"Execution API did not start:\n{api_log.read_text()}")
+        trigger_run("retry_run", dag_id="retry_probe")
+        trigger_run("failure_run", dag_id="failure_probe")
+        _, runner = start_runner(mode)
+        delegate_calls = []
+        update_calls = []
+        observe_delegate(runner, delegate_calls)
+        observe_run_updates(update_calls)
+
+        def states():
+            return dict(
+                query(
+                    "SELECT r.run_id, r.state FROM dag_run AS r "
+                    "WHERE r.dag_id IN ('retry_probe', 'failure_probe') ORDER BY r.run_id"
+                )
+            )
+
+        for _ in range(12):
+            iteration(runner)
+            runner.native_driver.native.wait_for_task()
+            if set(states().values()) <= {"success", "failed"}:
+                break
+        assert states() == {"failure_run": "failed", "retry_run": "success"}, states()
+        assert sorted(attempts_file.read_text().splitlines()) == [
+            "failure:1",
+            "failure:2",
+            "retry:1",
+            "retry:2",
+        ]
+        assert delegate_calls == [], (delegate_calls, states())
+        assert update_calls == [], (update_calls, states())
+        assert not runner.executor.executor_queues[WorkloadType.EXECUTE_TASK]
+        assert query(
+            "SELECT count(*) FROM task_instance WHERE working_set IS TRUE "
+            "AND state IN ('queued', 'running')"
+        ) == [(0,)]
+        assert [
+            row[0]
+            for row in query(
+                "SELECT DISTINCT json_extract(extra, '$.executor_id') FROM log "
+                "WHERE event = 'queued' AND json_extract(extra, '$.executor_id') IS NOT NULL"
+            )
+        ]
+    finally:
+        try:
+            os.killpg(api.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        api.wait(timeout=10)
+
+
 PROBES = {
     "scheduler_admission": scheduler_admission,
+    "native_task_execution": native_task_execution,
     "scheduled_runs": scheduled_runs,
     "unsupported_schedule_creation": unsupported_schedule_creation,
     "schedule_executor_tasks": schedule_executor_tasks,

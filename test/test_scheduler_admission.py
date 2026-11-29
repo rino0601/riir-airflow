@@ -165,6 +165,10 @@ def test_native_scheduler_phase_handoff_is_explicit(admission_probe, mode):
     admission_probe(["phase_handoff_probe.py"], "phase_handoff", mode)
 
 
+def test_native_scheduler_executes_real_python_task_lifecycle(admission_probe):
+    admission_probe(["execution_probe.py"], "native_task_execution", "native")
+
+
 def test_database_path_keeps_relative_sqlite_url(monkeypatch):
     from airflow.configuration import conf
     from riir_airflow.scheduler import _database_path

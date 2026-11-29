@@ -747,6 +747,7 @@ def dagrun_timeouts(mode):
 
 
 def retry_period(mode):
+    fallback = mode == "retry-fallback-native"
     _, runner = start_runner(mode)
     trigger_run("probe")
     delegate_calls = []
@@ -762,7 +763,8 @@ def retry_period(mode):
 
     def set_retry(retry_at):
         write(
-            "UPDATE task_instance SET state = 'up_for_retry', retry_at = ? "
+            "UPDATE task_instance SET state = 'up_for_retry', retry_at = ?, "
+            "retry_reason = 'probe', retry_delay_override = 1.5 "
             "WHERE run_id = 'probe' AND task_id = 'upstream'",
             (retry_at,),
         )
@@ -778,17 +780,69 @@ def retry_period(mode):
         set_retry(past)
         iteration(runner)
         assert states() == {"upstream": "scheduled", "downstream": None}, states()
+        assert query(
+            "SELECT retry_at, retry_reason, retry_delay_override, "
+            "scheduled_dttm IS NOT NULL, try_number "
+            "FROM task_instance WHERE run_id = 'probe' AND task_id = 'upstream'"
+        ) == [(None, None, None, 1, 1)]
 
     if mode.endswith("native"):
         run_pk = query("SELECT id FROM dag_run WHERE run_id = 'probe'")[0][0]
         assert len(graph_calls) == 3
-        assert len(delegate_calls) == 1
-        assert [call[0]["id"] if call[0] else None for call in graph_calls] == [
-            run_pk,
-            run_pk,
-            None,
-        ]
-        assert delegate_calls == [[run_pk]]
+        if fallback:
+            assert graph_calls == [[None], [None], [None]]
+            assert delegate_calls == [[run_pk], [run_pk], [run_pk]]
+        else:
+            assert [call[0]["id"] for call in graph_calls] == [run_pk] * 3
+            assert delegate_calls == []
+
+
+def retry_claim(mode):
+    _, runner = start_runner(mode)
+    trigger_run("probe")
+    hold_tasks(runner)
+    phases = runner.native_driver.phases
+    prepare = phases.prepare_workload
+    claims = []
+
+    def observe(dto):
+        claims.append(dto["id"])
+        return prepare(dto)
+
+    phases.prepare_workload = observe
+
+    def attempt():
+        return query(
+            "SELECT id, state, try_number, retry_at, retry_reason, "
+            "retry_delay_override, external_executor_id "
+            "FROM task_instance WHERE run_id = 'probe' AND task_id = 'upstream'"
+        )[0]
+
+    assert iteration(runner) == 1
+    first = attempt()
+    assert first[1] == "queued" and first[6] is not None
+    assert claims == [first[0]]
+    release_task(runner)
+
+    past = (timezone.utcnow() - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S.%f")
+    write(
+        "UPDATE task_instance SET state = 'up_for_retry', try_number = 2, "
+        "retry_at = ?, retry_reason = 'probe', retry_delay_override = 1.5 WHERE id = ?",
+        (past, first[0]),
+    )
+    assert iteration(runner) == 1
+    retry = attempt()
+    assert retry[:6] == (first[0], "queued", 2, None, None, None)
+    assert retry[6] is not None and retry[6] != first[6]
+    assert claims == [first[0], first[0]]
+    assert query(
+        "SELECT count(*) FROM task_instance WHERE working_set IS TRUE "
+        "AND state = 'queued'"
+    ) == [(1,)]
+    assert iteration(runner) == 0
+    assert attempt() == retry
+    assert claims == [first[0], first[0]]
+    release_task(runner)
 
 
 def finalized_task_outcomes(mode):
@@ -931,6 +985,7 @@ PROBES = {
     "changed_unpinned_runs": changed_unpinned_runs,
     "dagrun_timeouts": dagrun_timeouts,
     "retry_period": retry_period,
+    "retry_claim": retry_claim,
     "finalized_task_outcomes": finalized_task_outcomes,
     "phase_handoff": phase_handoff,
 }

@@ -121,9 +121,19 @@ def test_native_scheduler_delegates_dagrun_timeouts(admission_probe, mode):
     admission_probe(["timeout_probe.py"], "dagrun_timeouts", mode)
 
 
-@pytest.mark.parametrize("mode", ["retry-native"])
+@pytest.mark.parametrize("mode", ["retry-native", "retry-fallback-native"])
 def test_native_scheduler_honors_retry_period(admission_probe, mode):
-    admission_probe(["dependency_probe.py"], "retry_period", mode)
+    dag = (
+        "dependency_fallback_probe.py"
+        if mode == "retry-fallback-native"
+        else "dependency_probe.py"
+    )
+    admission_probe([dag], "retry_period", mode)
+
+
+@pytest.mark.parametrize("mode", ["retry-native"])
+def test_native_scheduler_claims_retried_task_once(admission_probe, mode):
+    admission_probe(["dependency_probe.py"], "retry_claim", mode)
 
 
 @pytest.mark.parametrize(

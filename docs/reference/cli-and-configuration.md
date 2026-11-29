@@ -73,7 +73,6 @@ Rust에서 출력과 서버 실행에 직접 사용합니다.
 | `mise run lint` | `ruff check` |
 | `mise run lint-fix` | `ruff check --fix` |
 | `mise run test` | `pytest` |
-| `mise run test-wheel` | 기본 휠을 extra 없이 설치한 뒤 두 CLI 진입점과 HTTP·호환·Rust 경로 테스트를 실행합니다. |
 | `mise run docs` | `zensical serve` |
 | `mise run docs-check` | `zensical build` |
 | `mise run run` | 애플리케이션 실행 |

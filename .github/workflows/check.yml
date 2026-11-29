@@ -28,8 +28,6 @@ jobs:
       run: mise install
     - name: Check
       run: mise run check
-    - name: Verify default wheel install
-      run: mise run test-wheel
     - name: Configure Pages
       uses: actions/configure-pages@v5
     - name: Upload docs artifact

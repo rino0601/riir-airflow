@@ -19,7 +19,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
     - name: Install mise and tools
       uses: jdx/mise-action@v2
     - name: Cache uv
@@ -28,7 +28,7 @@ jobs:
         path: ~/.cache/uv
         key: uv-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('uv.lock', 'mise/config.toml') }}
     - name: Cache Rust builds
-      uses: Swatinem/rust-cache@v2
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - name: Check
       run: mise run check
     - name: Configure Pages

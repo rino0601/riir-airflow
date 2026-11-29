@@ -12,7 +12,7 @@ hooks = [
     { id = "check-merge-conflict", args = ["--assume-in-merge"] },
 ]
 
-# 커밋 훅은 빠른 포맷·린트만 실행한다. 전체 검사는 mise run check가 담당한다.
+# 포맷을 먼저 적용한 뒤 저장소 전체를 검사한다.
 [[repos]]
 repo = "local"
 
@@ -27,9 +27,9 @@ always_run = true
 fail_fast = true
 
 [[repos.hooks]]
-id = "mise-lint"
-name = "mise run lint"
-entry = "mise run lint"
+id = "mise-check"
+name = "mise run check"
+entry = "mise run check"
 language = "system"
 pass_filenames = false
 always_run = true

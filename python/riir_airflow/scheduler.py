@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from datetime import datetime, timedelta
 from datetime import timezone as dt_timezone
 from functools import cached_property, lru_cache, partial
@@ -90,6 +91,44 @@ def _database_path() -> Path:
     ):
         raise ValueError("native scheduler requires a file-backed SQLite database")
     return Path(url.database)
+
+
+def _retry_deadlines(dto: dict, dag, version: UUID) -> dict[str, str]:
+    previous = """SELECT current.id, current.task_id, current.try_number,
+                         current.retry_delay_override, prior.end_date
+                  FROM task_instance AS current
+                  LEFT JOIN task_instance AS prior
+                    ON prior.dag_id = current.dag_id
+                    AND prior.run_id = current.run_id
+                    AND prior.task_id = current.task_id
+                    AND prior.region_index = current.region_index
+                    AND prior.region_id = current.region_id
+                    AND prior.try_number = current.try_number - 1
+                  WHERE current.dag_id = ? AND current.run_id = ?
+                    AND current.state = 'up_for_retry'
+                    AND current.retry_at IS NULL
+                    AND current.working_set IS TRUE"""
+    with closing(sqlite3.connect(_database_path())) as connection:
+        rows = connection.execute(previous, (dto["dag_id"], dto["run_id"])).fetchall()
+    logical_date = _datetime(dto["logical_date"]) if dto["logical_date"] else None
+    deadlines = {}
+    for ti_id, task_id, try_number, override, failed_end in rows:
+        if task_id not in dag.task_dict:
+            continue
+        ti = TI(
+            dag.get_task(task_id),
+            version,
+            run_id=dto["run_id"],
+            state="up_for_retry",
+        )
+        ti.try_number = try_number
+        ti.retry_delay_override = override
+        ti.end_date = _datetime(failed_end)
+        ti.dag_run = DagRun(
+            dag_id=dto["dag_id"], run_id=dto["run_id"], logical_date=logical_date
+        )
+        deadlines[ti_id] = _sql_datetime(ti.next_retry_datetime())
+    return deadlines
 
 
 class NativeSchedulerDriver:
@@ -481,6 +520,7 @@ class SchedulerPhases:
                     "run_id": dto["run_id"],
                     "upstreams": upstreams,
                     "leaves": sorted(leaf_task_ids),
+                    "retry_at": _retry_deadlines(dto, dag, version),
                 }
                 if upstreams
                 else None

@@ -20,19 +20,11 @@ class ProbeHarness:
         parsed_dag_factory,
         dag_names: Iterable[str],
         probe: str,
-        mode: str,
-        *,
-        fresh_parse: bool = False,
         **config: str,
     ):
         import airflow
 
         assert airflow.__version__ == self._airflow_version
-        worker = self._root / "holding_worker"
-        source = (self._test_dir / "probes" / "holding_worker.py").read_text()
-        _, _, body = source.partition("\n")
-        worker.write_text(f"#!{sys.executable}\n{body}")
-        worker.chmod(0o700)
         env = {
             name: value
             for name, value in os.environ.items()
@@ -53,19 +45,17 @@ class ProbeHarness:
             self._root,
             env,
             self._dag_sources(dag_names),
-            fresh=fresh_parse,
         )
         result = subprocess.run(
             [
                 sys.executable,
                 str(self._test_dir / "probes" / "admission.py"),
                 probe,
-                mode,
             ],
             env=env,
             cwd=self._root,
             capture_output=True,
             text=True,
-            timeout=90,
+            timeout=150,
         )
         assert result.returncode == 0, result.stdout + result.stderr

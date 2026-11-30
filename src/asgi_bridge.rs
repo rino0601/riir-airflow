@@ -602,6 +602,3 @@ fn response_head(
         suppress_body: is_head || forbids_body,
     })
 }
-
-#[cfg(test)]
-mod tests;

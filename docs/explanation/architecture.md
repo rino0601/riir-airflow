@@ -72,7 +72,7 @@ for path, module in _lowlevel.airflow_module_replacements().items():
 
 RIIR 태스크 감독 프로세스가 Linux에서 `fork`로 시작하는 upstream 태스크 프로세스는 등록 상태를 상속한다. RIIR가 직접 새 인터프리터를 시작하는 경로는 위 `-c` 경계로 덮는다. Airflow 감독 프로세스가 `posix_spawn`으로 시작하는 자식은 macOS에서만 사용하고, 현재 네이티브 스케줄러는 `sys.platform != "linux"`이면 upstream 구현으로 위임하므로 지원 범위가 아니다.
 
-현재 `_lowlevel.airflow_module_replacements()`는 `airflow.utils.state`와 `airflow.sdk.bases.timetable`을 등록한다. Rust가 만든 실제 PyO3 모듈 객체가 여섯 상태 enum과 `State`의 상수·집합·색상 변환 계약 전체를 제공하며, `JobState`는 원래 모듈과 같이 `airflow.jobs.job`의 객체를 deprecation 경고와 함께 돌려준다. timetable 모듈은 서브클래스 가능한 `BaseTimetable`과 기본 스케줄·활성 실행 제한·asset/partition 플래그, 기본 `validate()`를 제공한다. Airflow의 slotted `CronMixin`과 attrs 서브클래스가 함께 동작하도록 관리형 인스턴스 dict를 가진 Rust 네이티브 heap 타입을 사용한다. upstream 상태 enum이나 timetable 클래스를 재노출하거나 개별 심볼을 패치하지 않는다. #107 모듈 작업 순서의 최우선 모듈인 `airflow.sdk.api.datamodels._generated`는 890줄의 생성된 pydantic 모델이라 아직 포팅하지 않았다. 완성되지 않은 모듈이나 부분 심볼은 등록하지 않고 upstream 구현으로 남긴다.
+공개 API의 호환성을 위해 필요한 Python 객체는 PyO3의 안전한 API로 생성한다. 상속이나 객체 생명주기처럼 Python 런타임이 이미 담당하는 책임을 Rust에서 다시 구현하지 않는다. 이는 기존 DAG와 Provider의 상속 구조를 유지하면서 메모리 관리의 복잡성을 줄이기 위한 선택이다. 완성되지 않은 모듈은 upstream 구현으로 남긴다.
 
 최종 치환 범위는 공식 문서에 정의된 모든 Python 공개 API다. Task SDK, DAG·Task·Context, decorator, operator·sensor·hook, Asset, Connection·Variable·XCom, exception·state와 trigger·timetable·listener·plugin·executor·DAG importer·secrets backend·auth manager 등 공개 확장 계약을 포함한다. Provider 자체를 일괄 포팅하거나 비공개 내부 API를 동일하게 구현할 필요는 없다. REST API와 CLI는 별도의 실행 경계에서 포팅한다.
 

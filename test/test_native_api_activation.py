@@ -34,6 +34,7 @@ exception_module = sys.modules["airflow.exceptions"]
 
 modules = _lowlevel.airflow_module_replacements()
 state = modules["airflow.utils.state"]
+timetable = modules["airflow.sdk.bases.timetable"]
 activate()
 
 import airflow.utils
@@ -152,8 +153,11 @@ activate()
 print(
     json.dumps(
         {
-            "production_registry": list(modules) == ["airflow.utils.state"]
-            and _lowlevel.airflow_module_replacements()["airflow.utils.state"] is state,
+            "production_registry": sorted(modules)
+            == ["airflow.sdk.bases.timetable", "airflow.utils.state"]
+            and _lowlevel.airflow_module_replacements()["airflow.utils.state"] is state
+            and _lowlevel.airflow_module_replacements()["airflow.sdk.bases.timetable"]
+            is timetable,
             "module_identity": state is imported_state
             is sys.modules["airflow.utils.state"]
             is airflow.utils.state,
@@ -318,9 +322,11 @@ import json
 import sys
 
 import riir_airflow.scheduler
+from airflow.sdk.bases.timetable import BaseTimetable
 from airflow.utils.state import State, TaskInstanceState
 
 state = sys.modules["airflow.utils.state"]
+timetable = sys.modules["airflow.sdk.bases.timetable"]
 print(
     json.dumps(
         {
@@ -329,6 +335,198 @@ print(
             "parent": __import__("airflow.utils", fromlist=["state"]).state is state,
             "state_identity": State.SUCCESS is TaskInstanceState.SUCCESS,
             "color": State.color(TaskInstanceState.SUCCESS) == "green",
+            "timetable": timetable.BaseTimetable is BaseTimetable
+            and not hasattr(timetable, "__file__")
+            and sys.modules["airflow.sdk.definitions.dag"].BaseTimetable is BaseTimetable,
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report
+
+
+def test_native_timetable_module_registers_subclassable_contract():
+    report = _child(
+        """
+import json
+import sys
+
+import airflow.sdk
+import airflow.sdk.bases.timetable as upstream_timetable
+
+upstream_module = sys.modules["airflow.sdk.bases.timetable"]
+upstream_base = upstream_timetable.BaseTimetable
+
+from riir_airflow import _lowlevel
+from riir_airflow._bootstrap import activate
+
+modules = _lowlevel.airflow_module_replacements()
+timetable = modules["airflow.sdk.bases.timetable"]
+activate()
+
+import importlib
+import airflow.providers.standard.operators.empty as provider_empty
+import airflow.sdk.bases.timetable as imported_timetable
+from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.sdk.definitions.asset import Asset
+from airflow.sdk.definitions.dag import DAG
+from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule
+from airflow.sdk.definitions.timetables.interval import CronDataIntervalTimetable
+from airflow.sdk.definitions.timetables.simple import ContinuousTimetable, NullTimetable
+from airflow.sdk.definitions.timetables.trigger import CronTriggerTimetable
+
+DEFAULTS = {
+    "can_be_scheduled": True,
+    "active_runs_limit": None,
+    "asset_condition": None,
+    "asset_triggered": False,
+    "asset_gated": False,
+    "partitioned_at_runtime": False,
+}
+
+
+class CustomTimetable(BaseTimetable):
+    active_runs_limit = 2
+    asset_gated = True
+
+    def validate(self):
+        self.validated = True
+
+
+custom = CustomTimetable()
+custom.can_be_scheduled = False
+custom.asset_condition = "asset"
+dag = DAG("native_timetable_dag", schedule=custom, max_active_runs=1)
+dag.validate()
+combo = AssetOrTimeSchedule(assets=Asset("a"), timetable=custom)
+cached_sdk_timetable = airflow.sdk.CronTriggerTimetable
+cached_sdk_class = vars(airflow.sdk)["CronTriggerTimetable"]
+
+print(
+    json.dumps(
+        {
+            "module_identity": imported_timetable is timetable
+            is sys.modules["airflow.sdk.bases.timetable"]
+            is importlib.import_module("airflow.sdk.bases").timetable,
+            "rust_module": type(timetable).__name__ == "module"
+            and timetable.__name__ == "airflow.sdk.bases.timetable"
+            and not hasattr(timetable, "__file__"),
+            "not_upstream_reexport": upstream_module is not timetable
+            and upstream_base is not BaseTimetable
+            and hasattr(upstream_module, "__file__"),
+            "class_identity": timetable.BaseTimetable is BaseTimetable
+            and BaseTimetable.__module__ == "airflow.sdk.bases.timetable"
+            and BaseTimetable.__qualname__ == "BaseTimetable",
+            "default_flags": all(
+                getattr(BaseTimetable, name) is value
+                and getattr(BaseTimetable(), name) is value
+                for name, value in DEFAULTS.items()
+            )
+            and BaseTimetable().validate() is None,
+            "subclass_override": custom.active_runs_limit == 2
+            and custom.asset_gated is True
+            and custom.can_be_scheduled is False
+            and custom.asset_condition == "asset"
+            and custom.asset_triggered is False
+            and custom.partitioned_at_runtime is False
+            and custom.validated is True,
+            "real_subclasses": issubclass(NullTimetable, BaseTimetable)
+            and NullTimetable.can_be_scheduled is False
+            and ContinuousTimetable.active_runs_limit == 1
+            and issubclass(CronTriggerTimetable, BaseTimetable)
+            and isinstance(CronTriggerTimetable("0 0 * * *", timezone="UTC"), BaseTimetable)
+            and issubclass(CronDataIntervalTimetable, BaseTimetable)
+            and isinstance(CronDataIntervalTimetable("0 0 * * *", "UTC"), BaseTimetable),
+            "attrs_subclass": isinstance(combo, BaseTimetable)
+            and combo.active_runs_limit == 2
+            and combo.can_be_scheduled is False,
+            "dag_parsing": dag.timetable is custom
+            and isinstance(dag.timetable, BaseTimetable)
+            and sys.modules["airflow.sdk.definitions.dag"].BaseTimetable is BaseTimetable,
+            "cached_sdk_identity": cached_sdk_class is cached_sdk_timetable
+            and issubclass(cached_sdk_timetable, BaseTimetable),
+            "provider_fallback": hasattr(provider_empty, "__file__")
+            and sys.modules[provider_empty.__name__] is provider_empty,
+            "idempotent": sys.modules["airflow.sdk.bases.timetable"] is timetable,
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report
+
+
+def test_timetable_import_order_keeps_eager_consumer_identity():
+    report = _child(
+        """
+import importlib
+import json
+import sys
+
+import airflow.sdk.bases.timetable as upstream_timetable
+from airflow.sdk.definitions.dag import DAG
+
+dag_module = sys.modules["airflow.sdk.definitions.dag"]
+eager_base = dag_module.BaseTimetable
+
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow.sdk.bases.timetable import BaseTimetable
+
+fresh_module = importlib.import_module("airflow.sdk.definitions.timetables.events")
+
+print(
+    json.dumps(
+        {
+            "module_replaced": sys.modules["airflow.sdk.bases.timetable"] is not upstream_timetable
+            and not hasattr(sys.modules["airflow.sdk.bases.timetable"], "__file__"),
+            "native_class": BaseTimetable is not upstream_timetable.BaseTimetable
+            and BaseTimetable.__module__ == "airflow.sdk.bases.timetable",
+            "eager_consumer_kept": dag_module.BaseTimetable is eager_base
+            is upstream_timetable.BaseTimetable,
+            "fresh_consumer_native": fresh_module.BaseTimetable is BaseTimetable,
+            "plain_upstream_kept": hasattr(upstream_timetable, "__file__")
+            and issubclass(DAG("plain_dag").timetable.__class__, eager_base),
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report
+
+
+def test_native_timetable_heap_type_participates_in_gc():
+    report = _child(
+        """
+import gc
+import json
+import weakref
+
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow.sdk.bases.timetable import BaseTimetable
+
+
+def make_cycle():
+    class CyclicTimetable(BaseTimetable):
+        pass
+
+    timetable = CyclicTimetable()
+    CyclicTimetable.singleton = timetable
+    return weakref.ref(CyclicTimetable), weakref.ref(timetable)
+
+
+gc.collect()
+class_ref, instance_ref = make_cycle()
+gc.collect()
+print(
+    json.dumps(
+        {
+            "class_collected": class_ref() is None,
+            "instance_collected": instance_ref() is None,
         }
     )
 )

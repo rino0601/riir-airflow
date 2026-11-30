@@ -6,10 +6,11 @@ use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::local_executor::drain_local_commands;
 use crate::scheduler;
+use crate::state;
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyOSError, PySystemExit};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyModule, PyString};
+use pyo3::types::{PyBytes, PyDict, PyString};
 
 const INVALID_MODE: &str = "Invalid parameter. Use 'prod' or 'dev'.";
 
@@ -126,13 +127,10 @@ fn settings_mode() -> OsString {
 }
 
 #[pyfunction]
-fn airflow_module_replacements(py: Python<'_>) -> Bound<'_, PyDict> {
-    PyDict::new(py)
-}
-
-#[pyfunction]
-fn native_module<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyModule>> {
-    PyModule::new(py, name)
+fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let modules = PyDict::new(py);
+    modules.set_item(state::MODULE_PATH, state::module(py)?)?;
+    Ok(modules)
 }
 
 /// A Python module implemented in Rust.
@@ -150,6 +148,5 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(report_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(settings_mode, m)?)?;
     m.add_function(wrap_pyfunction!(airflow_module_replacements, m)?)?;
-    m.add_function(wrap_pyfunction!(native_module, m)?)?;
     Ok(())
 }

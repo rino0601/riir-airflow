@@ -43,7 +43,7 @@ from airflow.sdk import DAG
 
 RIIR의 실행 진입점에서 [Airflow 3.4.0의 Python 공개 API](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html) 중 포팅한 모듈·클래스·함수를 PyO3 객체로 직접 연결합니다. 아직 포팅하지 않은 API는 Apache Airflow 구현을 사용합니다. DAG 작성자에게 별도의 RIIR import 경로를 요구하지 않습니다.
 
-이는 목표 구조이며, 현재는 기존 Python shim을 통한 호환성 검증 단계입니다. import 치환 기반이 마련되면 경로 이름을 맞추기 위한 shim을 제거합니다. 자세한 구조는 [아키텍처](./docs/explanation/architecture.md#airflow-python-api)를 참고하세요.
+자세한 목표 구조는 [아키텍처](./docs/explanation/architecture.md#airflow-python-api)를 참고하세요.
 
 `airflow.cfg` 와 관련 `AIRFLOW__XXX__XXX` 환경 변수 들은 그대로 사용 가능할 것 입니다.
 몇몇 항목은 후술할 목표에 의해, 의미없는 설정이 될 수 도 있으나, 그러한 설정이 존재해서 작동에 문제가 되진 않을 것 입니다.

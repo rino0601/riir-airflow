@@ -28,7 +28,7 @@ from airflow.sdk import dag, task
 
 At RIIR startup, ported [Airflow 3.4.0 Python public APIs](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html) will be bound directly to PyO3 objects under the original Airflow import paths. Unported APIs will continue to use Apache Airflow. No source rewriting or parallel RIIR public API is required in the target design.
 
-This is a target, not a claim of current support. See [architecture](./docs/explanation/architecture.md#airflow-python-api) for the transition from the existing Python shims.
+See [architecture](./docs/explanation/architecture.md#airflow-python-api) for the target design.
 
 ## Serve
 

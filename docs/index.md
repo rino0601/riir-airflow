@@ -8,7 +8,7 @@ Rust와 Python으로 Airflow를 다시 만드는 실험적인 프로젝트입니
 
 ## 예제 DAG
 
-목표는 기존 Airflow DAG의 import를 수정하지 않고 실행하는 것입니다. 포팅된 공개 API를 원래 경로에 직접 연결하는 구조는 [아키텍처](explanation/architecture.md#airflow-python-api)를 참고하세요. 현재는 이 구조로 전환하기 전 단계입니다.
+목표는 기존 Airflow DAG의 import를 수정하지 않고 실행하는 것입니다. 포팅된 공개 API를 원래 경로에 직접 연결하는 구조는 [아키텍처](explanation/architecture.md#airflow-python-api)를 참고하세요.
 
 `dags/simple.py`는 TaskFlow API로 extract → transform → load를 연결하는 가장 작은 예제입니다.
 

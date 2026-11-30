@@ -73,9 +73,7 @@ airflow.exceptions = _lowlevel.exceptions
 
 최종 치환 범위는 공식 문서에 정의된 모든 Python 공개 API다. Task SDK, DAG·Task·Context, decorator, operator·sensor·hook, Asset, Connection·Variable·XCom, exception·state와 trigger·timetable·listener·plugin·executor·DAG importer·secrets backend·auth manager 등 공개 확장 계약을 포함한다. Provider 자체를 일괄 포팅하거나 비공개 내부 API를 동일하게 구현할 필요는 없다. REST API와 CLI는 별도의 실행 경계에서 포팅한다.
 
-### 현재 구현
-
-현재 `riir_airflow.sdk`와 `riir_airflow.decorators`는 Airflow 공개 객체를 재노출하는 Python shim이다. 위 진입점 치환은 아직 구현되지 않았다. 전환 과정에서 import 경로 이름을 맞추기 위해 존재하는 래퍼 모듈과 DAG 소스 문자열 치환을 제거한다. 독립적인 RIIR 공개 API 계층은 유지하지 않는다.
+독립적인 RIIR 공개 API 계층이나 import 경로 이름을 맞추기 위한 Python 래퍼는 두지 않는다.
 
 ## riir HTTP 요청 처리
 

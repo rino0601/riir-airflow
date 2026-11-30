@@ -1,6 +1,6 @@
 # 호환성 테스트 실행하기
 
-Airflow 공개 인터페이스 호환성을 확인하는 테스트는 세 종류입니다. 기준 Airflow 버전은 **3.4.0**이고, 설치된 Airflow가 없으면 코퍼스 테스트는 skip됩니다.
+기준 Airflow 버전은 **3.4.0**입니다.
 
 ## 전체 테스트
 
@@ -10,7 +10,7 @@ mise run test
 uv run pytest -q
 ```
 
-기본 실행은 공개 인터페이스 계약 테스트와 example DAG 파싱 코퍼스를 포함합니다. `differential` 마커가 붙은 차분 테스트는 여기서 제외됩니다.
+`differential` 마커가 붙은 차분 테스트는 기본 실행에서 제외됩니다.
 
 ## 차분 테스트만 실행하기
 
@@ -18,24 +18,6 @@ uv run pytest -q
 mise run test-differential
 ```
 
-이 명령은 `uv run pytest -q -m differential`과 같습니다. `dags/simple.py`를 apache-airflow와 riir-airflow 양쪽에서 읽어 taskflow 결과, 의존 그래프, DAG 직렬화 결과를 비교합니다.
+이 명령은 `uv run pytest -q -m differential`과 같습니다. Executor의 실행 상태와 HTTP API 폴백 등 실제 실행 경계의 차분 테스트를 실행합니다. PR CI에서도 실행합니다.
 
-같은 명령에서 Airflow 3.4.0의 `LocalExecutor`와 `AsgiExecutor`를 각각 새 SQLite 데이터베이스에서 실행합니다. 첫 시도의 재시도 대기 상태, 두 번째 시도의 성공 상태, 총 두 번의 실제 실행을 비교합니다. PR CI에서도 이 명령을 실행합니다.
-
-## 개별 실행 예시
-
-```sh
-uv run pytest -q test/test_public_interface.py
-uv run pytest -q test/test_example_dags.py
-uv run pytest -q test/test_differential.py -m differential
-```
-
-`test/test_example_dags.py`는 `airflow.__file__` 기준으로 `example_dags`를 찾으므로 Airflow 설치 경로를 옮겨도 동작합니다.
-
-## 목표 검증 조건
-
-- `test_public_interface.py`: Airflow 3.4.0 공개 API의 호출·동작 계약을 만족하며, 포팅된 공개 심볼은 PyO3 객체와 동일합니다.
-- `test_example_dags.py`: 원본 예제 DAG의 소스와 import를 수정하지 않고 파싱하여 Apache 쪽과 같은 DAG 집합을 등록합니다.
-- `test_differential.py`: 동일한 원본 DAG를 격리된 두 실행 환경에서 읽어 최종 합계(1236.70), 출력 줄, task id·의존성, 직렬화 결과가 일치하는지 확인합니다.
-
-테스트 설계 이유는 [호환성 테스트 설계](../explanation/compatibility-testing.md)에 있습니다.
+공개 API 검증의 목표는 [호환성 테스트 설계](../explanation/compatibility-testing.md)에 있습니다.

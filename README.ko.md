@@ -37,6 +37,7 @@ pip install riir-airflow apache-airflow-providers-apache-flink[cncf.kubernetes]
 
 ```python
 from airflow.decorators import dag, task
+
 # Airflow 3의 공개 SDK 경로도 그대로 사용합니다.
 from airflow.sdk import DAG
 ```

@@ -43,7 +43,7 @@ riir-airflow serve → PyO3 → Axum
 
 ### 목표 구조
 
-Airflow 3.4.0의 [Python 공개 API](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html)를 원래 import 경로에서 제공한다. DAG, Provider, Plugin은 `airflow.*`를 그대로 사용한다. RIIR의 Python 진입점은 이들을 로딩하기 전에 포팅된 PyO3 모듈·클래스·함수를 직접 연결하고, RIIR가 시작하는 별도 Python 인터프리터에도 같은 초기화를 적용한다.
+Airflow 3.4.0의 [Python 공개 API](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html)를 원래 import 경로에서 제공한다. DAG, Provider, Plugin은 `airflow.*`를 그대로 사용한다. RIIR의 Python 진입점은 이들을 로딩하기 전에 `riir_airflow._bootstrap.activate()`를 호출하고, RIIR가 시작하는 별도 Python 인터프리터에도 같은 초기화를 적용한다.
 
 ```text
 RIIR Python 진입점 → 공개 API 치환 초기화 → DAG / Provider / Plugin 로딩
@@ -51,25 +51,28 @@ RIIR Python 진입점 → 공개 API 치환 초기화 → DAG / Provider / Plugi
                                                └─ 미포팅 API → Apache Airflow
 ```
 
-개념 예시 (아래 네이티브 심볼은 목표 형상을 설명하기 위한 가정이다):
+치환 단위는 모듈 전체다. Rust가 만든 PyO3 모듈 객체를 원래 Airflow 경로의 `sys.modules`와 부모 패키지 속성에 등록한다. `airflow.sdk` 같은 lazy 진입점에 캐시된 심볼은 제거해 치환된 모듈에서 다시 가져오게 한다.
 
 ```python
+import importlib
 import sys
-
-import airflow.sdk
 
 from riir_airflow import _lowlevel
 
-# 일부 심볼만 포팅한 경우
-airflow.sdk.DAG = _lowlevel.DAG
-airflow.sdk.dag = _lowlevel.dag
-
-# 모듈 전체를 포팅한 경우
-sys.modules["airflow.exceptions"] = _lowlevel.exceptions
-airflow.exceptions = _lowlevel.exceptions
+for path, module in _lowlevel.airflow_module_replacements().items():
+    parent_name, name = path.rsplit(".", 1)
+    parent = importlib.import_module(parent_name)
+    sys.modules[path] = module
+    setattr(parent, name, module)
 ```
 
-같은 공개 심볼을 여러 경로에서 제공하면 동일한 객체를 연결한다. 일부만 포팅된 패키지는 기존 하위 모듈과 미포팅 심볼을 유지한다. 전체 모듈 교체 시에도 패키지 import 의미를 보존한다. `airflow` 루트 패키지를 일괄 덮어쓰거나 Mock으로 기능을 대신하지 않는다. 일반 Apache Airflow 실행에는 영향을 주지 않으며 별도 호환 모드를 만들지 않는다.
+실제 등록은 위 순서와 캐시 정리를 함께 처리하는 `activate()`가 담당한다. 같은 공개 심볼을 여러 경로에서 제공하면 동일한 객체를 연결한다. 미포팅 모듈은 upstream 구현을 그대로 사용한다. `airflow` 루트 패키지를 일괄 덮어쓰거나 Mock으로 기능을 대신하지 않는다. 일반 Apache Airflow 실행에는 영향을 주지 않으며 별도 호환 모드를 만들지 않는다.
+
+명시적 활성화 경계는 네 가지다. `riir_airflow.__main__.cli_app`은 CLI 명령보다 먼저, `riir_airflow._core.compat_app.create_app`은 Airflow 앱 마운트보다 먼저 호출한다. `riir_airflow.scheduler`는 모듈 상단의 Airflow import보다 먼저 호출한다. `src/executor.rs`의 `SUPERVISOR_ENTRYPOINT`는 Rust가 새 Python 인터프리터를 `-c`로 시작할 때 `_task_runtime` import보다 먼저 호출하며, `_task_runtime` 자체도 직접 import되는 경로를 위해 같은 함수를 호출한다. 반복 호출은 무효화된다.
+
+RIIR 태스크 감독 프로세스가 Linux에서 `fork`로 시작하는 upstream 태스크 프로세스는 등록 상태를 상속한다. RIIR가 직접 새 인터프리터를 시작하는 경로는 위 `-c` 경계로 덮는다. Airflow 감독 프로세스가 `posix_spawn`으로 시작하는 자식은 macOS에서만 사용하고, 현재 네이티브 스케줄러는 `sys.platform != "linux"`이면 upstream 구현으로 위임하므로 지원 범위가 아니다.
+
+현재 `_lowlevel.airflow_module_replacements()`는 빈 딕셔너리다. #107 모듈 작업 순서의 최우선 모듈인 `airflow.sdk.api.datamodels._generated`는 890줄의 생성된 pydantic 모델이라 이 변경에서 모듈 전체를 포팅하지 못했다. 완성되지 않은 모듈이나 부분 심볼은 등록하지 않고, 시작·등록 구조와 Rust가 만든 실제 PyO3 모듈을 이용한 경로 검증만 추가했다. 다음 작업에서 해당 모듈을 완성한 뒤 레지스트리에 추가한다.
 
 최종 치환 범위는 공식 문서에 정의된 모든 Python 공개 API다. Task SDK, DAG·Task·Context, decorator, operator·sensor·hook, Asset, Connection·Variable·XCom, exception·state와 trigger·timetable·listener·plugin·executor·DAG importer·secrets backend·auth manager 등 공개 확장 계약을 포함한다. Provider 자체를 일괄 포팅하거나 비공개 내부 API를 동일하게 구현할 필요는 없다. REST API와 CLI는 별도의 실행 경계에서 포팅한다.
 

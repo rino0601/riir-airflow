@@ -1,9 +1,14 @@
+# ruff: noqa: E402
 """Private SDK supervisor entry and outcome transport for the native executor."""
 
 import json
 import os
 import sys
 from datetime import UTC, datetime, timedelta
+
+from riir_airflow._bootstrap import activate
+
+activate()
 
 import httpx2
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import (

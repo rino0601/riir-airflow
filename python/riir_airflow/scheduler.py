@@ -1,3 +1,4 @@
+# ruff: noqa: E402
 """Explicit native scheduler driver for the bounded Airflow 3.4 SQLite subset."""
 
 from __future__ import annotations
@@ -12,6 +13,10 @@ from functools import cached_property, lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
+
+from riir_airflow._bootstrap import activate
+
+activate()
 
 from airflow import __version__
 from airflow.configuration import conf

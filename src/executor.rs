@@ -17,6 +17,8 @@ pub(crate) fn error(err: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
 
+const SUPERVISOR_ENTRYPOINT: &str = "from riir_airflow._bootstrap import activate; activate(); from riir_airflow._task_runtime import run; run()";
+
 pub(crate) struct Workload {
     pub(crate) id: String,
     pub(crate) generation: String,
@@ -179,7 +181,7 @@ impl Executor {
         let fd = lease.as_raw_fd();
         let mut command = Command::new(workload.python);
         command
-            .args(["-c", "from riir_airflow._task_runtime import run; run()"])
+            .args(["-c", SUPERVISOR_ENTRYPOINT])
             .arg(&self.database)
             .arg(&workload.generation)
             .arg(fd.to_string())
@@ -522,6 +524,13 @@ pub(crate) fn report_outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn supervisor_entrypoint_activates_before_task_runtime() {
+        let call = SUPERVISOR_ENTRYPOINT.find("; activate()").unwrap();
+        let runtime = SUPERVISOR_ENTRYPOINT.find("_task_runtime").unwrap();
+        assert!(call < runtime);
+    }
 
     #[test]
     fn live_task_group_keeps_dead_supervisor_claim() {

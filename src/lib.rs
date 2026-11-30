@@ -7,5 +7,6 @@ mod python;
 mod scheduler;
 mod state;
 mod timetable;
+mod xcom;
 
 const HEALTH_BODY: &str = r#"{"status":"healthy"}"#;

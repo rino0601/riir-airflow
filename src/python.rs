@@ -8,6 +8,7 @@ use crate::local_executor::drain_local_commands;
 use crate::scheduler;
 use crate::state;
 use crate::timetable;
+use crate::xcom;
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyOSError, PySystemExit};
 use pyo3::prelude::*;
@@ -132,6 +133,7 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
     modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
+    modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;
     Ok(modules)
 }
 

@@ -154,7 +154,7 @@ print(
     json.dumps(
         {
             "production_registry": sorted(modules)
-            == ["airflow.sdk.bases.timetable", "airflow.utils.state"]
+            == ["airflow.sdk.bases.timetable", "airflow.sdk.bases.xcom", "airflow.utils.state"]
             and _lowlevel.airflow_module_replacements()["airflow.utils.state"] is state
             and _lowlevel.airflow_module_replacements()["airflow.sdk.bases.timetable"]
             is timetable,
@@ -530,6 +530,131 @@ print(
         }
     )
 )
+"""
+    )
+    assert all(report.values()), report
+
+
+def test_native_xcom_module_keeps_sdk_and_provider_identity():
+    report = _child(
+        """
+import importlib
+import json
+import sys
+
+import airflow.sdk
+from airflow.sdk import BaseXCom as upstream_base
+from airflow.sdk.bases import xcom as upstream_module
+
+from riir_airflow import _lowlevel
+from riir_airflow._bootstrap import activate
+
+path = "airflow.sdk.bases.xcom"
+native = _lowlevel.airflow_module_replacements()[path]
+activate()
+activate()
+
+from airflow.jobs import triggerer_job_runner
+from airflow.models import BaseXCom as model_base
+from airflow.providers.common.io.xcom.backend import XComObjectStorageBackend
+from airflow.sdk import BaseXCom
+from airflow.sdk.bases import xcom
+from airflow.sdk.execution_time import comms, task_runner
+
+print(
+    json.dumps(
+        {
+            "module_identity": xcom is native
+            is sys.modules[path]
+            is importlib.import_module("airflow.sdk.bases").xcom
+            is _lowlevel.airflow_module_replacements()[path],
+            "native_class": xcom is not upstream_module
+            and not hasattr(xcom, "__file__")
+            and BaseXCom is not upstream_base
+            and BaseXCom is model_base is task_runner.BaseXCom is xcom.BaseXCom,
+            "provider_dispatch": issubclass(XComObjectStorageBackend, BaseXCom)
+            and not xcom._is_legacy_xcom_backend(XComObjectStorageBackend),
+            "upstream_transport": xcom.SetXCom is comms.SetXCom
+            and xcom.XComResult is comms.XComResult,
+            "trigger_context": triggerer_job_runner._current_trigger_ti
+            is xcom._current_trigger_ti,
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report
+
+
+def test_native_xcom_dispatches_async_trigger_write_to_configured_provider():
+    report = _child(
+        """
+import asyncio
+import json
+import os
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from uuid import uuid4
+
+from riir_airflow._bootstrap import activate
+
+with TemporaryDirectory() as storage:
+    os.environ["AIRFLOW__COMMON_IO__XCOM_OBJECTSTORAGE_PATH"] = f"file://{storage}"
+    os.environ["AIRFLOW__COMMON_IO__XCOM_OBJECTSTORAGE_THRESHOLD"] = "0"
+    os.environ["AIRFLOW__CORE__XCOM_BACKEND"] = (
+        "airflow.providers.common.io.xcom.backend.XComObjectStorageBackend"
+    )
+    activate()
+
+    from airflow.jobs.triggerer_job_runner import _current_trigger_ti
+    from airflow.providers.common.io.xcom.backend import XComObjectStorageBackend
+    from airflow.sdk.bases.xcom import BaseXCom
+    from airflow.sdk.execution_time import task_runner
+    from airflow.sdk.execution_time.comms import GetXCom, SetXCom, XComResult
+    from airflow.sdk.execution_time.xcom import XCom
+
+    ti = SimpleNamespace(
+        id=uuid4(), dag_id="dag", task_id="task", run_id="run",
+        map_index=None, region_id=uuid4(), region_index=3,
+    )
+
+    class Comms:
+        stored = None
+
+        async def asend(self, message):
+            assert asyncio.current_task() is caller
+            if isinstance(message, SetXCom):
+                assert message.map_index == -1
+                self.stored = message.value
+            else:
+                assert isinstance(message, GetXCom)
+                return XComResult(key=message.key, value=self.stored)
+
+    task_runner.SUPERVISOR_COMMS = comms = Comms()
+    coordinates = dict(dag_id=ti.dag_id, task_id=ti.task_id, run_id=ti.run_id)
+
+    async def round_trip():
+        global caller
+        caller = asyncio.current_task()
+        token = _current_trigger_ti.set(ti)
+        try:
+            await XCom.aset("a/key", {"value": 1}, **coordinates)
+        finally:
+            _current_trigger_ti.reset(token)
+        return await XCom.aget_one(key="a/key", **coordinates)
+
+    print(
+        json.dumps(
+            {
+                "activated_backend": XCom is XComObjectStorageBackend
+                and issubclass(XCom, BaseXCom),
+                "round_trip": asyncio.run(round_trip()) == {"value": 1},
+                "trigger_write_path": comms.stored.endswith(
+                    f"/dag/run/task/ti-{ti.id}/a%2Fkey.json"
+                ),
+            }
+        )
+    )
 """
     )
     assert all(report.values()), report

@@ -7,10 +7,7 @@ pub const MODULE_PATH: &str = "airflow.sdk.bases.timetable";
 
 static TIMETABLE_MODULE: OnceLock<Py<PyModule>> = OnceLock::new();
 
-fn create_class<'py>(
-    py: Python<'py>,
-    module: &Bound<'py, PyModule>,
-) -> PyResult<Bound<'py, PyAny>> {
+fn create_class<'py>(py: Python<'py>, module: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyAny>> {
     let attrs = PyDict::new(py);
     attrs.set_item("__module__", MODULE_PATH)?;
     attrs.set_item("__qualname__", "BaseTimetable")?;

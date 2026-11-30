@@ -54,7 +54,7 @@ def _invalidate_caches(path: str, original: ModuleType | None) -> None:
             continue
         for name, target in tuple(lazy.items()):
             if isinstance(target, str) and _resolve(module.__name__, target) == path:
-                namespace.pop(name, None)
+                lazy.pop(name, None)
 
 
 def _resolve(package: str, target: str) -> str | None:

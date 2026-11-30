@@ -1,16 +1,20 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use command_fds::CommandFdExt;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use rusqlite::{
     Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior, params,
 };
+use rustix::fs::{FlockOperation, flock};
+use rustix::io::Errno;
+use rustix::process::{Pid, getpgid, getpgrp, getpid, test_kill_process_group};
 use serde_json::Value;
 
 pub(crate) fn error(err: impl std::fmt::Display) -> PyErr {
@@ -136,13 +140,10 @@ impl Executor {
             .write(true)
             .open(&self.lease_path)
             .map_err(error)?;
-        if unsafe { libc::flock(lease.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let err = io::Error::last_os_error();
-            return if err.kind() == io::ErrorKind::WouldBlock {
-                Ok(None)
-            } else {
-                Err(error(err))
-            };
+        match flock(&lease, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => {}
+            Err(Errno::WOULDBLOCK) => return Ok(None),
+            Err(err) => return Err(error(err)),
         }
 
         let Some(attempt) = active_attempt(db).map_err(error)? else {
@@ -178,28 +179,32 @@ impl Executor {
     }
 
     pub(crate) fn launch(&mut self, workload: Workload, lease: File) -> PyResult<()> {
-        let fd = lease.as_raw_fd();
-        let mut command = Command::new(workload.python);
-        command
-            .args(["-c", SUPERVISOR_ENTRYPOINT])
-            .arg(&self.database)
-            .arg(&workload.generation)
-            .arg(fd.to_string())
-            .stdin(Stdio::piped())
-            .process_group(0);
-        unsafe {
-            command.pre_exec(move || {
-                if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let mut child = command.spawn().map_err(error)?;
+        let mut child = supervisor_command(
+            &workload.python,
+            &self.database,
+            &workload.generation,
+            lease,
+        )
+        .spawn()
+        .map_err(error)?;
         let mut input = child.stdin.take().expect("piped supervisor stdin");
         self.child = Some(child);
         input.write_all(workload.payload.as_bytes()).map_err(error)
     }
+}
+
+fn supervisor_command(python: &Path, database: &Path, generation: &str, lease: File) -> Command {
+    let mut command = Command::new(python);
+    command
+        .args(["-c", SUPERVISOR_ENTRYPOINT])
+        .arg(database)
+        .arg(generation)
+        .arg(lease.as_raw_fd().to_string())
+        .stdin(Stdio::piped())
+        .process_group(0)
+        // Keep the same open file description locked across exec.
+        .preserved_fds(vec![lease.into()]);
+    command
 }
 
 fn boot_id() -> PyResult<String> {
@@ -219,14 +224,14 @@ fn own_process_start() -> PyResult<String> {
 }
 
 fn group_exists(pgid: i32) -> PyResult<bool> {
-    if unsafe { libc::kill(-pgid, 0) } == 0 {
-        return Ok(true);
+    if pgid <= 0 {
+        return Ok(false);
     }
-    let err = io::Error::last_os_error();
-    match err.raw_os_error() {
-        Some(libc::ESRCH) => Ok(false),
-        Some(libc::EPERM) => Ok(true),
-        _ => Err(error(err)),
+    let group = Pid::from_raw(pgid).expect("positive process group");
+    match test_kill_process_group(group) {
+        Ok(()) | Err(Errno::PERM) => Ok(true),
+        Err(Errno::SRCH) => Ok(false),
+        Err(err) => Err(error(err)),
     }
 }
 
@@ -303,7 +308,8 @@ fn queued_log(
 
 #[pyfunction]
 pub(crate) fn register_attempt(path: PathBuf, generation: String) -> PyResult<bool> {
-    if unsafe { libc::getpgrp() } != std::process::id() as i32 {
+    let pid = getpid();
+    if getpgrp() != pid {
         return Ok(false);
     }
     let db = open(&path)?;
@@ -311,7 +317,6 @@ pub(crate) fn register_attempt(path: PathBuf, generation: String) -> PyResult<bo
     let Some((id, _)) = log else {
         return Ok(false);
     };
-    let pid = std::process::id() as i32;
     let boot = boot_id()?;
     let start = own_process_start()?;
     db.execute(
@@ -323,7 +328,7 @@ pub(crate) fn register_attempt(path: PathBuf, generation: String) -> PyResult<bo
                   OR json_extract(extra, '$.process_start') = ?2)
              AND (json_extract(extra, '$.process_group') IS NULL
                   OR json_extract(extra, '$.process_group') = ?3)",
-        params![boot, start, pid, id, generation],
+        params![boot, start, pid.as_raw_pid(), id, generation],
     )
     .map(|count| count == 1)
     .map_err(error)
@@ -331,7 +336,11 @@ pub(crate) fn register_attempt(path: PathBuf, generation: String) -> PyResult<bo
 
 #[pyfunction]
 pub(crate) fn register_task_group(path: PathBuf, generation: String, pid: i32) -> PyResult<bool> {
-    if pid <= 1 || unsafe { libc::getpgid(pid) } != pid {
+    if pid <= 1 {
+        return Ok(false);
+    }
+    let group_id = Pid::from_raw(pid).expect("positive process group");
+    if getpgid(Some(group_id)) != Ok(group_id) {
         return Ok(false);
     }
     let db = open(&path)?;
@@ -533,6 +542,38 @@ mod tests {
     }
 
     #[test]
+    fn supervisor_holds_inherited_lease_in_its_own_group() {
+        let path = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let lease = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let contender = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        flock(&lease, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let python = std::env::var_os("PYO3_PYTHON").unwrap_or_else(|| "python3".into());
+        // Leave stdin open so the supervisor cannot register the attempt or exit normally.
+        let mut child = supervisor_command(Path::new(&python), &path, "test-generation", lease)
+            .spawn()
+            .unwrap();
+
+        let pid = Pid::from_child(&child);
+        let group = getpgid(Some(pid));
+        let competing_lock = flock(&contender, FlockOperation::NonBlockingLockExclusive);
+        let killed = child.kill();
+        child.wait().unwrap();
+
+        killed.unwrap();
+        assert_eq!(group, Ok(pid));
+        assert_eq!(competing_lock, Err(Errno::WOULDBLOCK));
+        flock(&contender, FlockOperation::NonBlockingLockExclusive).unwrap();
+    }
+
+    #[test]
     fn live_task_group_keeps_dead_supervisor_claim() {
         let attempt = Attempt {
             id: String::new(),
@@ -543,7 +584,7 @@ mod tests {
             boot: Some(boot_id().unwrap()),
             process_start: Some("stale".to_owned()),
             process_group: Some(i32::MAX),
-            task_group: Some(unsafe { libc::getpgrp() }),
+            task_group: Some(getpgrp().as_raw_pid()),
         };
         assert!(attempt_live(&attempt).unwrap());
     }

@@ -495,3 +495,41 @@ print(
 """
     )
     assert all(report.values()), report
+
+
+def test_native_timetable_heap_type_participates_in_gc():
+    report = _child(
+        """
+import gc
+import json
+import weakref
+
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow.sdk.bases.timetable import BaseTimetable
+
+
+def make_cycle():
+    class CyclicTimetable(BaseTimetable):
+        pass
+
+    timetable = CyclicTimetable()
+    CyclicTimetable.singleton = timetable
+    return weakref.ref(CyclicTimetable), weakref.ref(timetable)
+
+
+gc.collect()
+class_ref, instance_ref = make_cycle()
+gc.collect()
+print(
+    json.dumps(
+        {
+            "class_collected": class_ref() is None,
+            "instance_collected": instance_ref() is None,
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report

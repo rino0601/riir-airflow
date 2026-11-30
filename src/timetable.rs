@@ -23,7 +23,13 @@ unsafe extern "C" fn traverse(
     visit: ffi::visitproc,
     arg: *mut c_void,
 ) -> c_int {
-    unsafe { PyObject_VisitManagedDict(slf, visit, arg) }
+    unsafe {
+        let result = visit(ffi::Py_TYPE(slf).cast(), arg);
+        if result != 0 {
+            return result;
+        }
+        PyObject_VisitManagedDict(slf, visit, arg)
+    }
 }
 
 unsafe extern "C" fn clear(slf: *mut ffi::PyObject) -> c_int {

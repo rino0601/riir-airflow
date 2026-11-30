@@ -33,21 +33,18 @@ pip install riir-airflow apache-airflow-providers-apache-flink[cncf.kubernetes]
 # apache-airflow-providers-*** 들이 apache-airflow 에 의존성을 가지고 있기에, apache-airflow 와 그 의존성이 설치되는걸 막지는 못 함.
 ```
 
-기존 DAG 를 그대로 쓸 수 있을 것 입니다.
-다만, dag 해석 과정에서 apache-airflow 의 작동을 고려해야만 할 것 입니다.
+기존 DAG 및 Provider의 import 경로를 변경하지 않고 사용하는 것이 목표입니다. 예를 들어 [TaskFlow 튜토리얼](https://airflow.apache.org/docs/apache-airflow/3.4.0/tutorial/taskflow.html)의 DAG는 원본 그대로 사용합니다.
 
-아래과 같이 수정한 DAG 는 유효할 것 입니다.
+```python
+from airflow.decorators import dag, task
 
-```diff
-# https://airflow.apache.org/docs/apache-airflow/stable/tutorial/taskflow.html 의 예제를 참고하세요.
--from airflow.decorators import dag, task
-+from riir_airflow.decorators import dag, task
-# 그외 다른 모든 airflow 패키지도 앞에 riir_ 만 붙이면 작동 할 것
-# 즉, 찾아 바꾸기로 from airflow -> from riir_airflow 로 바꾸면 될 것
+# Airflow 3의 공개 SDK 경로도 그대로 사용합니다.
+from airflow.sdk import DAG
 ```
 
-위와 같이 수정한 후, 만일 apache-airflow-providers-*** 에 대한 의존이 아예 없다면, apache-airflow 의 동작을 고려할 필요가 없어집니다.
-기존 프로젝트에 이런 변경을 기대하긴 어렵고, 새로 시작하는 프로젝트에 의존성을 최소화 하고 싶을때 생각해 볼 수 있겠습니다.
+RIIR의 실행 진입점에서 [Airflow 3.4.0의 Python 공개 API](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html) 중 포팅한 모듈·클래스·함수를 PyO3 객체로 직접 연결합니다. 아직 포팅하지 않은 API는 Apache Airflow 구현을 사용합니다. DAG 작성자에게 별도의 RIIR import 경로를 요구하지 않습니다.
+
+자세한 목표 구조는 [아키텍처](./docs/explanation/architecture.md#airflow-python-api)를 참고하세요.
 
 `airflow.cfg` 와 관련 `AIRFLOW__XXX__XXX` 환경 변수 들은 그대로 사용 가능할 것 입니다.
 몇몇 항목은 후술할 목표에 의해, 의미없는 설정이 될 수 도 있으나, 그러한 설정이 존재해서 작동에 문제가 되진 않을 것 입니다.

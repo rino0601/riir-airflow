@@ -18,6 +18,18 @@ Rewrite airflow in rust. it might be help to simplify to operate airflow.
 - simplify python dependency
 - simplify DAG deploy
 
+## DAG compatibility (target)
+
+Existing DAGs, providers, and plugins keep their original Airflow imports:
+
+```python
+from airflow.sdk import dag, task
+```
+
+At RIIR startup, ported [Airflow 3.4.0 Python public APIs](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html) will be bound directly to PyO3 objects under the original Airflow import paths. Unported APIs will continue to use Apache Airflow. No source rewriting or parallel RIIR public API is required in the target design.
+
+See [architecture](./docs/explanation/architecture.md#airflow-python-api) for the target design.
+
 ## Serve
 
 Install `riir-airflow` and run `riir-airflow serve`. The Rust Axum listener

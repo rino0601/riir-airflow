@@ -8,6 +8,8 @@ Rust와 Python으로 Airflow를 다시 만드는 실험적인 프로젝트입니
 
 ## 예제 DAG
 
+목표는 기존 Airflow DAG의 import를 수정하지 않고 실행하는 것입니다. 포팅된 공개 API를 원래 경로에 직접 연결하는 구조는 [아키텍처](explanation/architecture.md#airflow-python-api)를 참고하세요.
+
 `dags/simple.py`는 TaskFlow API로 extract → transform → load를 연결하는 가장 작은 예제입니다.
 
 ```python
@@ -56,6 +58,6 @@ cargo check          # Rust 확장 모듈 확인
 uv run pytest        # Python 테스트
 ```
 
-Airflow 공개 인터페이스를 지키는 세 가지 테스트는 [호환성 테스트 실행하기](how-to/compatibility-testing.md)에서 실행하고, 설계 이유는 [호환성 테스트 설계](explanation/compatibility-testing.md)에서 확인할 수 있습니다.
+테스트 실행 명령은 [호환성 테스트 실행하기](how-to/compatibility-testing.md), 공개 API 검증의 목표는 [호환성 테스트 설계](explanation/compatibility-testing.md)를 참고하세요.
 
 문서는 [Diátaxis 4분류 개요](explanation/diataxis.md)에 따라 튜토리얼, 실전 가이드, 레퍼런스, 설명으로 나뉩니다. 과거 작업 기록은 [블로그](blog/index.md)에 있습니다.

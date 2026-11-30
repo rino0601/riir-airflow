@@ -233,8 +233,13 @@ from riir_airflow._bootstrap import activate
 sdk = sys.modules["airflow.sdk"]
 path = _generated.__name__
 exception_module = sys.modules["airflow.exceptions"]
+lazy_imports = vars(sdk)["__lazy_imports"]
+cached_before = vars(sdk).get("DagRunState") is DagRunState
+unaccessed_before = "TaskInstanceState" not in vars(sdk)
+
 replacement = ModuleType(path)
-replacement.DagRunState = DagRunState
+replacement.DagRunState = object()
+replacement.TaskInstanceState = object()
 activate({path: replacement})
 
 second = ModuleType(path)
@@ -248,10 +253,18 @@ print(
                 "airflow.sdk.api.datamodels"
             )._generated
             is replacement,
-            "lazy_cache_updated": vars(sdk).get("DagRunState")
-            is replacement.DagRunState,
-            "lazy_identity": importlib.import_module("airflow.sdk").DagRunState
-            is DagRunState,
+            "preconditions": cached_before and unaccessed_before,
+            "cache_invalidated": "DagRunState" not in vars(sdk),
+            "lazy_mapping_kept": vars(sdk)["__lazy_imports"] is lazy_imports
+            and lazy_imports["DagRunState"] == ".api.datamodels._generated"
+            and lazy_imports["TaskInstanceState"] == ".api.datamodels._generated",
+            "cached_symbol_resolved": importlib.import_module("airflow.sdk").DagRunState
+            is replacement.DagRunState
+            and vars(sdk)["DagRunState"] is replacement.DagRunState,
+            "unaccessed_symbol_resolved": importlib.import_module(
+                "airflow.sdk"
+            ).TaskInstanceState
+            is replacement.TaskInstanceState,
             "upstream_fallback": sys.modules["airflow.exceptions"]
             is exception_module,
             "idempotent": sys.modules[path] is replacement

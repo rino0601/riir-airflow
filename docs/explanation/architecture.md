@@ -39,6 +39,44 @@ riir-airflow serve → PyO3 → Axum
 지정할 수 있습니다. 환경 변수 목록은
 [CLI와 설정](../reference/cli-and-configuration.md)을 참고하세요.
 
+## Airflow Python API
+
+### 목표 구조
+
+Airflow 3.4.0의 [Python 공개 API](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html)를 원래 import 경로에서 제공한다. DAG, Provider, Plugin은 `airflow.*`를 그대로 사용한다. RIIR의 Python 진입점은 이들을 로딩하기 전에 포팅된 PyO3 모듈·클래스·함수를 직접 연결하고, RIIR가 시작하는 별도 Python 인터프리터에도 같은 초기화를 적용한다.
+
+```text
+RIIR Python 진입점 → 공개 API 치환 초기화 → DAG / Provider / Plugin 로딩
+                                               ├─ 포팅된 API → PyO3 객체
+                                               └─ 미포팅 API → Apache Airflow
+```
+
+개념 예시 (아래 네이티브 심볼은 목표 형상을 설명하기 위한 가정이다):
+
+```python
+import sys
+
+import airflow.sdk
+
+from riir_airflow import _lowlevel
+
+# 일부 심볼만 포팅한 경우
+airflow.sdk.DAG = _lowlevel.DAG
+airflow.sdk.dag = _lowlevel.dag
+
+# 모듈 전체를 포팅한 경우
+sys.modules["airflow.exceptions"] = _lowlevel.exceptions
+airflow.exceptions = _lowlevel.exceptions
+```
+
+같은 공개 심볼을 여러 경로에서 제공하면 동일한 객체를 연결한다. 일부만 포팅된 패키지는 기존 하위 모듈과 미포팅 심볼을 유지한다. 전체 모듈 교체 시에도 패키지 import 의미를 보존한다. `airflow` 루트 패키지를 일괄 덮어쓰거나 Mock으로 기능을 대신하지 않는다. 일반 Apache Airflow 실행에는 영향을 주지 않으며 별도 호환 모드를 만들지 않는다.
+
+최종 치환 범위는 공식 문서에 정의된 모든 Python 공개 API다. Task SDK, DAG·Task·Context, decorator, operator·sensor·hook, Asset, Connection·Variable·XCom, exception·state와 trigger·timetable·listener·plugin·executor·DAG importer·secrets backend·auth manager 등 공개 확장 계약을 포함한다. Provider 자체를 일괄 포팅하거나 비공개 내부 API를 동일하게 구현할 필요는 없다. REST API와 CLI는 별도의 실행 경계에서 포팅한다.
+
+### 현재 구현
+
+현재 `riir_airflow.sdk`와 `riir_airflow.decorators`는 Airflow 공개 객체를 재노출하는 Python shim이다. 위 진입점 치환은 아직 구현되지 않았다. 전환 과정에서 import 경로 이름을 맞추기 위해 존재하는 래퍼 모듈과 DAG 소스 문자열 치환을 제거한다. 독립적인 RIIR 공개 API 계층은 유지하지 않는다.
+
 ## riir HTTP 요청 처리
 
 Axum은 루프백 주소에서 HTTP/1 요청을 받습니다. Maturin이 빌드하는

@@ -9,7 +9,7 @@ use crate::scheduler;
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyOSError, PySystemExit};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString};
+use pyo3::types::{PyBytes, PyDict, PyModule, PyString};
 
 const INVALID_MODE: &str = "Invalid parameter. Use 'prod' or 'dev'.";
 
@@ -125,6 +125,16 @@ fn settings_mode() -> OsString {
     cli::settings_mode()
 }
 
+#[pyfunction]
+fn airflow_module_replacements(py: Python<'_>) -> Bound<'_, PyDict> {
+    PyDict::new(py)
+}
+
+#[pyfunction]
+fn native_module<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyModule>> {
+    PyModule::new(py, name)
+}
+
 /// A Python module implemented in Rust.
 #[pymodule]
 fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -139,5 +149,7 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(register_task_group, m)?)?;
     m.add_function(wrap_pyfunction!(report_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(settings_mode, m)?)?;
+    m.add_function(wrap_pyfunction!(airflow_module_replacements, m)?)?;
+    m.add_function(wrap_pyfunction!(native_module, m)?)?;
     Ok(())
 }

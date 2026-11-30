@@ -4,6 +4,7 @@ from functools import partial
 from pathlib import Path
 
 from a2wsgi import WSGIMiddleware
+from riir_airflow._bootstrap import activate
 from riir_airflow._core.asgi_bridge import ASGIRuntime
 from riir_airflow._core.web_app import create_web_app
 from riir_airflow._lowlevel import airflow_mount_path
@@ -68,6 +69,7 @@ def _init_af(mount_path: str, app: Starlette, *, manage_lifespan: bool) -> Starl
 
 
 def create_app(mode: str, *, manage_lifespan: bool = False) -> Starlette:
+    activate()
     app = create_web_app()
     mount_path = airflow_mount_path(mode)
     if mount_path is not None:

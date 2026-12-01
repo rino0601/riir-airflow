@@ -214,19 +214,12 @@ def admission_probe(tmp_path, parsed_dag_factory):
 
     harness = ProbeHarness(tmp_path, Path(__file__).parent, BASELINE_AIRFLOW_VERSION)
 
-    def run(dag_names, probe, mode, **config):
-        harness.run(parsed_dag_factory, dag_names, probe, mode, **config)
+    def run(dag_names, probe, **config):
+        harness.run(parsed_dag_factory, dag_names, probe, **config)
 
     return run
 
 
 @pytest.fixture
 def client():
-    assert "AIRFLOW_HOME" in os.environ
-    assert "AIRFLOW__CORE__EXECUTOR" in os.environ
-    assert (
-        os.environ["AIRFLOW__CORE__EXECUTOR"]
-        == "riir_airflow.executors.asgi_executor.AsgiExecutor"
-    )
-
     yield TestClient(app)

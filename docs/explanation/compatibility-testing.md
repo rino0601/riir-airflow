@@ -6,7 +6,7 @@ Airflow **3.4.0**의 공개 인터페이스와 동작 호환성을 검증하는 
 
 목표는 동일한 원본 DAG를 Apache Airflow와 RIIR 실행 환경에서 각각 검증하는 것이다. RIIR 실행 환경에서는 [공개 API 치환 초기화](architecture.md#airflow-python-api)를 거쳐 포팅한 PyO3 객체를 원래 Airflow import 경로로 제공한다.
 
-**공개 인터페이스 계약 테스트**는 Airflow 3.4.0 공개 API의 호출 및 동작 계약을 검증한다. 포팅된 심볼의 공개 import가 실제 PyO3 객체와 동일한지 확인한다. 내부 구현이 같은지는 묻지 않는다.
+**공개 인터페이스 계약 테스트**는 Airflow 3.4.0 공개 API의 호출 및 동작 계약을 검증한다.
 
 **차분 테스트**는 동일한 원본 DAG를 두 실행 환경에서 읽어 최종 결과, task id와 의존 그래프, DAG 직렬화 결과를 비교한다. Apache Airflow 기준 실행은 RIIR 치환의 영향을 받지 않아야 한다. DAG 실행과 직렬화가 무거워 `differential` 마커로 분리하고 기본 pytest에서는 제외한다. 별도 명령은 [호환성 테스트 실행하기](../how-to/compatibility-testing.md)에 있다.
 

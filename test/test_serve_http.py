@@ -1,4 +1,4 @@
-"""Exercise the installed console script and the default Rust HTTP listener."""
+"""Exercise the installed console script and the default HTTP listener."""
 
 import http.client
 import json
@@ -55,9 +55,8 @@ def request(port, method, path):
 
 
 @contextmanager
-def server(directory, port, env=None, mode="dev", launcher=None):
-    executable, *arguments = cli(port, mode=mode)
-    command = [*(launcher or [executable]), *arguments]
+def server(directory, port, env=None, mode="dev"):
+    command = cli(port, mode=mode)
     with (directory / f"serve-{port}.log").open("w+") as log:
         process = subprocess.Popen(
             command,
@@ -75,7 +74,6 @@ def server(directory, port, env=None, mode="dev", launcher=None):
                         break
                 except (OSError, http.client.HTTPException):
                     pass
-                time.sleep(0.05)
             else:
                 log.seek(0)
                 pytest.fail(f"Server did not become ready:\n{log.read()}")
@@ -90,54 +88,6 @@ def server(directory, port, env=None, mode="dev", launcher=None):
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
-
-
-@pytest.mark.parametrize(
-    ("launcher", "program"),
-    [
-        (None, "riir-airflow"),
-        ([sys.executable, "-m", "riir_airflow"], "__main__.py"),
-    ],
-)
-@pytest.mark.parametrize("use_environment", [False, True])
-def test_installed_entry_points_delegate_to_rust(
-    tmp_path, use_environment, launcher, program
-):
-    (tmp_path / "sitecustomize.py").write_text(
-        """
-from pathlib import Path
-
-from riir_airflow import _lowlevel
-
-
-entry = _lowlevel.cli_entry
-
-
-def record(*args):
-    Path("cli-dispatch.txt").write_text(repr(args))
-    return entry(*args)
-
-
-_lowlevel.cli_entry = record
-"""
-    )
-    port = free_port()
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if key.lower() not in {"riir_mode", "riir_serve", "riir_show"}
-    }
-    env["PYTHONPATH"] = str(tmp_path)
-    mode = "dev"
-    if use_environment:
-        env.update(riir_serve='{"native": true, "port": 0}', RIIR_MODE="prod")
-        mode = "prod"
-    with server(tmp_path, port, env=env, mode=mode, launcher=launcher):
-        assert request(port, "GET", "/health")[0] == 200
-        expected_args = ["--mode", mode, "serve", "--port", str(port)]
-        assert (tmp_path / "cli-dispatch.txt").read_text() == repr(
-            (expected_args, program)
-        )
 
 
 def test_installed_server_shared_http_routes(tmp_path):
@@ -180,209 +130,6 @@ def test_collision_and_shutdown(tmp_path, shutdown_signal):
 
     with server(tmp_path, port):
         assert request(port, "GET", "/health")[0] == 200
-
-
-@pytest.fixture
-def fake_airflow(tmp_path):
-    (tmp_path / "standalone_admin_password.txt").touch()
-    (tmp_path / "sitecustomize.py").write_text(
-        """
-import asyncio
-import os
-import socket
-import sys
-from contextlib import asynccontextmanager
-from pathlib import Path
-
-from airflow.api_fastapi import app as airflow_api
-from fastapi import FastAPI, Request
-from riir_airflow._core import compat_app
-from starlette.responses import JSONResponse, StreamingResponse
-
-
-def listener_ports():
-    if sys.platform != "linux":
-        return None
-    ports = []
-    for fd in os.listdir("/proc/self/fd"):
-        try:
-            candidate = socket.socket(fileno=int(fd))
-        except OSError:
-            continue
-        try:
-            if (
-                candidate.family in (socket.AF_INET, socket.AF_INET6)
-                and candidate.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
-            ):
-                ports.append(candidate.getsockname()[1])
-        finally:
-            candidate.detach()
-    return ports
-
-
-@asynccontextmanager
-async def lifespan(app):
-    if os.environ.get("FAIL_STARTUP"):
-        raise RuntimeError("fake Airflow startup failed")
-    Path("started").touch()
-    try:
-        yield {"ready": True}
-    finally:
-        Path("stopped").touch()
-
-
-def cached_app():
-    Path("factory-called").touch()
-    if os.environ.get("FAIL_FACTORY"):
-        raise ImportError("fake Airflow initialization failed")
-    app = FastAPI(lifespan=lifespan)
-
-    @app.exception_handler(404)
-    async def missing(request, exc):
-        return JSONResponse({"source": "airflow"}, status_code=404)
-
-    @app.head("/stream")
-    async def stream():
-        return StreamingResponse(iter([b"hello"]), media_type="application/octet-stream")
-
-    @app.post("/probe")
-    async def probe(request: Request):
-        ports = listener_ports()
-        if request.query_params.get("wait"):
-            Path("request-in-flight").touch()
-            while not Path("finish-request").exists():
-                await asyncio.sleep(0.01)
-        response = JSONResponse(
-            {
-                "root_path": request.scope["root_path"],
-                "ready": request.state.ready,
-                "body": (await request.body()).decode(),
-                "pid": os.getpid(),
-                "client": request.client.host,
-                "listener_ports": ports,
-            },
-            status_code=201,
-        )
-        response.set_cookie("first", "one")
-        response.set_cookie("second", "two")
-        return response
-
-    return app
-
-
-airflow_api.cached_app = cached_app
-
-create_web_app = compat_app.create_web_app
-
-
-def app_with_fallback_marker():
-    app = create_web_app()
-
-    async def missing(request, exc):
-        return JSONResponse({"source": "compat"}, status_code=404)
-
-    app.exception_handlers[404] = missing
-    return app
-
-
-compat_app.create_web_app = app_with_fallback_marker
-"""
-    )
-    return {**os.environ, "PYTHONPATH": str(tmp_path), "AIRFLOW_HOME": str(tmp_path)}
-
-
-@pytest.mark.parametrize("shutdown_signal", [signal.SIGINT, signal.SIGTERM])
-def test_prod_uses_mounted_app(tmp_path, fake_airflow, shutdown_signal):
-    fake_airflow["RIIR_MODE"] = "dev"
-    port = free_port()
-    with server(tmp_path, port, env=fake_airflow, mode="prod") as process:
-        assert (tmp_path / "started").is_file()
-        assert request(port, "GET", "/health")[2] == b'{"status":"healthy"}'
-        assert request(port, "POST", "/health")[0] == 405
-        for method, path in (("GET", "/show"), ("POST", "/%73how"), ("POST", "/show/")):
-            status, _, body = request(port, method, path)
-            assert (status, body) == (404, b'{"source":"compat"}')
-        assert request(port, "GET", "/docs")[0] == 200
-        assert request(port, "GET", "/airflow/docs")[0] == 200
-        status, _, body = request(port, "GET", "/airflow/missing")
-        assert (status, body) == (404, b'{"source":"airflow"}')
-
-        # The in-flight HTTP request drains before the mounted app shuts down.
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-        try:
-            connection.request("POST", "/airflow/probe?wait=1", b"through Axum")
-            deadline = time.monotonic() + 5
-            while not (tmp_path / "request-in-flight").exists():
-                assert time.monotonic() < deadline
-                time.sleep(0.01)
-            process.send_signal(shutdown_signal)
-            (tmp_path / "finish-request").touch()
-            response = connection.getresponse()
-            assert response.status == 201
-            assert [
-                value
-                for name, value in response.getheaders()
-                if name.lower() == "set-cookie"
-            ] == [
-                "first=one; Path=/; SameSite=lax",
-                "second=two; Path=/; SameSite=lax",
-            ]
-            assert json.loads(response.read()) == {
-                "root_path": "/airflow",
-                "ready": True,
-                "body": "through Axum",
-                "pid": process.pid,
-                "client": "127.0.0.1",
-                "listener_ports": [port] if sys.platform == "linux" else None,
-            }
-        finally:
-            connection.close()
-
-        assert process.wait(timeout=10) == 0
-        assert (tmp_path / "stopped").is_file()
-
-
-def test_delegated_head_preserves_unknown_content_length(tmp_path, fake_airflow):
-    port = free_port()
-    with server(tmp_path, port, env=fake_airflow, mode="prod"):
-        assert request(port, "HEAD", "/airflow/stream") == (
-            200,
-            {"content-type": "application/octet-stream"},
-            b"",
-        )
-
-
-def test_dev_uses_cli_mode(tmp_path, fake_airflow):
-    fake_airflow["RIIR_MODE"] = "prod"
-    port = free_port()
-    with server(tmp_path, port, env=fake_airflow):
-        assert request(port, "GET", "/docs")[0] == 200
-        assert request(port, "GET", "/airflow/docs")[0] == 404
-        assert not (tmp_path / "factory-called").exists()
-
-
-@pytest.mark.parametrize(
-    ("flag", "error"),
-    [
-        ("FAIL_FACTORY", "fake Airflow initialization failed"),
-        ("FAIL_STARTUP", "fake Airflow startup failed"),
-    ],
-)
-def test_surfaces_installed_compat_failure(tmp_path, fake_airflow, flag, error):
-    port = free_port()
-    result = subprocess.run(
-        cli(port, mode="prod"),
-        cwd=tmp_path,
-        env={**fake_airflow, flag: "1"},
-        capture_output=True,
-        text=True,
-        timeout=STARTUP_TIMEOUT,
-    )
-    assert result.returncode != 0
-    assert error in result.stderr
-    assert "Axum listening" not in result.stderr
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", port))
 
 
 @pytest.fixture

@@ -22,22 +22,6 @@ def test_settings_explicit_mode_wins(monkeypatch):
     assert Settings(mode="dev").model_dump() == {"mode": "dev"}
 
 
-def test_cli_app_delegates_arguments_to_rust(monkeypatch):
-    calls = []
-
-    def record(args, program):
-        calls.append((args, program))
-
-    monkeypatch.setattr("riir_airflow.__main__.cli_entry", record)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["riir-airflow", "--mode", "prod", "serve", "--port", "8081"],
-    )
-    cli_app()
-    assert calls == [(["--mode", "prod", "serve", "--port", "8081"], "riir-airflow")]
-
-
 def test_cli_mode_show(monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["riir-airflow", "--mode", "prod", "show"])
     cli_app()

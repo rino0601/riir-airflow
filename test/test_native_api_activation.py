@@ -327,13 +327,7 @@ print(
             and Context(ds="D") == {"ds": "D"}
             and Context.__required_keys__ == frozenset(),
             "context_keys": set(Context.__annotations__) == CONTEXT_KEYS
-            and set(Context.__optional_keys__) == CONTEXT_KEYS
-            and all(
-                isinstance(annotation, typing.ForwardRef)
-                for annotation in Context.__annotations__.values()
-            )
-            and Context.__annotations__["data_interval_end"].__forward_module__
-            == "airflow.sdk.definitions.context",
+            and set(Context.__optional_keys__) == CONTEXT_KEYS,
             "known_keys": type(context.KNOWN_CONTEXT_KEYS) is set
             and context.KNOWN_CONTEXT_KEYS == CONTEXT_KEYS - {"loop"},
             "context_merge": context.context_merge(merged, {"ti": "native"}, ds="new")

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use crate::HEALTH_BODY;
 use crate::cli::{self, Config, ServeMode, Subcommand};
+use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::local_executor::drain_local_commands;
 use crate::scheduler;
@@ -131,6 +132,7 @@ fn settings_mode() -> OsString {
 #[pyfunction]
 fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
+    modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
     modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
     modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;

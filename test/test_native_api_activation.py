@@ -240,3 +240,233 @@ print(
 """
     )
     assert all(report.values()), report
+
+
+def test_native_context_module_public_contract():
+    report = _child(
+        """
+import json
+import os
+import typing
+
+import jinja2
+import jinja2.nativetypes
+
+import riir_airflow.scheduler
+import airflow.sdk.definitions.context as context
+from airflow.providers.common.compat.sdk import context_merge as provider_merge
+from airflow.sdk import DAG, Context, get_current_context, get_parsing_context
+
+CONTEXT_KEYS = {
+    "conn",
+    "dag",
+    "dag_run",
+    "data_interval_end",
+    "data_interval_start",
+    "outlet_events",
+    "ds",
+    "ds_nodash",
+    "expanded_ti_count",
+    "exception",
+    "inlets",
+    "inlet_events",
+    "logical_date",
+    "loop",
+    "macros",
+    "map_index_template",
+    "outlets",
+    "params",
+    "partition_key",
+    "partition_date",
+    "prev_data_interval_start_success",
+    "prev_data_interval_end_success",
+    "prev_start_date_success",
+    "prev_end_date_success",
+    "reason",
+    "run_id",
+    "task",
+    "task_reschedule_count",
+    "task_instance",
+    "task_instance_key_str",
+    "task_state_store",
+    "asset_state_store",
+    "templates_dict",
+    "test_mode",
+    "ti",
+    "triggering_asset_events",
+    "try_number",
+    "ts",
+    "ts_nodash",
+    "ts_nodash_with_tz",
+    "var",
+}
+
+merged = {"ds": "old"}
+provider_context = {"ds": "old"}
+empty = {}
+env = jinja2.Environment()
+env.globals["extra"] = "GLOBAL"
+template = env.from_string("{{ ds }}-{{ extra }}")
+rendered = {"ds": "D"}
+native_template = jinja2.nativetypes.NativeEnvironment().from_string("{{ value }}")
+
+os.environ["_AIRFLOW_PARSING_CONTEXT_DAG_ID"] = "dag"
+os.environ["_AIRFLOW_PARSING_CONTEXT_TASK_ID"] = "task"
+parsed = get_parsing_context()
+del os.environ["_AIRFLOW_PARSING_CONTEXT_DAG_ID"]
+del os.environ["_AIRFLOW_PARSING_CONTEXT_TASK_ID"]
+
+print(
+    json.dumps(
+        {
+            "sdk_aliases": Context is context.Context
+            and get_current_context is context.get_current_context
+            and get_parsing_context is context.get_parsing_context,
+            "typed_dict": typing.is_typeddict(Context)
+            and Context() == {}
+            and Context(ds="D") == {"ds": "D"}
+            and Context.__required_keys__ == frozenset(),
+            "context_keys": set(Context.__annotations__) == CONTEXT_KEYS
+            and set(Context.__optional_keys__) == CONTEXT_KEYS
+            and all(
+                isinstance(annotation, typing.ForwardRef)
+                for annotation in Context.__annotations__.values()
+            )
+            and Context.__annotations__["data_interval_end"].__forward_module__
+            == "airflow.sdk.definitions.context",
+            "known_keys": type(context.KNOWN_CONTEXT_KEYS) is set
+            and context.KNOWN_CONTEXT_KEYS == CONTEXT_KEYS - {"loop"},
+            "context_merge": context.context_merge(merged, {"ti": "native"}, ds="new")
+            is None
+            and merged == {"ds": "new", "ti": "native"},
+            "provider_merge": provider_merge(provider_context, {"ti": "provider"}) is None
+            and provider_context == {"ds": "old", "ti": "provider"},
+            "empty_merge": context.context_merge(empty, {"ti": "ignored"}) is None
+            and empty == {},
+            "parsing_context": parsed.dag_id == "dag"
+            and parsed.task_id == "task"
+            and parsed._fields == ("dag_id", "task_id")
+            and isinstance(parsed, tuple)
+            and get_parsing_context() == (None, None),
+            "render_string": context.render_template(template, rendered, native=False)
+            == "D-GLOBAL"
+            and context.render_template_to_string(template, {"ds": "D"}) == "D-GLOBAL"
+            and rendered == {"ds": "D"},
+            "render_native": context.render_template(
+                native_template, {"value": 42}, native=True
+            )
+            == 42
+            and context.render_template_as_native(native_template, {"value": 42}) == 42,
+            "dag_imports": DAG("native_context_dag", schedule=None).dag_id
+            == "native_context_dag",
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report
+
+
+def test_native_context_execution_handoff():
+    report = _child(
+        """
+import json
+
+import riir_airflow.scheduler
+from airflow.sdk import get_current_context
+from airflow.sdk.execution_time.context import set_current_context
+
+MISSING = (
+    "Current context was requested but no context was found! "
+    "Are you running within an Airflow task?"
+)
+
+
+def missing():
+    try:
+        get_current_context()
+    except RuntimeError as error:
+        return str(error) == MISSING
+    return False
+
+
+outer = {"ti": "outer"}
+inner = {"ti": "inner"}
+before = missing()
+with set_current_context(outer):
+    current = get_current_context() is outer
+    with set_current_context(inner):
+        nested = get_current_context() is inner
+    restored = get_current_context() is outer
+after = missing()
+
+print(
+    json.dumps(
+        {
+            "missing_before": before,
+            "current": current,
+            "nested": nested,
+            "restored": restored,
+            "missing_after": after,
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report
+
+
+def test_stock_airflow_context_module_keeps_public_contract():
+    report = _child(
+        """
+import json
+import os
+import typing
+
+import jinja2
+import jinja2.nativetypes
+
+import airflow.sdk.definitions.context as context
+from airflow.sdk import Context, get_current_context, get_parsing_context
+
+MISSING = (
+    "Current context was requested but no context was found! "
+    "Are you running within an Airflow task?"
+)
+try:
+    get_current_context()
+    missing = False
+except RuntimeError as error:
+    missing = str(error) == MISSING
+
+os.environ["_AIRFLOW_PARSING_CONTEXT_DAG_ID"] = "dag"
+os.environ["_AIRFLOW_PARSING_CONTEXT_TASK_ID"] = "task"
+parsed = get_parsing_context()
+del os.environ["_AIRFLOW_PARSING_CONTEXT_DAG_ID"]
+del os.environ["_AIRFLOW_PARSING_CONTEXT_TASK_ID"]
+
+template = jinja2.Environment().from_string("{{ ds }}")
+native_template = jinja2.nativetypes.NativeEnvironment().from_string("{{ value }}")
+empty = {}
+context.context_merge(empty, {"ti": "ignored"})
+
+print(
+    json.dumps(
+        {
+            "aliases": Context is context.Context
+            and get_current_context is context.get_current_context
+            and get_parsing_context is context.get_parsing_context,
+            "typeddict": typing.is_typeddict(Context)
+            and Context(ds="D") == {"ds": "D"},
+            "empty_merge": empty == {},
+            "missing_context": missing,
+            "parsing_context": parsed == ("dag", "task")
+            and get_parsing_context() == (None, None),
+            "render": context.render_template_to_string(template, {"ds": "D"}) == "D"
+            and context.render_template_as_native(native_template, {"value": 42}) == 42,
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report

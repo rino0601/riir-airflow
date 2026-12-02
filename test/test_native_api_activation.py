@@ -803,3 +803,121 @@ assert restored.serialize() == {"expression": "0 0 * * *", "timezone": "UTC"}
 print(json.dumps({}))
 """
     )
+
+
+@pytest.mark.parametrize("activate", [False, True], ids=("stock", "native"))
+def test_sdk_trigger_timetable_contract(activate):
+    activation = "import riir_airflow.scheduler\n" if activate else ""
+    _child(
+        activation
+        + f"native = {activate!r}\n"
+        + """
+import json
+import pickle
+from datetime import timedelta
+
+import attrs
+import pendulum
+from dateutil.relativedelta import relativedelta
+
+import airflow.sdk as sdk
+from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.sdk.definitions.timetables import trigger
+from airflow.sdk.exceptions import AirflowTimetableInvalid
+from airflow.serialization.serialized_objects import DagSerialization
+from airflow.timetables.base import TimeRestriction
+
+assert trigger.__spec__.has_location is not native
+for name in (
+    "CronTriggerTimetable", "DeltaTriggerTimetable",
+    "MultipleCronTriggerTimetable", "CronPartitionTimetable",
+):
+    assert getattr(sdk, name) is getattr(trigger, name)
+
+class CustomCron(sdk.CronTriggerTimetable):
+    def validate(self):
+        super().validate()
+        self.validated = True
+
+custom = CustomCron("@daily", "UTC")
+custom.validate()
+assert custom.validated and isinstance(custom, BaseTimetable)
+assert attrs.evolve(custom, expression="@hourly").expression == "0 * * * *"
+for construct, error in (
+    (lambda: CustomCron("invalid", "UTC").validate(), AirflowTimetableInvalid),
+    (lambda: sdk.DeltaTriggerTimetable(timedelta()).validate(), AirflowTimetableInvalid),
+    (lambda: sdk.MultipleCronTriggerTimetable(timezone="UTC"), ValueError),
+    (lambda: sdk.CronPartitionTimetable("@daily", timezone="UTC", run_offset=timedelta(days=1)), ValueError),
+):
+    try:
+        construct()
+    except error:
+        pass
+    else:
+        raise AssertionError("invalid schedule accepted")
+
+start = pendulum.datetime(2025, 1, 1)
+lookback = relativedelta(hours=2)
+schedules = (
+    (sdk.CronTriggerTimetable("@daily", "UTC", interval=lookback, run_immediately=None), start.add(days=1)),
+    (sdk.DeltaTriggerTimetable(timedelta(hours=3), interval=lookback), start.add(hours=3)),
+    (
+        sdk.MultipleCronTriggerTimetable("@daily", "@hourly", timezone="UTC",
+                                         interval=lookback, run_immediately=timedelta(minutes=5)),
+        start.add(hours=1),
+    ),
+    (sdk.CronPartitionTimetable("@daily", timezone="UTC", run_offset=-1, key_format="%Y-%m-%d"), None),
+)
+for schedule, next_tick in schedules:
+    restored = pickle.loads(pickle.dumps(schedule))
+    assert type(restored) is type(schedule) and restored == schedule
+    dag = sdk.DAG("trigger_contract", schedule=schedule, start_date=start)
+    assert dag.timetable is schedule
+    restored = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag)).timetable
+    if isinstance(schedule, sdk.MultipleCronTriggerTimetable):
+        assert restored.serialize()["run_immediately"] == 300.0
+    elif type(schedule) is sdk.CronTriggerTimetable:
+        assert restored.serialize()["run_immediately"] is None
+    restriction = TimeRestriction(earliest=start, latest=start.add(days=1), catchup=True)
+    if next_tick is None:
+        first = restored.next_dagrun_info_v2(last_dagrun_info=None, restriction=restriction)
+        assert first.run_after == start
+        assert first.partition_date == start.subtract(days=1)
+        assert first.partition_key == "2024-12-31"
+    else:
+        first = restored.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
+        assert first.run_after == first.data_interval.end == start
+        assert first.data_interval.start == start.subtract(hours=2)
+        second = restored.next_dagrun_info(last_automated_data_interval=first.data_interval, restriction=restriction)
+        assert second.run_after == next_tick
+print(json.dumps({}))
+"""
+    )
+
+
+@pytest.mark.parametrize(
+    "preload",
+    (
+        "from airflow.sdk import DAG",
+        "from airflow.serialization.serialized_objects import DagSerialization",
+    ),
+    ids=("dag", "encoder"),
+)
+def test_preloaded_sdk_trigger_timetable_serialization(preload):
+    _child(
+        f"{preload}\n"
+        """
+import json
+
+from airflow.sdk import CronTriggerTimetable as PreloadedCron
+import riir_airflow.scheduler
+from airflow.sdk import DAG, CronTriggerTimetable
+from airflow.serialization.serialized_objects import DagSerialization
+
+assert CronTriggerTimetable is PreloadedCron
+dag = DAG("preloaded_trigger", schedule=CronTriggerTimetable("@daily", "UTC", run_immediately=True))
+restored = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag)).timetable
+assert restored.serialize()["run_immediately"] is True
+print(json.dumps({}))
+"""
+    )

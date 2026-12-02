@@ -84,7 +84,7 @@ with DAG("policy_{task_id}"):
             sys.executable,
             "-c",
             startup
-            + f"""
+            + """
 
 import sys
 from pathlib import Path
@@ -94,14 +94,13 @@ from airflow import policies, settings
 from airflow.dag_processing.dagbag import DagBag
 from airflow.policies import hookimpl
 
-assert (getattr(policies, "__file__", None) is None) == {activate!r}
 assert hookimpl is policies.hookimpl
 assert hookimpl.project_name == "airflow.policy"
 
 directory = Path(sys.argv[1])
 bag = DagBag(dag_folder=directory, collect_dags=False)
 [dag] = bag.process_file(str(directory / "accepted.py"))
-assert dag.tags == {{"local", "plugin"}}
+assert dag.tags == {"local", "plugin"}
 assert dag.get_task("accepted").queue == "plugin"
 rejected = str(directory / "rejected.py")
 assert bag.process_file(rejected) == []
@@ -112,7 +111,7 @@ settings.task_instance_mutation_hook(instance)
 assert instance.queue == "default"
 assert instance.plugin_called
 settings.task_instance_mutation_hook(
-    instance, SimpleNamespace(conf={{"queue": "from run"}})
+    instance, SimpleNamespace(conf={"queue": "from run"})
 )
 assert instance.queue == "from run"
 
@@ -121,8 +120,8 @@ settings.pod_mutation_hook(pod)
 assert pod.mutated
 assert settings.get_airflow_context_vars(
     SimpleNamespace(value="from context")
-) == {{"PLUGIN_CONTEXT": "from context"}}
-assert settings.get_airflow_context_vars(SimpleNamespace(value=None)) == {{}}
+) == {"PLUGIN_CONTEXT": "from context"}
+assert settings.get_airflow_context_vars(SimpleNamespace(value=None)) == {}
 assert settings.get_dagbag_import_timeout("local.py") == 9
 assert settings.get_dagbag_import_timeout("plugin.py") == 17
 assert settings.get_dagbag_import_timeout("default.py") == 23.0

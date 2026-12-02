@@ -3,9 +3,24 @@ use std::sync::OnceLock;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule, PyTuple};
 
+pub mod core;
+
 pub const MODULE_PATH: &str = "airflow.sdk.bases.timetable";
 
 static TIMETABLE_MODULE: OnceLock<Py<PyModule>> = OnceLock::new();
+
+fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let attrs = PyDict::new(py);
+    attrs.set_item("can_be_scheduled", true)?;
+    attrs.set_item("active_runs_limit", py.None())?;
+    attrs.set_item("asset_triggered", false)?;
+    attrs.set_item("asset_gated", false)?;
+    attrs.set_item("partitioned_at_runtime", false)?;
+    Ok(attrs)
+}
+
+#[pyfunction]
+fn _validate(_instance: &Bound<'_, PyAny>) {}
 
 fn create_class<'py>(
     py: Python<'py>,
@@ -18,14 +33,11 @@ fn create_class<'py>(
         "__doc__",
         "Base class inherited by all user-facing timetables.",
     )?;
-    attrs.set_item("can_be_scheduled", true)?;
-    attrs.set_item("active_runs_limit", py.None())?;
+    attrs.update(defaults(py)?.as_mapping())?;
     attrs.set_item("asset_condition", py.None())?;
-    attrs.set_item("asset_triggered", false)?;
-    attrs.set_item("asset_gated", false)?;
-    attrs.set_item("partitioned_at_runtime", false)?;
 
-    let validate = py.eval(c"lambda self: None", Some(&module.dict()), None)?;
+    module.add_function(wrap_pyfunction!(_validate, module)?)?;
+    let validate = py.eval(c"lambda self: _validate(self)", Some(&module.dict()), None)?;
     validate.setattr("__name__", "validate")?;
     validate.setattr("__qualname__", "BaseTimetable.validate")?;
     validate.setattr("__doc__", "Validate the timetable is correctly specified.")?;

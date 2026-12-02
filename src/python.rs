@@ -137,6 +137,7 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
     modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
+    modules.set_item(timetable::core::MODULE_PATH, timetable::core::module(py)?)?;
     modules.set_item(wait_policy::MODULE_PATH, wait_policy::module(py)?)?;
     modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;
     Ok(modules)

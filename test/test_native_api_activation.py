@@ -2,6 +2,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 
 def _child(code: str) -> dict:
     result = subprocess.run(
@@ -458,6 +460,147 @@ print(
             and get_parsing_context() == (None, None),
             "render": context.render_template_to_string(template, {"ds": "D"}) == "D"
             and context.render_template_as_native(native_template, {"value": 42}) == 42,
+        }
+    )
+)
+"""
+    )
+    assert all(report.values()), report
+
+
+@pytest.mark.parametrize("activate", [False, True], ids=["airflow", "riir"])
+def test_core_timetable_contract(activate):
+    activation = "import riir_airflow.scheduler\n" if activate else ""
+    report = _child(
+        activation
+        + """
+import datetime
+import json
+import pickle
+import sys
+from types import SimpleNamespace
+from typing import is_typeddict
+
+import pendulum
+
+from airflow import timetables
+from airflow.providers.standard.operators.latest_only import LatestOnlyOperator
+from airflow.sdk import DAG, IdentityMapper
+from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.serialization.definitions.assets import (
+    SerializedAssetBase,
+    SerializedAssetNameRef,
+    SerializedAssetUniqueKey,
+    SerializedAssetUriRef,
+)
+from airflow.timetables.base import (
+    DagRunInfo,
+    DataInterval,
+    PartitionMapperInfo,
+    TimeRestriction,
+    Timetable,
+    compute_rollup_fingerprint,
+)
+from airflow.timetables.simple import NullTimetable
+from airflow.utils.types import DagRunType
+
+start = pendulum.datetime(2026, 2, 1)
+end = start.add(days=1)
+interval = DataInterval(start, end)
+info = DagRunInfo.interval(start, end)
+restriction = TimeRestriction(start, end, True)
+
+
+class CustomTimetable(Timetable, BaseTimetable):
+    def next_dagrun_info(self, *, last_automated_data_interval, restriction):
+        if last_automated_data_interval == interval and restriction.catchup:
+            return info
+        return None
+
+
+class Partitioned(CustomTimetable):
+    partitioned = True
+
+    def _decode_partition_date(self, partition_key):
+        return pendulum.parse(partition_key)
+
+    def get_partition_mapper(self, *, name="", uri=""):
+        assert (name, uri) in {("z", "asset://z"), ("", "asset://a"), ("b", "")}
+        return IdentityMapper()
+
+
+class AssetCondition(SerializedAssetBase):
+    def iter_assets(self):
+        yield SerializedAssetUniqueKey(name="z", uri="asset://z"), self
+
+    def iter_asset_refs(self):
+        yield SerializedAssetNameRef(name="b")
+        yield SerializedAssetUriRef(uri="asset://a")
+
+
+custom = CustomTimetable()
+partitioned = Partitioned()
+partitioned.asset_condition = AssetCondition()
+fingerprint = compute_rollup_fingerprint(partitioned)
+event = SimpleNamespace(timestamp=datetime.datetime(2026, 2, 1, tzinfo=datetime.UTC))
+events = [event]
+single = list(custom.group_asset_events(events, end))
+custom.batch_asset_events = True
+batch = list(custom.group_asset_events(events, end))
+dag = DAG("native_core_timetable", schedule=CustomTimetable())
+provider_task = LatestOnlyOperator(task_id="latest_only", dag=dag)
+dag.validate()
+
+scheduled = SimpleNamespace(
+    next_dagrun_create_after=end,
+    next_dagrun=start,
+    next_dagrun_data_interval=interval,
+    next_dagrun_partition_date=None,
+    next_dagrun_partition_key=None,
+)
+partition_run = SimpleNamespace(run_after=end, partition_date=start, partition_key="2026-02-01")
+deferred = Partitioned()
+deferred.partitioned_at_runtime = True
+null = NullTimetable()
+print(
+    json.dumps(
+        {
+            "module_and_tuple_identity": timetables.base is sys.modules["airflow.timetables.base"]
+            and type(null.infer_manual_data_interval(run_after=start)) is DataInterval
+            and type(pickle.loads(pickle.dumps(info))) is DagRunInfo
+            and pickle.loads(pickle.dumps(info)) == (end, interval, None, None)
+            and DagRunInfo.exact(start).data_interval == DataInterval.exact(start)
+            and info.logical_date == start
+            and DagRunInfo(end, None).logical_date is None
+            and TimeRestriction._fields == ("earliest", "latest", "catchup")
+            and is_typeddict(PartitionMapperInfo),
+            "protocol_and_sdk": Timetable is not BaseTimetable
+            and isinstance(custom, Timetable)
+            and isinstance(null, Timetable)
+            and dag.get_task("latest_only") is provider_task
+            and dag.timetable.summary == "CustomTimetable"
+            and custom.type_name == "__main__.CustomTimetable"
+            and null.type_name == "NullTimetable"
+            and isinstance(custom.asset_condition, SerializedAssetBase)
+            and not custom.asset_condition
+            and BaseTimetable.asset_condition is None,
+            "dispatch": custom.next_dagrun_info_v2(last_dagrun_info=info, restriction=restriction) is info
+            and custom.next_run_info_from_dag_model(dag_model=scheduled) == info
+            and custom.run_info_from_dag_run(dag_run=partition_run)
+            == DagRunInfo(end, None, start, "2026-02-01")
+            and custom.generate_run_id(run_type=DagRunType.SCHEDULED, run_after=end, data_interval=interval)
+            == f"scheduled__{end.isoformat()}",
+            "asset_groups": single == [(start, events)]
+            and isinstance(single[0][0], pendulum.DateTime)
+            and batch == [(end, events)]
+            and batch[0][1] is events
+            and list(custom.group_asset_events([], end)) == [],
+            "partitions": partitioned.resolve_partition_date("2026-02-01") == start
+            and deferred.resolve_partition_date("invalid") is None
+            and custom.resolve_partition_date("invalid") is None
+            and compute_rollup_fingerprint(custom) == {}
+            and list(fingerprint) == ["b|", "z|asset://z", "|asset://a"]
+            and all(value == fingerprint["b|"] for value in fingerprint.values()),
         }
     )
 )

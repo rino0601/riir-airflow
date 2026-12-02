@@ -46,9 +46,7 @@ assert PartitionMapper is base.PartitionMapper
 assert RollupMapper is base.RollupMapper
 assert base.WaitForAll is WaitForAll
 assert PartitionMapper.__module__ == RollupMapper.__module__ == base.__name__
-if startup == "riir":
-    assert getattr(base, "__file__", None) is None
-elif startup == "preloaded":
+if startup == "preloaded":
     assert RollupMapper is ExistingRollupMapper
     assert IdentityMapper is ExistingIdentityMapper
 

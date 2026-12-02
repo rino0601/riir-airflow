@@ -14,7 +14,6 @@ def test_trigger_module_contract(startup, tmp_path):
             """
 import asyncio
 import importlib
-import inspect
 import pickle
 import sys
 from dataclasses import asdict
@@ -47,13 +46,9 @@ from airflow.triggers.base import (
 from airflow.utils.state import TaskInstanceState
 
 assert importlib.import_module("airflow.triggers.base") is base
-assert shared_stream.__spec__.has_location
-if startup == "riir":
-    assert inspect.isbuiltin(trigger_event_discriminator)
-elif startup == "provider-first":
+if startup == "provider-first":
     assert base is original
-else:
-    assert inspect.isfunction(trigger_event_discriminator)
+assert shared_stream.reject_shared_stream_event() is None
 
 with pytest.raises(TypeError, match="abstract"):
     BaseTrigger()
@@ -137,6 +132,9 @@ asyncio.run(exercise())
 adapter = TypeAdapter(DiscrimatedTriggerEvent)
 plain = TriggerEvent({"key": [1]})
 assert repr(plain) == "TriggerEvent<{'key': [1]}>"
+assert trigger_event_discriminator(plain) == "_event_"
+assert trigger_event_discriminator({"payload": 42}) == "_event_"
+assert trigger_event_discriminator(42) is None
 assert adapter.validate_json(adapter.dump_json(plain)) == plain
 for cls, state in [
     (TaskSuccessEvent, TaskInstanceState.SUCCESS),
@@ -146,6 +144,8 @@ for cls, state in [
     event = cls(xcoms={"message": "done"})
     assert event.payload == state.value
     assert event.task_instance_state == state
+    assert trigger_event_discriminator(event) == state
+    assert trigger_event_discriminator({"task_instance_state": state.value}) == state.value
     assert event.model_dump(mode="json") == {
         "task_instance_state": state.value,
         "xcoms": {"message": "done"},

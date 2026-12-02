@@ -1,0 +1,124 @@
+import subprocess
+import sys
+
+import pytest
+
+
+@pytest.mark.parametrize("startup", ["upstream", "riir", "preloaded"])
+def test_partition_mapper_contract(startup):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"startup = {startup!r}\n"
+            + """
+import pickle
+from inspect import Parameter, signature
+
+import attrs
+import pytest
+
+if startup == "preloaded":
+    from airflow.sdk import IdentityMapper as ExistingIdentityMapper
+    from airflow.sdk import RollupMapper as ExistingRollupMapper
+    from airflow.serialization.serialized_objects import DagSerialization
+
+if startup != "upstream":
+    import riir_airflow.scheduler
+
+from airflow.sdk import (
+    DAG,
+    Asset,
+    ChainMapper,
+    DayWindow,
+    IdentityMapper,
+    MinimumCount,
+    PartitionedAssetTimetable,
+    PartitionMapper,
+    RollupMapper,
+    SegmentWindow,
+    WaitForAll,
+)
+from airflow.sdk.definitions.partition_mappers import base
+from airflow.serialization.serialized_objects import DagSerialization
+
+assert PartitionMapper is base.PartitionMapper
+assert RollupMapper is base.RollupMapper
+assert base.WaitForAll is WaitForAll
+assert PartitionMapper.__module__ == RollupMapper.__module__ == base.__name__
+if startup == "riir":
+    assert getattr(base, "__file__", None) is None
+elif startup == "preloaded":
+    assert RollupMapper is ExistingRollupMapper
+    assert IdentityMapper is ExistingIdentityMapper
+
+assert all(p.kind == Parameter.KEYWORD_ONLY for p in signature(RollupMapper).parameters.values())
+assert PartitionMapper.expected_decoded_type is str
+assert PartitionMapper.is_rollup is False
+assert PartitionMapper().max_downstream_keys is None
+assert IdentityMapper().to_downstream("eu") == "eu"
+assert issubclass(IdentityMapper, PartitionMapper)
+assert issubclass(ChainMapper, PartitionMapper)
+assert ChainMapper(IdentityMapper(), IdentityMapper(), max_downstream_keys=2).max_downstream_keys == 2
+
+class Limit(int):
+    pass
+
+for limit in (True, Limit(2), 2**100):
+    assert PartitionMapper(max_downstream_keys=limit).max_downstream_keys is limit
+
+for limit in (False, 0, -1, 1.0, "1"):
+    message = f"max_downstream_keys must be a positive integer or None, got {limit!r}"
+    with pytest.raises(ValueError) as construction:
+        PartitionMapper(max_downstream_keys=limit)
+    assert str(construction.value) == message
+    with pytest.raises(ValueError) as assignment:
+        PartitionMapper().max_downstream_keys = limit
+    assert str(assignment.value) == message
+
+@attrs.define
+class PrefixMapper(PartitionMapper):
+    prefix: str
+
+    def to_downstream(self, key):
+        return self.prefix + key
+
+custom = PrefixMapper("region_", max_downstream_keys=4)
+assert custom.to_downstream("eu") == "region_eu"
+assert pickle.loads(pickle.dumps(custom)) == custom
+
+window = SegmentWindow(["eu", "us"])
+rollup = RollupMapper(upstream_mapper=IdentityMapper(), window=window, max_downstream_keys=3)
+assert rollup.is_rollup is True
+assert type(rollup.wait_policy) is WaitForAll
+assert pickle.loads(pickle.dumps(rollup)) == rollup
+policy = MinimumCount(1)
+rollup = attrs.evolve(rollup, wait_policy=policy)
+assert rollup.wait_policy is policy
+with pytest.raises(TypeError) as mismatch:
+    RollupMapper(upstream_mapper=custom, window=DayWindow())
+assert str(mismatch.value) == (
+    "DayWindow expects decoded values of type 'datetime', but PrefixMapper decodes to 'str'. "
+    "Pair a window and an upstream mapper whose 'expected_decoded_type' match."
+)
+
+dag = DAG(
+    "mapper_rollup",
+    schedule=PartitionedAssetTimetable(
+        assets=Asset.ref(name="source"),
+        default_partition_mapper=rollup,
+    ),
+)
+loaded = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
+mapper = loaded.timetable.default_partition_mapper
+assert mapper.is_rollup is True
+assert mapper.max_downstream_keys == 3
+assert mapper.window.serialize() == {"segments": ["eu", "us"]}
+assert mapper.wait_policy.n == 1
+""",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -9,6 +9,7 @@ use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::local_executor::drain_local_commands;
 use crate::operatorlink;
+use crate::partition_mapper;
 use crate::policies;
 use crate::retry_policy;
 use crate::state;
@@ -154,8 +155,13 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
     modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
     modules.set_item(timetable::core::MODULE_PATH, timetable::core::module(py)?)?;
-    modules.set_item(wait_policy::MODULE_PATH, wait_policy::module(py)?)?;
-    modules.set_item(window::MODULE_PATH, window::module(py)?)?;
+    // A preloaded mapper binds its policy factory, and Airflow's serializer
+    // registers concrete mapper, policy and window classes by identity.
+    if !loaded_modules.contains(partition_mapper::MODULE_PATH)? {
+        modules.set_item(wait_policy::MODULE_PATH, wait_policy::module(py)?)?;
+        modules.set_item(window::MODULE_PATH, window::module(py)?)?;
+        modules.set_item(partition_mapper::MODULE_PATH, partition_mapper::module(py)?)?;
+    }
     modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;
     Ok(modules)
 }

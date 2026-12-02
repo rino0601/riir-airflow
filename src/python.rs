@@ -12,6 +12,7 @@ use crate::policies;
 use crate::state;
 use crate::timetable;
 use crate::wait_policy;
+use crate::window;
 use crate::xcom;
 use crate::{plugins_manager, scheduler};
 
@@ -145,6 +146,7 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
     modules.set_item(timetable::core::MODULE_PATH, timetable::core::module(py)?)?;
     modules.set_item(wait_policy::MODULE_PATH, wait_policy::module(py)?)?;
+    modules.set_item(window::MODULE_PATH, window::module(py)?)?;
     modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;
     Ok(modules)
 }

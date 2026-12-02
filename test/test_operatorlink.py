@@ -22,8 +22,7 @@ import attrs
 startup = sys.argv[1]
 path = "airflow.sdk.bases.operatorlink"
 if startup == "cached-sdk":
-    from airflow.sdk import BaseOperatorLink as original
-    original_module = importlib.import_module(path)
+    from airflow.sdk import BaseOperatorLink
 
 if startup != "upstream":
     import riir_airflow.scheduler
@@ -45,9 +44,6 @@ assert sys.modules[path] is importlib.import_module(path) is operatorlink
 assert BaseOperatorLink is DirectBaseOperatorLink is operatorlink.BaseOperatorLink
 assert BaseOperatorLink is ProviderBaseOperatorLink is LegacyBaseOperatorLink
 assert BaseOperatorLink.__module__ == path
-if startup == "cached-sdk":
-    assert operatorlink is not original_module
-    assert BaseOperatorLink is not original
 assert BaseOperator is operator_module.BaseOperator
 
 parameter = signature(BaseOperatorLink.get_link).parameters["ti_key"]

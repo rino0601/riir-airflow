@@ -7,6 +7,7 @@ use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::local_executor::drain_local_commands;
+use crate::policies;
 use crate::state;
 use crate::timetable;
 use crate::wait_policy;
@@ -135,6 +136,7 @@ fn settings_mode() -> OsString {
 fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
     modules.set_item(plugins_manager::MODULE_PATH, plugins_manager::module(py)?)?;
+    modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(hooks::MODULE_PATH, hooks::module(py)?)?;
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;

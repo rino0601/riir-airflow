@@ -6,6 +6,7 @@ mod hooks;
 mod http;
 mod local_executor;
 mod plugins_manager;
+mod policies;
 mod python;
 mod scheduler;
 mod state;

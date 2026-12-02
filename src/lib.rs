@@ -7,6 +7,7 @@ mod hooks;
 mod http;
 mod local_executor;
 mod operatorlink;
+mod partition_mapper;
 mod plugins_manager;
 mod policies;
 mod python;

@@ -6,10 +6,10 @@ use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::local_executor::drain_local_commands;
-use crate::scheduler;
 use crate::state;
 use crate::timetable;
 use crate::xcom;
+use crate::{plugins_manager, scheduler};
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyOSError, PySystemExit};
 use pyo3::prelude::*;
@@ -132,6 +132,7 @@ fn settings_mode() -> OsString {
 #[pyfunction]
 fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
+    modules.set_item(plugins_manager::MODULE_PATH, plugins_manager::module(py)?)?;
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
     modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;

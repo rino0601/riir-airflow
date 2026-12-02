@@ -12,6 +12,11 @@ const MAX_QUOTED_KEY_LENGTH: usize = 200;
 const MIN_READABLE_BYTES: usize = 8;
 const XCOM_VALUE_WRAPPER: &str = "_XComValueWrapper";
 
+// Defer the Airflow import until the module replacements have been installed.
+fn comms_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    py.import("airflow.sdk.execution_time.comms")?.getattr(name)
+}
+
 fn module_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     module(py)?.getattr(name)
 }
@@ -598,9 +603,7 @@ fn base_xcom_make_set_message(
             ),
         ],
     )?;
-    Ok(module_attr(py, "SetXCom")?
-        .call((), Some(&kwargs))?
-        .unbind())
+    Ok(comms_attr(py, "SetXCom")?.call((), Some(&kwargs))?.unbind())
 }
 
 #[pyfunction(name = "_send_set")]
@@ -646,7 +649,7 @@ fn base_xcom_set_in_db(
             ("map_index", map_index.bind(py).clone()),
         ],
     )?;
-    let msg = module_attr(py, "SetXCom")?.call((), Some(&kwargs))?;
+    let msg = comms_attr(py, "SetXCom")?.call((), Some(&kwargs))?;
     send_comms_message(py, &msg)
 }
 
@@ -718,11 +721,11 @@ fn lookup_message<'py>(
     let message_fields = fields.copy()?;
     message_fields.set_item("include_prior_dates", include_prior_dates)?;
     message_fields.set_item("previous_iteration", previous_iteration)?;
-    module_attr(py, "GetXCom")?.call((), Some(&message_fields))
+    comms_attr(py, "GetXCom")?.call((), Some(&message_fields))
 }
 
 fn expect_result(msg: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
-    if msg.is_instance(&module_attr(msg.py(), name)?)? {
+    if msg.is_instance(&comms_attr(msg.py(), name)?)? {
         Ok(())
     } else {
         Err(PyTypeError::new_err(format!(
@@ -756,7 +759,7 @@ fn base_xcom_get_db_ref(
     let _ = cls;
     let fields = lookup_fields(py, key, dag_id, task_id, run_id)?;
     fields.set_item("map_index", map_index)?;
-    let request = module_attr(py, "GetXCom")?.call((), Some(&fields))?;
+    let request = comms_attr(py, "GetXCom")?.call((), Some(&fields))?;
     let msg = supervisor_comms(py)?.call_method1("send", (request,))?;
     expect_result(&msg, "XComResult")?;
     Ok(msg.unbind())
@@ -832,7 +835,7 @@ fn slice_message<'py>(
         fields.set_item(field, py.None())?;
     }
     fields.set_item("include_prior_dates", include_prior_dates)?;
-    module_attr(py, "GetXComSequenceSlice")?.call((), Some(&fields))
+    comms_attr(py, "GetXComSequenceSlice")?.call((), Some(&fields))
 }
 
 fn slice_root<'py>(msg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
@@ -1003,7 +1006,7 @@ fn base_xcom_delete(
     let fields = lookup_fields(py, key, dag_id, task_id, run_id)?;
     fields.set_item("map_index", map_index)?;
     let xcom_result = cls.call_method("_get_xcom_db_ref", (), Some(&fields))?;
-    let message = module_attr(py, "DeleteXCom")?.call((), Some(&fields))?;
+    let message = comms_attr(py, "DeleteXCom")?.call((), Some(&fields))?;
     send_comms_message(py, &message)?;
     cls.getattr("purge")?.call1((xcom_result,))?;
     Ok(())
@@ -1212,20 +1215,6 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let uuid = py.import("uuid")?;
     module.setattr("UUID", uuid.getattr("UUID")?)?;
     module.setattr("uuid4", uuid.getattr("uuid4")?)?;
-
-    // Comms depends on the SDK models and exceptions. Task runner and context
-    // imports are deferred because they depend on this module.
-    let comms = py.import("airflow.sdk.execution_time.comms")?;
-    for name in [
-        "DeleteXCom",
-        "GetXCom",
-        "GetXComSequenceSlice",
-        "SetXCom",
-        "XComResult",
-        "XComSequenceSliceResult",
-    ] {
-        module.setattr(name, comms.getattr(name)?)?;
-    }
 
     module.setattr(
         "log",

@@ -5,6 +5,7 @@ mod executor;
 mod hooks;
 mod http;
 mod local_executor;
+mod operatorlink;
 mod plugins_manager;
 mod policies;
 mod python;

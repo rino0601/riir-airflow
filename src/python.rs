@@ -7,6 +7,7 @@ use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::local_executor::drain_local_commands;
+use crate::operatorlink;
 use crate::policies;
 use crate::state;
 use crate::timetable;
@@ -139,6 +140,7 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(hooks::MODULE_PATH, hooks::module(py)?)?;
+    modules.set_item(operatorlink::MODULE_PATH, operatorlink::module(py)?)?;
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
     modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
     modules.set_item(timetable::core::MODULE_PATH, timetable::core::module(py)?)?;

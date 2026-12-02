@@ -1,4 +1,5 @@
 mod asgi_bridge;
+mod base_secrets;
 mod cli;
 mod context;
 mod executor;

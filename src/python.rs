@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::HEALTH_BODY;
+use crate::base_secrets;
 use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
@@ -138,6 +139,12 @@ fn settings_mode() -> OsString {
 #[pyfunction]
 fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
+    // Airflow binds its public alias and backend subclasses during its import.
+    // Keep that class hierarchy intact if Airflow was loaded before activation.
+    let loaded_modules = py.import("sys")?.getattr("modules")?;
+    if !loaded_modules.contains(base_secrets::MODULE_PATH)? {
+        modules.set_item(base_secrets::MODULE_PATH, base_secrets::module(py)?)?;
+    }
     modules.set_item(plugins_manager::MODULE_PATH, plugins_manager::module(py)?)?;
     modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
     modules.set_item(retry_policy::MODULE_PATH, retry_policy::module(py)?)?;

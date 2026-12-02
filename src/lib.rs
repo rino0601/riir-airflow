@@ -4,6 +4,7 @@ mod context;
 mod executor;
 mod http;
 mod local_executor;
+mod plugins_manager;
 mod python;
 mod scheduler;
 mod state;

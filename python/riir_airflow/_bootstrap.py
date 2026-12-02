@@ -20,9 +20,32 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
         if replacements is None
         else replacements
     )
-    for path in sorted(modules, key=lambda name: (name.count("."), name)):
-        _install(path, modules[path])
+    # Airflow can load plugins from its package initializer. Make the
+    # replacements available to those imports before importing any parent.
+    loader = _ReplacementLoader(modules)
+    sys.meta_path.insert(0, loader)
+    try:
+        for path in sorted(modules, key=lambda name: (name.count("."), name)):
+            _install(path, modules[path])
+    finally:
+        sys.meta_path.remove(loader)
     _active = True
+
+
+class _ReplacementLoader:
+    def __init__(self, modules: Mapping[str, ModuleType]) -> None:
+        self.modules = modules
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname in self.modules:
+            return importlib.util.spec_from_loader(fullname, self)
+        return None
+
+    def create_module(self, spec):
+        return self.modules[spec.name]
+
+    def exec_module(self, module):
+        pass
 
 
 def _install(path: str, module: ModuleType) -> None:
@@ -31,7 +54,8 @@ def _install(path: str, module: ModuleType) -> None:
         raise ValueError(f"not a nested Airflow module path: {path}")
     parent = importlib.import_module(parent_name)
     original = sys.modules.get(path)
-    _invalidate_caches(path, original)
+    if original is not module:
+        _invalidate_caches(path, original)
     sys.modules[path] = module
     setattr(parent, name, module)
 

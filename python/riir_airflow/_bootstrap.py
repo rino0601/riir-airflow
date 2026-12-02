@@ -26,7 +26,7 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
     sys.meta_path.insert(0, loader)
     try:
         for path in sorted(modules, key=lambda name: (name.count("."), name)):
-            _install(path, modules[path])
+            _install(path, modules[path], loader)
     finally:
         sys.meta_path.remove(loader)
     _active = True
@@ -45,19 +45,27 @@ class _ReplacementLoader:
         return self.modules[spec.name]
 
     def exec_module(self, module):
-        pass
+        # Load upstream base classes with the replacement finder already active.
+        initialize = vars(module).get("_riir_exec_module")
+        if initialize is not None:
+            initialize(module)
+            del module._riir_exec_module
 
 
-def _install(path: str, module: ModuleType) -> None:
+def _install(path: str, module: ModuleType, loader: _ReplacementLoader) -> None:
     parent_name, _, name = path.rpartition(".")
     if not parent_name or not name:
         raise ValueError(f"not a nested Airflow module path: {path}")
     parent = importlib.import_module(parent_name)
     original = sys.modules.get(path)
+    if original is None and "_riir_exec_module" in vars(module):
+        importlib.import_module(path)
+        return
     if original is not module:
         _invalidate_caches(path, original)
     sys.modules[path] = module
     setattr(parent, name, module)
+    loader.exec_module(module)
 
 
 def _invalidate_caches(path: str, original: ModuleType | None) -> None:

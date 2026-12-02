@@ -5,6 +5,7 @@ use pyo3::types::{PyDict, PyModule, PyTuple};
 
 pub mod core;
 pub mod interval;
+pub mod trigger;
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.timetable";
 

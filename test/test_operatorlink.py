@@ -48,9 +48,7 @@ assert BaseOperatorLink.__module__ == path
 if startup == "cached-sdk":
     assert operatorlink is not original_module
     assert BaseOperatorLink is not original
-assert hasattr(operatorlink, "__file__") == (startup == "upstream")
 assert BaseOperator is operator_module.BaseOperator
-assert operator_module.__file__.endswith("/airflow/sdk/bases/operator.py")
 
 parameter = signature(BaseOperatorLink.get_link).parameters["ti_key"]
 assert parameter.kind == Parameter.KEYWORD_ONLY

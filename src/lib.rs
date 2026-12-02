@@ -2,6 +2,7 @@ mod asgi_bridge;
 mod cli;
 mod context;
 mod executor;
+mod hooks;
 mod http;
 mod local_executor;
 mod plugins_manager;

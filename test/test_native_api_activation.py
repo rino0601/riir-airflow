@@ -607,3 +607,93 @@ print(
 """
     )
     assert all(report.values()), report
+
+
+@pytest.mark.parametrize("preload_legacy_alias", [False, True])
+def test_native_hooks_module_preserves_provider_and_connection_contract(
+    preload_legacy_alias,
+):
+    report = _child(
+        f"preload_legacy_alias = {preload_legacy_alias!r}\n"
+        """
+import asyncio
+import importlib
+import json
+import os
+import typing
+import warnings
+
+original = importlib.import_module("airflow.hooks.base") if preload_legacy_alias else None
+
+import riir_airflow.scheduler
+from airflow.hooks import base
+from airflow.hooks.base import DiscoverableHook
+from airflow.providers.standard.hooks.filesystem import FSHook
+from airflow.sdk import BaseHook as SDKBaseHook
+from airflow.utils.deprecation_tools import DeprecatedImportWarning
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    from airflow.hooks.base import BaseHook
+
+class CustomHook(DiscoverableHook):
+    conn_name_attr = "custom_conn_id"
+    default_conn_name = "custom_default"
+    conn_type = "custom"
+    hook_name = "Custom"
+
+    @staticmethod
+    def get_ui_field_behaviour():
+        return {"hidden_fields": ["host"]}
+
+os.environ["AIRFLOW_CONN_RIIR_NATIVE_FS"] = json.dumps(
+    {"conn_type": "fs", "extra": {"path": "/tmp/riir-test"}}
+)
+connection = BaseHook.get_connection("riir_native_fs")
+async_connection = asyncio.run(BaseHook.aget_connection("riir_native_fs"))
+hook = BaseHook.get_hook("riir_native_fs", hook_params={"logger_name": "riir.test"})
+async_hook = asyncio.run(BaseHook.aget_hook("riir_native_fs"))
+
+print(json.dumps({
+    "replacement": base is importlib.import_module("airflow.hooks.base")
+    and base is not original,
+    "alias": BaseHook is SDKBaseHook
+    and any(item.category is DeprecatedImportWarning for item in caught),
+    "protocol": typing.is_protocol(DiscoverableHook)
+    and DiscoverableHook.__module__ == base.__name__
+    and typing.get_type_hints(DiscoverableHook) == {
+        "conn_name_attr": str, "default_conn_name": str, "conn_type": str, "hook_name": str
+    }
+    and CustomHook().get_ui_field_behaviour() == {"hidden_fields": ["host"]},
+    "connection": connection.conn_id == async_connection.conn_id == "riir_native_fs",
+    "provider": isinstance(hook, FSHook)
+    and isinstance(async_hook, FSHook)
+    and isinstance(hook, BaseHook)
+    and hook.get_path() == async_hook.get_path() == "/tmp/riir-test"
+    and hook.log.name == "airflow.task.hooks.riir.test",
+}))
+"""
+    )
+    assert all(report.values()), report
+
+
+def test_plain_airflow_hook_alias_uses_upstream():
+    report = _child(
+        """
+import json
+import sys
+import warnings
+
+from airflow.sdk import BaseHook as SDKBaseHook
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    from airflow.hooks.base import BaseHook
+
+print(json.dumps({
+    "upstream": BaseHook is SDKBaseHook and "riir_airflow" not in sys.modules,
+    "warning": any("airflow.hooks.base.BaseHook" in str(item.message) for item in caught),
+}))
+"""
+    )
+    assert all(report.values()), report

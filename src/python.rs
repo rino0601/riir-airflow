@@ -5,6 +5,7 @@ use crate::HEALTH_BODY;
 use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
+use crate::hooks;
 use crate::local_executor::drain_local_commands;
 use crate::state;
 use crate::timetable;
@@ -135,6 +136,7 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
     modules.set_item(plugins_manager::MODULE_PATH, plugins_manager::module(py)?)?;
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
+    modules.set_item(hooks::MODULE_PATH, hooks::module(py)?)?;
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
     modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
     modules.set_item(timetable::core::MODULE_PATH, timetable::core::module(py)?)?;

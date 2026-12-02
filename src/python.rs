@@ -14,6 +14,7 @@ use crate::policies;
 use crate::retry_policy;
 use crate::state;
 use crate::timetable;
+use crate::triggers;
 use crate::wait_policy;
 use crate::window;
 use crate::xcom;
@@ -161,6 +162,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         modules.set_item(wait_policy::MODULE_PATH, wait_policy::module(py)?)?;
         modules.set_item(window::MODULE_PATH, window::module(py)?)?;
         modules.set_item(partition_mapper::MODULE_PATH, partition_mapper::module(py)?)?;
+    }
+    // Imported providers and serializers may already hold these classes.
+    if !loaded_modules.contains(triggers::MODULE_PATH)? {
+        modules.set_item(triggers::MODULE_PATH, triggers::module(py)?)?;
     }
     modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;
     Ok(modules)

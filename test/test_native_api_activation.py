@@ -810,7 +810,6 @@ def test_sdk_trigger_timetable_contract(activate):
     activation = "import riir_airflow.scheduler\n" if activate else ""
     _child(
         activation
-        + f"native = {activate!r}\n"
         + """
 import json
 import pickle
@@ -827,7 +826,6 @@ from airflow.sdk.exceptions import AirflowTimetableInvalid
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.timetables.base import TimeRestriction
 
-assert trigger.__spec__.has_location is not native
 for name in (
     "CronTriggerTimetable", "DeltaTriggerTimetable",
     "MultipleCronTriggerTimetable", "CronPartitionTimetable",

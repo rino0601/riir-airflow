@@ -9,6 +9,7 @@ mod operatorlink;
 mod plugins_manager;
 mod policies;
 mod python;
+mod retry_policy;
 mod scheduler;
 mod state;
 mod timetable;

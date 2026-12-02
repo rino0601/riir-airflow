@@ -1,0 +1,141 @@
+import os
+import subprocess
+import sys
+
+import pytest
+
+
+@pytest.mark.parametrize("activate", [False, True], ids=["upstream", "riir"])
+def test_cluster_policy_registration_and_application(tmp_path, activate):
+    (tmp_path / "policy_probe.py").write_text(
+        """
+from airflow.policies import hookimpl
+
+@hookimpl
+def dag_policy(dag):
+    dag.tags.add("plugin")
+
+@hookimpl
+def task_policy(task):
+    task.queue = "plugin"
+
+@hookimpl
+def task_instance_mutation_hook(task_instance):
+    task_instance.plugin_called = True
+
+@hookimpl
+def get_airflow_context_vars(context):
+    if context.value:
+        return {"PLUGIN_CONTEXT": context.value}
+
+@hookimpl
+def get_dagbag_import_timeout(dag_file_path):
+    if dag_file_path == "plugin.py":
+        return 17
+"""
+    )
+    metadata = tmp_path / "policy_probe-1.0.dist-info"
+    metadata.mkdir()
+    (metadata / "METADATA").write_text("Name: policy-probe\nVersion: 1.0\n")
+    (metadata / "entry_points.txt").write_text(
+        "[airflow.policy]\npolicy-probe = policy_probe\n"
+    )
+    (tmp_path / "airflow_local_settings.py").write_text(
+        """
+from airflow.exceptions import AirflowClusterPolicyViolation
+
+__all__ = [
+    "dag_policy", "task_policy", "task_instance_mutation_hook",
+    "pod_mutation_hook", "get_dagbag_import_timeout",
+]
+
+def dag_policy(loaded_dag):
+    loaded_dag.tags.add("local")
+
+def task_policy(task):
+    if task.task_id == "rejected":
+        raise AirflowClusterPolicyViolation("rejected by cluster")
+    task.queue = "local"
+
+def task_instance_mutation_hook(task_instance, dag_run=None):
+    task_instance.queue = dag_run.conf["queue"] if dag_run else "default"
+
+def pod_mutation_hook(pod):
+    pod.mutated = True
+
+def get_dagbag_import_timeout(path):
+    if path == "local.py":
+        return 9
+"""
+    )
+    for task_id in ("accepted", "rejected"):
+        (tmp_path / f"{task_id}.py").write_text(
+            f"""
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import DAG
+
+with DAG("policy_{task_id}"):
+    EmptyOperator(task_id="{task_id}")
+"""
+        )
+    startup = "import riir_airflow.scheduler" if activate else "import airflow"
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            startup
+            + """
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+from airflow import policies, settings
+from airflow.dag_processing.dagbag import DagBag
+from airflow.policies import hookimpl
+
+assert hookimpl is policies.hookimpl
+assert hookimpl.project_name == "airflow.policy"
+
+directory = Path(sys.argv[1])
+bag = DagBag(dag_folder=directory, collect_dags=False)
+[dag] = bag.process_file(str(directory / "accepted.py"))
+assert dag.tags == {"local", "plugin"}
+assert dag.get_task("accepted").queue == "plugin"
+rejected = str(directory / "rejected.py")
+assert bag.process_file(rejected) == []
+assert "rejected by cluster" in bag.import_errors[rejected]
+
+instance = SimpleNamespace()
+settings.task_instance_mutation_hook(instance)
+assert instance.queue == "default"
+assert instance.plugin_called
+settings.task_instance_mutation_hook(
+    instance, SimpleNamespace(conf={"queue": "from run"})
+)
+assert instance.queue == "from run"
+
+pod = SimpleNamespace()
+settings.pod_mutation_hook(pod)
+assert pod.mutated
+assert settings.get_airflow_context_vars(
+    SimpleNamespace(value="from context")
+) == {"PLUGIN_CONTEXT": "from context"}
+assert settings.get_airflow_context_vars(SimpleNamespace(value=None)) == {}
+assert settings.get_dagbag_import_timeout("local.py") == 9
+assert settings.get_dagbag_import_timeout("plugin.py") == 17
+assert settings.get_dagbag_import_timeout("default.py") == 23.0
+""",
+            str(tmp_path),
+        ],
+        env={
+            **os.environ,
+            "PYTHONPATH": str(tmp_path),
+            "AIRFLOW_HOME": str(tmp_path),
+            "AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT": "23",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

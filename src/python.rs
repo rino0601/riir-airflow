@@ -9,6 +9,7 @@ use crate::hooks;
 use crate::local_executor::drain_local_commands;
 use crate::operatorlink;
 use crate::policies;
+use crate::retry_policy;
 use crate::state;
 use crate::timetable;
 use crate::wait_policy;
@@ -139,6 +140,7 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
     modules.set_item(plugins_manager::MODULE_PATH, plugins_manager::module(py)?)?;
     modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
+    modules.set_item(retry_policy::MODULE_PATH, retry_policy::module(py)?)?;
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(hooks::MODULE_PATH, hooks::module(py)?)?;
     modules.set_item(operatorlink::MODULE_PATH, operatorlink::module(py)?)?;

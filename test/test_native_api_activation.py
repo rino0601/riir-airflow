@@ -711,10 +711,6 @@ import attrs
 import pendulum
 from dateutil.relativedelta import relativedelta
 
-from riir_airflow import _lowlevel
-
-path = "airflow.sdk.definitions.timetables.interval"
-replacement = _lowlevel.airflow_module_replacements()[path]
 os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] = "true"
 import riir_airflow.scheduler
 import airflow.sdk as sdk
@@ -727,7 +723,8 @@ from airflow.sdk.exceptions import AirflowTimetableInvalid
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.timetables.base import TimeRestriction
 
-assert interval is replacement
+assert interval.CronDataIntervalTimetable is CronDataIntervalTimetable
+assert interval.DeltaDataIntervalTimetable is DeltaDataIntervalTimetable
 assert sdk.CronDataIntervalTimetable is CronDataIntervalTimetable
 assert sdk.DeltaDataIntervalTimetable is DeltaDataIntervalTimetable
 assert Delta == timedelta | relativedelta

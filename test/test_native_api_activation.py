@@ -697,3 +697,112 @@ print(json.dumps({
 """
     )
     assert all(report.values()), report
+
+
+def test_sdk_interval_timetable_contract():
+    _child(
+        """
+import json
+import os
+import pickle
+from datetime import timedelta
+
+import attrs
+import pendulum
+from dateutil.relativedelta import relativedelta
+
+from riir_airflow import _lowlevel
+
+path = "airflow.sdk.definitions.timetables.interval"
+replacement = _lowlevel.airflow_module_replacements()[path]
+os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] = "true"
+import riir_airflow.scheduler
+import airflow.sdk as sdk
+from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.sdk.definitions.timetables import interval
+from airflow.sdk.definitions.timetables.interval import (
+    CronDataIntervalTimetable, Delta, DeltaDataIntervalTimetable,
+)
+from airflow.sdk.exceptions import AirflowTimetableInvalid
+from airflow.serialization.serialized_objects import DagSerialization
+from airflow.timetables.base import TimeRestriction
+
+assert interval is replacement
+assert sdk.CronDataIntervalTimetable is CronDataIntervalTimetable
+assert sdk.DeltaDataIntervalTimetable is DeltaDataIntervalTimetable
+assert Delta == timedelta | relativedelta
+
+cron = CronDataIntervalTimetable(expression="@daily", timezone="UTC")
+assert isinstance(cron, BaseTimetable)
+assert cron.expression == "0 0 * * *"
+assert cron.can_be_scheduled
+cron.validate()
+assert attrs.evolve(cron, expression="@weekly") == CronDataIntervalTimetable("@weekly", "UTC")
+
+class LocalDelta(DeltaDataIntervalTimetable):
+    def validate(self):
+        super().validate()
+        self.validated = True
+
+local = LocalDelta(relativedelta(months=1))
+assert isinstance(local, BaseTimetable)
+local.validate()
+assert local.validated
+for invalid in (CronDataIntervalTimetable("bad cron", "UTC"), LocalDelta(timedelta(0))):
+    try:
+        invalid.validate()
+    except AirflowTimetableInvalid:
+        pass
+    else:
+        raise AssertionError("invalid timetable was accepted")
+
+delta = DeltaDataIntervalTimetable(delta=timedelta(hours=3))
+for timetable in (cron, delta, DeltaDataIntervalTimetable(local.delta)):
+    restored = pickle.loads(pickle.dumps(timetable))
+    assert type(restored) is type(timetable)
+    assert restored == timetable
+
+start = pendulum.datetime(2025, 1, 1)
+for schedule, end in (
+    ("@daily", start.add(days=1)),
+    (delta.delta, start.add(hours=3)),
+    (local.delta, start.add(months=1)),
+):
+    dag = sdk.DAG("interval_contract", schedule=schedule, start_date=start)
+    expected_type = CronDataIntervalTimetable if isinstance(schedule, str) else DeltaDataIntervalTimetable
+    assert type(dag.timetable) is expected_type
+    dag.timetable.validate()
+    restored = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag)).timetable
+    restriction = TimeRestriction(earliest=start, latest=start, catchup=True)
+    first = restored.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
+    assert first.data_interval.start == start
+    assert first.data_interval.end == first.run_after == end
+print(json.dumps({}))
+"""
+    )
+
+
+@pytest.mark.parametrize(
+    "preload",
+    (
+        "from airflow.sdk import DAG",
+        "from airflow.serialization.serialized_objects import DagSerialization",
+    ),
+    ids=("dag", "encoder"),
+)
+def test_preloaded_sdk_interval_timetable_serialization(preload):
+    _child(
+        f"{preload}\n"
+        """
+import json
+
+import riir_airflow.scheduler
+from airflow.sdk import DAG, CronDataIntervalTimetable
+from airflow.serialization.serialized_objects import DagSerialization
+
+dag = DAG("preloaded_interval", schedule=CronDataIntervalTimetable("@daily", "UTC"))
+restored = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag)).timetable
+assert restored.serialize() == {"expression": "0 0 * * *", "timezone": "UTC"}
+print(json.dumps({}))
+"""
+    )

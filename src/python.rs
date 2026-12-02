@@ -154,7 +154,17 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(hooks::MODULE_PATH, hooks::module(py)?)?;
     modules.set_item(operatorlink::MODULE_PATH, operatorlink::module(py)?)?;
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
-    modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
+    // DAG and already-created SDK timetables may hold the upstream base class.
+    if !loaded_modules.contains(timetable::MODULE_PATH)? {
+        modules.set_item(timetable::MODULE_PATH, timetable::module(py)?)?;
+    }
+    // The timetable encoder registers SDK interval types by identity.
+    if !loaded_modules.contains(timetable::interval::MODULE_PATH)? {
+        modules.set_item(
+            timetable::interval::MODULE_PATH,
+            timetable::interval::module(py)?,
+        )?;
+    }
     modules.set_item(timetable::core::MODULE_PATH, timetable::core::module(py)?)?;
     // A preloaded mapper binds its policy factory, and Airflow's serializer
     // registers concrete mapper, policy and window classes by identity.

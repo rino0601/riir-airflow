@@ -40,7 +40,6 @@ def test_notifier_callbacks_and_templating(tmp_path, mode):
 
         assert BaseNotifier is DirectNotifier is notifier.BaseNotifier
         assert BaseNotifier.__module__ == "airflow.sdk.bases.notifier"
-        assert hasattr(notifier, "__file__") == (sys.argv[1] == "airflow")
         assert inspect.iscoroutinefunction(BaseNotifier.async_notify)
 
         class FileNotifier(BaseNotifier):

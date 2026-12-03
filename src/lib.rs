@@ -7,6 +7,7 @@ mod hooks;
 mod http;
 mod listener;
 mod local_executor;
+mod notifier;
 mod operatorlink;
 mod partition_mapper;
 mod plugins_manager;

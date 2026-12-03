@@ -9,6 +9,7 @@ use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::listener;
 use crate::local_executor::drain_local_commands;
+use crate::notifier;
 use crate::operatorlink;
 use crate::partition_mapper;
 use crate::policies;
@@ -154,6 +155,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(retry_policy::MODULE_PATH, retry_policy::module(py)?)?;
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(hooks::MODULE_PATH, hooks::module(py)?)?;
+    // Provider subclasses and the SDK alias may already hold the upstream base.
+    if !loaded_modules.contains(notifier::MODULE_PATH)? {
+        modules.set_item(notifier::MODULE_PATH, notifier::module(py)?)?;
+    }
     modules.set_item(operatorlink::MODULE_PATH, operatorlink::module(py)?)?;
     modules.set_item(state::MODULE_PATH, state::module(py)?)?;
     // DAG and already-created SDK timetables may hold the upstream base class.

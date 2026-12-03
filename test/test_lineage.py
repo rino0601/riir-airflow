@@ -6,7 +6,7 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "provider-first"])
+@pytest.mark.parametrize("mode", ["airflow", "riir", "provider-first", "legacy-first"])
 @pytest.mark.parametrize("reader_enabled", [False, True])
 def test_hook_lineage(tmp_path, mode, reader_enabled):
     plugins = tmp_path / "plugins"
@@ -31,14 +31,18 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
             sys.executable,
             "-c",
             dedent("""
+                import importlib
                 import pickle
                 import sys
+                import warnings
                 from pathlib import Path
 
                 mode, reader_enabled = sys.argv[1:]
                 if mode == "provider-first":
                     from airflow.providers.common.compat import sdk as preloaded
                     original = preloaded.get_hook_lineage_collector()
+                if mode == "legacy-first":
+                    from airflow.lineage.hook import HookLineage as original_type
                 if mode != "airflow":
                     import riir_airflow.scheduler
 
@@ -49,6 +53,32 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
                 from airflow.providers.common.sql.hooks.lineage import send_sql_hook_lineage
                 from airflow.sdk import Asset, ObjectStoragePath, lineage, plugins_manager
                 from airflow.sdk.lineage import HookLineage, get_hook_lineage_collector
+
+                import airflow.lineage as legacy
+                from airflow.utils.deprecation_tools import DeprecatedImportWarning
+
+                assert legacy.__spec__.submodule_search_locations is not None
+                if mode == "riir":
+                    assert legacy.__spec__.origin is None
+
+                hook_module = importlib.import_module("airflow.lineage.hook")
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter("always", DeprecatedImportWarning)
+                    assert legacy.hook is lineage
+                    from airflow.lineage.hook import (
+                        HookLineage as legacy_type,
+                        HookLineageReader as legacy_reader,
+                        get_hook_lineage_collector as legacy_collector,
+                    )
+                assert len(caught) == 4
+                assert all(item.category is DeprecatedImportWarning for item in caught)
+                assert all("airflow.lineage.hook" in str(item.message) for item in caught)
+                assert legacy_type is HookLineage
+                assert legacy_reader is lineage.HookLineageReader
+                assert legacy_collector is get_hook_lineage_collector
+                assert not hasattr(hook_module, "__unknown__")
+                if mode == "legacy-first":
+                    assert original_type is HookLineage
 
                 assert provider.HookLineage is HookLineage is lineage.HookLineage
                 assert provider.HookLineageReader is lineage.HookLineageReader

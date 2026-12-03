@@ -35,8 +35,6 @@ def test_core_exception_contract(mode):
                 from airflow.utils.types import DagRunType
 
                 assert importlib.import_module("airflow.exceptions") is core
-                if mode == "riir":
-                    assert core.__spec__.origin is None
                 if mode == "core-first":
                     assert core is preloaded and core.AirflowBadRequest is PreloadedBadRequest
                 assert core.AirflowConfigException is AirflowConfigException

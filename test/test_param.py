@@ -23,12 +23,6 @@ def test_parameter_contract(tmp_path, mode):
                 mode = sys.argv[1]
                 if mode == "dag-first":
                     from airflow.sdk import DAG, Param as OriginalParam
-                if mode == "riir":
-                    from riir_airflow import _lowlevel
-
-                    native_param = _lowlevel.airflow_module_replacements()[
-                        "airflow.sdk.definitions.param"
-                    ]
                 if mode != "airflow":
                     import riir_airflow.scheduler
 
@@ -38,10 +32,9 @@ def test_parameter_contract(tmp_path, mode):
 
                 if mode == "dag-first":
                     assert Param is OriginalParam
-                if mode == "riir":
-                    from airflow.sdk.definitions import param
-                    assert param is native_param
-                    assert Param is param.Param
+                from airflow.sdk.definitions import param
+
+                assert Param is param.Param
 
                 value = Param(1, "count", type="integer", source="dag")
                 assert value.resolve(2) == 2

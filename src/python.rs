@@ -14,6 +14,7 @@ use crate::operatorlink;
 use crate::partition_mapper;
 use crate::policies;
 use crate::retry_policy;
+use crate::sdk_types;
 use crate::state;
 use crate::timetable;
 use crate::triggers;
@@ -194,6 +195,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // A configured backend may already subclass the upstream base.
     if !loaded_modules.contains(xcom::MODULE_PATH)? {
         modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;
+    }
+    // Keep the SDK and provider aliases coherent when callers already hold these types.
+    if !loaded_modules.contains(sdk_types::MODULE_PATH)? {
+        modules.set_item(sdk_types::MODULE_PATH, sdk_types::module(py)?)?;
     }
     if !loaded_modules.contains(xcom_backend::MODULE_PATH)? {
         modules.set_item(xcom_backend::MODULE_PATH, xcom_backend::module(py)?)?;

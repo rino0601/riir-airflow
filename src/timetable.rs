@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule, PyTuple};
 
+pub mod assets;
 pub mod core;
 pub mod interval;
 pub mod trigger;

@@ -919,3 +919,129 @@ assert restored.serialize()["run_immediately"] is True
 print(json.dumps({}))
 """
     )
+
+
+@pytest.mark.parametrize("activation", ["stock", "native", "preloaded"])
+def test_sdk_asset_timetable_contract(activation):
+    prelude = {
+        "stock": "",
+        "native": "import riir_airflow.scheduler\n",
+        "preloaded": (
+            "from airflow.serialization.serialized_objects import DagSerialization\n"
+            "from airflow.sdk import AssetOrTimeSchedule as PreloadedSchedule\n"
+            "import riir_airflow.scheduler\n"
+            "from airflow.sdk import AssetOrTimeSchedule\n"
+            "assert AssetOrTimeSchedule is PreloadedSchedule\n"
+        ),
+    }[activation]
+    _child(
+        """
+import os
+os.environ["AIRFLOW__SCHEDULER__BATCH_ASSET_EVENTS"] = "false"
+"""
+        + prelude
+        + """
+import json
+import pickle
+
+import attrs
+import pendulum
+import pytest
+import airflow.sdk as sdk
+from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.sdk.definitions.timetables import assets
+from airflow.sdk.exceptions import AirflowTimetableInvalid
+from airflow.serialization.serialized_objects import DagSerialization
+from airflow.timetables.base import TimeRestriction
+
+for name in (
+    "AssetTriggeredTimetable", "PartitionedAssetTimetable", "PartitionedAtRuntime",
+    "AssetAndTimeSchedule", "AssetOrTimeSchedule",
+):
+    assert getattr(sdk, name) is getattr(assets, name)
+
+left = sdk.Asset("file://left")
+right = sdk.Asset("file://right")
+assert not sdk.AssetTriggeredTimetable(left | right).batch_asset_events
+assert sdk.AssetTriggeredTimetable(left & right).batch_asset_events
+with pytest.raises(AirflowTimetableInvalid, match="Asset AND"):
+    sdk.AssetTriggeredTimetable(left & right, batch_asset_events=False).validate()
+
+os.environ["AIRFLOW__SCHEDULER__BATCH_ASSET_EVENTS"] = "true"
+assert sdk.AssetTriggeredTimetable(left).batch_asset_events
+assert not sdk.AssetTriggeredTimetable(left, batch_asset_events=False).batch_asset_events
+os.environ["AIRFLOW__SCHEDULER__BATCH_ASSET_EVENTS"] = "false"
+
+class CustomSchedule(sdk.AssetTriggeredTimetable):
+    def get_batching_requirement(self):
+        return super().get_batching_requirement() or "custom batching rule"
+
+custom = CustomSchedule(left)
+assert custom.batch_asset_events
+with pytest.raises(AirflowTimetableInvalid, match="custom batching rule"):
+    attrs.evolve(custom, batch_asset_events=False).validate()
+
+assert not sdk.PartitionedAssetTimetable(left).batch_asset_events
+assert sdk.PartitionedAssetTimetable(left & right).batch_asset_events
+rollup = sdk.RollupMapper(upstream_mapper=sdk.StartOfDayMapper(), window=sdk.DayWindow())
+for mapper_options in (
+    {"default_partition_mapper": rollup}, {"partition_mapper_config": {left: rollup}},
+):
+    partitioned = sdk.PartitionedAssetTimetable(left, **mapper_options)
+    assert partitioned.batch_asset_events
+    partitioned.validate()
+    with pytest.raises(AirflowTimetableInvalid, match="Partition rollups"):
+        attrs.evolve(partitioned, batch_asset_events=False).validate()
+
+class LimitedSchedule(BaseTimetable):
+    active_runs_limit = 2
+
+limited = LimitedSchedule()
+either = sdk.AssetOrTimeSchedule(assets=[left], timetable=limited)
+both = sdk.AssetAndTimeSchedule(assets=(asset for asset in [left]), timetable=limited)
+assert either.asset_condition == both.asset_condition == sdk.AssetAll(left)
+condition = left | right
+assert sdk.AssetOrTimeSchedule(assets=condition, timetable=limited).asset_condition is condition
+assert sdk.AssetAndTimeSchedule(assets=condition, timetable=limited).asset_condition is condition
+assert either.active_runs_limit == both.active_runs_limit == 2
+limited.active_runs_limit = 3
+limited.can_be_scheduled = False
+assert either.active_runs_limit == 2 and either.can_be_scheduled
+assert both.active_runs_limit == 3 and not both.can_be_scheduled
+
+cron = sdk.CronTriggerTimetable("@daily", "UTC")
+start = pendulum.datetime(2025, 1, 1)
+for schedule in (
+    sdk.AssetTriggeredTimetable(left & right),
+    sdk.PartitionedAssetTimetable(left, partition_mapper_config={left: rollup}),
+    sdk.PartitionedAtRuntime(),
+    sdk.AssetOrTimeSchedule(assets=[left, right], timetable=cron),
+    sdk.AssetAndTimeSchedule(assets=left & right, timetable=cron),
+):
+    schedule.validate()
+    roundtrip = pickle.loads(pickle.dumps(schedule))
+    assert type(roundtrip) is type(schedule)
+    if schedule.asset_triggered:
+        assert roundtrip.batch_asset_events == schedule.batch_asset_events
+        assert roundtrip.get_batching_requirement() == schedule.get_batching_requirement()
+    dag = sdk.DAG("asset_timetable_contract", schedule=schedule, start_date=start)
+    assert dag.timetable is schedule
+    restored = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag)).timetable
+    assert restored.asset_triggered == schedule.asset_triggered
+    assert restored.asset_gated == schedule.asset_gated
+    assert restored.partitioned_at_runtime == schedule.partitioned_at_runtime
+    assert restored.can_be_scheduled == schedule.can_be_scheduled
+    if schedule.asset_triggered:
+        assert restored.batch_asset_events == schedule.batch_asset_events
+    if isinstance(schedule, sdk.PartitionedAssetTimetable):
+        assert restored.partitioned
+        assert restored.get_partition_mapper(name=left.name, uri=left.uri).is_rollup
+    if isinstance(schedule, (sdk.AssetOrTimeSchedule, sdk.AssetAndTimeSchedule)):
+        restriction = TimeRestriction(earliest=start, latest=start, catchup=True)
+        first = restored.next_dagrun_info(last_automated_data_interval=None, restriction=restriction)
+        assert first.run_after == start
+        assert first.data_interval.start == first.data_interval.end == start
+
+print(json.dumps({}))
+"""
+    )

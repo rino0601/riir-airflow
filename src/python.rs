@@ -187,6 +187,13 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
             timetable::trigger::module(py)?,
         )?;
     }
+    // Keep SDK timetable identities already registered with the serializer.
+    if !loaded_modules.contains(timetable::assets::MODULE_PATH)? {
+        modules.set_item(
+            timetable::assets::MODULE_PATH,
+            timetable::assets::module(py)?,
+        )?;
+    }
     modules.set_item(timetable::core::MODULE_PATH, timetable::core::module(py)?)?;
     // A preloaded mapper binds its policy factory, and Airflow's serializer
     // registers concrete mapper, policy and window classes by identity.

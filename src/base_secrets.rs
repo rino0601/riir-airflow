@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use pyo3::exceptions::PyAttributeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyModule};
+use pyo3::types::{PyDict, PyList, PyModule, PyTuple, PyType};
 
 pub const MODULE_PATH: &str = "airflow.secrets.base_secrets";
 
@@ -39,22 +39,27 @@ fn _core_connection_class<'py>(backend: &Bound<'py, PyAny>) -> PyResult<Bound<'p
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     module.add_function(wrap_pyfunction!(_core_connection_class, module)?)?;
-    // Python supplies the class shell so providers can inherit the upstream ABC.
-    py.run(
-        c"
-from __future__ import annotations
-
-from airflow._shared.secrets_backend.base import BaseSecretsBackend as _BaseSecretsBackend
-
-class BaseSecretsBackend(_BaseSecretsBackend):
-    \"\"\"Base class for secrets backend with Core Connection as default.\"\"\"
-
-    def _get_connection_class(self) -> type:
-        return _core_connection_class(self)
-",
-        Some(&module.dict()),
-        None,
+    // Inherit the upstream shared ABC so provider subclasses keep its contract.
+    let base = py
+        .import("airflow._shared.secrets_backend.base")?
+        .getattr("BaseSecretsBackend")?;
+    let namespace = PyDict::new(py);
+    namespace.set_item("__module__", MODULE_PATH)?;
+    namespace.set_item(
+        "__doc__",
+        "Base class for secrets backend with Core Connection as default.",
     )?;
+    namespace.set_item(
+        "_get_connection_class",
+        py.import("functools")?
+            .getattr("partialmethod")?
+            .call1((wrap_pyfunction!(_core_connection_class, module)?,))?,
+    )?;
+    let bases = PyTuple::new(py, [&base])?;
+    let base_secrets_backend =
+        py.get_type::<PyType>()
+            .call1(("BaseSecretsBackend", bases, namespace))?;
+    module.add("BaseSecretsBackend", base_secrets_backend)?;
     let search_path = PyList::new(
         py,
         [

@@ -8,6 +8,7 @@ use crate::chain_mapper;
 use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
 use crate::core_exceptions;
+use crate::core_lineage;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::identity_mapper;
@@ -243,6 +244,9 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Provider aliases and readers may already hold the upstream collector or its singleton.
     if !loaded_modules.contains(lineage::MODULE_PATH)? {
         modules.set_item(lineage::MODULE_PATH, lineage::module(py)?)?;
+    }
+    if !loaded_modules.contains(core_lineage::MODULE_PATH)? {
+        modules.set_item(core_lineage::MODULE_PATH, core_lineage::module(py)?)?;
     }
     // Preserve the class identities already held by DAGs and serializers.
     if !loaded_modules.contains(param::MODULE_PATH)? {

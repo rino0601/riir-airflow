@@ -15,6 +15,7 @@ use crate::listener;
 use crate::local_executor::drain_local_commands;
 use crate::notifier;
 use crate::operatorlink;
+use crate::param;
 use crate::partition_mapper;
 use crate::policies;
 use crate::retry_policy;
@@ -230,6 +231,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Provider aliases and readers may already hold the upstream collector or its singleton.
     if !loaded_modules.contains(lineage::MODULE_PATH)? {
         modules.set_item(lineage::MODULE_PATH, lineage::module(py)?)?;
+    }
+    // Preserve the class identities already held by DAGs and serializers.
+    if !loaded_modules.contains(param::MODULE_PATH)? {
+        modules.set_item(param::MODULE_PATH, param::module(py)?)?;
     }
     Ok(modules)
 }

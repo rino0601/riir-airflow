@@ -1,0 +1,114 @@
+import subprocess
+import sys
+from textwrap import dedent
+
+import pytest
+
+
+@pytest.mark.parametrize("mode", ["airflow", "riir", "dag-first"])
+def test_parameter_contract(tmp_path, mode):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            dedent("""
+                import copy
+                import os
+                import pickle
+                import sys
+                from types import SimpleNamespace
+
+                import pytest
+
+                mode = sys.argv[1]
+                if mode == "dag-first":
+                    from airflow.sdk import DAG, Param as OriginalParam
+                if mode != "airflow":
+                    import riir_airflow.scheduler
+
+                from airflow.sdk import DAG, Param, task
+                from airflow.sdk.definitions.param import DagParam, ParamsDict, process_params
+                from airflow.sdk.exceptions import ParamValidationError
+
+                if mode == "dag-first":
+                    assert Param is OriginalParam
+                from airflow.sdk.definitions import param
+
+                assert Param is param.Param
+
+                value = Param(1, "count", type="integer", source="dag")
+                assert value.resolve(2) == 2
+                assert value.resolve("wrong", suppress_exception=True) is None
+                assert value.resolve() == 2
+                assert Param().dump()["value"] is None
+                assert not Param().has_value
+                with pytest.raises(ParamValidationError, match="no default value"):
+                    Param().resolve()
+                with pytest.raises(ParamValidationError, match="json-serializable"):
+                    value.resolve(object(), suppress_exception=True)
+                assert Param("invalid", format="date").resolve(suppress_exception=True) is None
+                restored = Param.deserialize(value.serialize(), 1)
+                assert restored.dump() == value.dump()
+                assert pickle.loads(pickle.dumps(restored)).dump() == value.dump()
+                with pytest.raises(TypeError, match="serialized version"):
+                    Param.deserialize(value.serialize(), 2)
+
+                mapping = ParamsDict({"count": value, "name": Param("a", source="task")})
+                assert mapping.get_param("count") is value
+                assert list(mapping.items())[0] == ("count", value)
+                other = ParamsDict()
+                other.update(mapping)
+                assert other.get_param("count") is value
+                assert copy.copy(mapping).get_param("count") is value
+                assert copy.deepcopy(mapping).get_param("count") is not value
+                with pytest.raises(ParamValidationError, match="Invalid input for param count"):
+                    mapping["count"] = "wrong"
+                assert mapping.validate() == {"count": 2, "name": "a"}
+                assert ParamsDict.deserialize(mapping.serialize(), 1) == mapping
+                assert ParamsDict.filter_params_by_source(mapping, "task").dump() == {"name": "a"}
+
+                with DAG("param_contract", schedule=None, params={"count": value}) as dag:
+                    reference = dag.param("reference", "default")
+
+                    @task(params={"count": Param(3, type="integer")})
+                    def run(ref):
+                        return ref
+
+                    run(reference)
+
+                assert isinstance(reference, DagParam)
+                assert isinstance(dag.params, ParamsDict)
+                assert reference.resolve({"dag_run": SimpleNamespace(conf={"reference": "run"})}) == "run"
+                assert reference.resolve({"params": {"reference": "context"}}) == "default"
+                assert DagParam(dag, "count").resolve({"params": {"count": 7}}) == 7
+                with pytest.raises(RuntimeError, match="No value could be resolved"):
+                    DagParam(dag, "missing").resolve({})
+                assert DagParam.deserialize(reference.serialize(), {dag.dag_id: dag}).resolve({}) == "default"
+
+                from airflow.serialization.serialized_objects import DagSerialization
+
+                restored_dag = DagSerialization.from_dict(DagSerialization.to_dict(dag))
+                assert restored_dag.params["count"] == 2
+                assert restored_dag.params["reference"] == "default"
+                assert restored_dag.get_task("run").params["count"] == 3
+
+                operator = dag.get_task("run")
+                os.environ["AIRFLOW__CORE__DAG_RUN_CONF_OVERRIDES_PARAMS"] = "False"
+                assert process_params(dag, operator, {"count": 4}, suppress_exception=False) == {
+                    "count": 3, "reference": "default",
+                }
+                os.environ["AIRFLOW__CORE__DAG_RUN_CONF_OVERRIDES_PARAMS"] = "True"
+                assert process_params(dag, operator, {"count": 4}, suppress_exception=False) == {
+                    "count": 4, "reference": "default",
+                }
+                with pytest.raises(ParamValidationError, match="Invalid input for param count"):
+                    process_params(dag, operator, {"count": "wrong"}, suppress_exception=False)
+                """),
+            mode,
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

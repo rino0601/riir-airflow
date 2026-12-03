@@ -13,6 +13,7 @@ mod listener;
 mod local_executor;
 mod notifier;
 mod operatorlink;
+mod param;
 mod partition_mapper;
 mod plugins_manager;
 mod policies;

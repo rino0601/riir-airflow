@@ -18,6 +18,7 @@ mod policies;
 mod python;
 mod retry_policy;
 mod scheduler;
+mod sdk_exceptions;
 mod sdk_types;
 mod state;
 mod timetable;

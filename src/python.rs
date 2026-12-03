@@ -17,6 +17,7 @@ use crate::operatorlink;
 use crate::partition_mapper;
 use crate::policies;
 use crate::retry_policy;
+use crate::sdk_exceptions;
 use crate::sdk_types;
 use crate::state;
 use crate::timetable;
@@ -220,6 +221,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // DAGs, serializers, and providers can already hold the original classes.
     if !loaded_modules.contains(asset::MODULE_PATH)? {
         modules.set_item(asset::MODULE_PATH, asset::module(py)?)?;
+    }
+    // Preserve types already bound by SDK consumers and the core exception aliases.
+    if !loaded_modules.contains(sdk_exceptions::MODULE_PATH)? {
+        modules.set_item(sdk_exceptions::MODULE_PATH, sdk_exceptions::module(py)?)?;
     }
     Ok(modules)
 }

@@ -18,6 +18,7 @@ use crate::triggers;
 use crate::wait_policy;
 use crate::window;
 use crate::xcom;
+use crate::xcom_backend;
 use crate::{plugins_manager, scheduler};
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyOSError, PySystemExit};
@@ -184,7 +185,13 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     if !loaded_modules.contains(triggers::MODULE_PATH)? {
         modules.set_item(triggers::MODULE_PATH, triggers::module(py)?)?;
     }
-    modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;
+    // A configured backend may already subclass the upstream base.
+    if !loaded_modules.contains(xcom::MODULE_PATH)? {
+        modules.set_item(xcom::MODULE_PATH, xcom::module(py)?)?;
+    }
+    if !loaded_modules.contains(xcom_backend::MODULE_PATH)? {
+        modules.set_item(xcom_backend::MODULE_PATH, xcom_backend::module(py)?)?;
+    }
     Ok(modules)
 }
 

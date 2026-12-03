@@ -10,6 +10,7 @@ use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::identity_mapper;
+use crate::lineage;
 use crate::listener;
 use crate::local_executor::drain_local_commands;
 use crate::notifier;
@@ -225,6 +226,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Preserve types already bound by SDK consumers and the core exception aliases.
     if !loaded_modules.contains(sdk_exceptions::MODULE_PATH)? {
         modules.set_item(sdk_exceptions::MODULE_PATH, sdk_exceptions::module(py)?)?;
+    }
+    // Provider aliases and readers may already hold the upstream collector or its singleton.
+    if !loaded_modules.contains(lineage::MODULE_PATH)? {
+        modules.set_item(lineage::MODULE_PATH, lineage::module(py)?)?;
     }
     Ok(modules)
 }

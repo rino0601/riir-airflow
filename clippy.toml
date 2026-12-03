@@ -1,0 +1,7 @@
+disallowed-methods = [
+    "pyo3::marker::Python::run",
+    "pyo3::marker::Python::eval",
+    "pyo3::types::PyModule::from_code",
+]
+
+disallowed-macros = ["pyo3::py_run"]

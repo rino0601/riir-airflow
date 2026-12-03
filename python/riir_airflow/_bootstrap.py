@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import importlib.machinery
 import importlib.util
 import sys
 from collections.abc import Mapping
@@ -38,7 +39,12 @@ class _ReplacementLoader:
 
     def find_spec(self, fullname, path=None, target=None):
         if fullname in self.modules:
-            return importlib.util.spec_from_loader(fullname, self)
+            spec = importlib.util.spec_from_loader(fullname, self)
+            # Retain the package's child imports without executing its initializer.
+            upstream = importlib.machinery.PathFinder.find_spec(fullname, path)
+            if upstream is not None:
+                spec.submodule_search_locations = upstream.submodule_search_locations
+            return spec
         return None
 
     def create_module(self, spec):

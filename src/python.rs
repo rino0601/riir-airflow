@@ -8,6 +8,7 @@ use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
+use crate::identity_mapper;
 use crate::listener;
 use crate::local_executor::drain_local_commands;
 use crate::notifier;
@@ -188,6 +189,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         modules.set_item(wait_policy::MODULE_PATH, wait_policy::module(py)?)?;
         modules.set_item(window::MODULE_PATH, window::module(py)?)?;
         modules.set_item(partition_mapper::MODULE_PATH, partition_mapper::module(py)?)?;
+    }
+    // Preserve the concrete class if an SDK caller or serializer already loaded it.
+    if !loaded_modules.contains(identity_mapper::MODULE_PATH)? {
+        modules.set_item(identity_mapper::MODULE_PATH, identity_mapper::module(py)?)?;
     }
     // Imported providers and serializers may already hold these classes.
     if !loaded_modules.contains(triggers::MODULE_PATH)? {

@@ -4,7 +4,7 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("startup", ["upstream", "riir", "preloaded"])
+@pytest.mark.parametrize("startup", ["upstream", "riir", "preloaded", "base_preloaded"])
 def test_partition_mapper_contract(startup):
     result = subprocess.run(
         [
@@ -23,6 +23,9 @@ if startup == "preloaded":
     from airflow.sdk import RollupMapper as ExistingRollupMapper
     from airflow.serialization.serialized_objects import DagSerialization
 
+if startup == "base_preloaded":
+    from airflow.sdk.definitions.partition_mappers.base import PartitionMapper as ExistingPartitionMapper
+
 if startup != "upstream":
     import riir_airflow.scheduler
 
@@ -39,11 +42,15 @@ from airflow.sdk import (
     SegmentWindow,
     WaitForAll,
 )
-from airflow.sdk.definitions.partition_mappers import base
+from airflow.sdk.definitions.partition_mappers import base, identity
 from airflow.serialization.serialized_objects import DagSerialization
 
 assert PartitionMapper is base.PartitionMapper
 assert RollupMapper is base.RollupMapper
+assert IdentityMapper is identity.IdentityMapper
+assert identity.PartitionMapper is PartitionMapper
+if startup == "base_preloaded":
+    assert PartitionMapper is ExistingPartitionMapper
 assert base.WaitForAll is WaitForAll
 assert PartitionMapper.__module__ == RollupMapper.__module__ == base.__name__
 if startup == "preloaded":
@@ -54,7 +61,14 @@ assert all(p.kind == Parameter.KEYWORD_ONLY for p in signature(RollupMapper).par
 assert PartitionMapper.expected_decoded_type is str
 assert PartitionMapper.is_rollup is False
 assert PartitionMapper().max_downstream_keys is None
-assert IdentityMapper().to_downstream("eu") == "eu"
+class Key(str):
+    pass
+
+key = Key("서울/2026-12-03")
+identity_mapper = IdentityMapper(max_downstream_keys=2)
+assert identity_mapper.to_downstream(key=key) is key
+assert identity_mapper.to_downstream("") == ""
+assert pickle.loads(pickle.dumps(identity_mapper)) == identity_mapper
 assert issubclass(IdentityMapper, PartitionMapper)
 assert issubclass(ChainMapper, PartitionMapper)
 assert ChainMapper(IdentityMapper(), IdentityMapper(), max_downstream_keys=2).max_downstream_keys == 2
@@ -110,6 +124,8 @@ dag = DAG(
 loaded = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
 mapper = loaded.timetable.default_partition_mapper
 assert mapper.is_rollup is True
+assert mapper.upstream_mapper.max_downstream_keys is None
+assert mapper.upstream_mapper.to_downstream(key) is key
 assert mapper.max_downstream_keys == 3
 assert mapper.window.serialize() == {"segments": ["eu", "us"]}
 assert mapper.wait_policy.n == 1

@@ -12,6 +12,7 @@ use crate::core_lineage;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::identity_mapper;
+use crate::io_path;
 use crate::lineage;
 use crate::listener;
 use crate::local_executor::drain_local_commands;
@@ -240,6 +241,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Core and providers may already have caught or bound the original classes.
     if !loaded_modules.contains(core_exceptions::MODULE_PATH)? {
         modules.set_item(core_exceptions::MODULE_PATH, core_exceptions::module(py)?)?;
+    }
+    // Lineage contexts and providers may already hold the upstream path class.
+    if !loaded_modules.contains(io_path::MODULE_PATH)? {
+        modules.set_item(io_path::MODULE_PATH, io_path::module(py)?)?;
     }
     // Provider aliases and readers may already hold the upstream collector or its singleton.
     if !loaded_modules.contains(lineage::MODULE_PATH)? {

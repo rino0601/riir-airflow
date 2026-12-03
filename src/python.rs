@@ -7,6 +7,7 @@ use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
+use crate::listener;
 use crate::local_executor::drain_local_commands;
 use crate::operatorlink;
 use crate::partition_mapper;
@@ -191,6 +192,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     }
     if !loaded_modules.contains(xcom_backend::MODULE_PATH)? {
         modules.set_item(xcom_backend::MODULE_PATH, xcom_backend::module(py)?)?;
+    }
+    // Keep the existing singleton and its listeners when core already imported it.
+    if !loaded_modules.contains(listener::MODULE_PATH)? {
+        modules.set_item(listener::MODULE_PATH, listener::module(py)?)?;
     }
     Ok(modules)
 }

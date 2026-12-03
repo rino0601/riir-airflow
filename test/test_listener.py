@@ -1,0 +1,136 @@
+import os
+import subprocess
+import sys
+from textwrap import dedent
+
+import pytest
+
+
+def _run(tmp_path, code, *args):
+    result = subprocess.run(
+        [sys.executable, "-c", dedent(code), *args],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "AIRFLOW__CORE__LOAD_EXAMPLES": "false",
+            "AIRFLOW__CORE__PLUGINS_FOLDER": str(tmp_path / "plugins"),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("native", ["airflow", "riir"])
+def test_listener_manager_contract(tmp_path, native):
+    _run(
+        tmp_path,
+        """
+        import sys
+
+        if sys.argv[1] == "riir":
+            import riir_airflow.scheduler
+
+        import pluggy
+        from airflow.listeners import hookimpl, listener
+        from airflow.listeners.listener import ListenerManager, get_listener_manager
+
+        assert set(listener.__all__) == {"ListenerManager", "get_listener_manager"}
+        assert ListenerManager is listener.ListenerManager
+        assert sys.modules["airflow.listeners.listener"] is listener
+
+        core = get_listener_manager()
+        assert isinstance(core, ListenerManager)
+        assert core is get_listener_manager()
+        assert core.hook.on_starting(component=object()) == []
+        assert core.hook.on_dag_run_success(dag_run=object(), msg="done") == []
+        assert core.hook.on_task_instance_running(
+            previous_state=None, task_instance=object()
+        ) == []
+        assert core.hook.on_asset_created(asset=object()) == []
+        assert core.hook.on_new_dag_import_error(filename="dag.py", stacktrace="") == []
+
+        if sys.argv[1] == "riir":
+            assert ListenerManager.__module__ == "airflow.listeners.listener"
+        else:
+            assert "riir_airflow" not in sys.modules
+
+        hookspec = pluggy.HookspecMarker("airflow")
+
+        class Spec:
+            @hookspec
+            def on_example(self, value):
+                pass
+
+        class InvalidListener:
+            @hookimpl
+            def on_example(self, unknown_argument):
+                pass
+
+        class Listener:
+            @hookimpl
+            def on_example(self, value):
+                if value is None:
+                    raise ValueError("listener failed")
+                return value * 2
+
+        registered = Listener()
+        manager = ListenerManager()
+        manager.add_hookspecs(spec_module=Spec)
+        assert not manager.has_listeners
+        try:
+            manager.add_listener(InvalidListener())
+        except pluggy.PluginValidationError:
+            manager.clear()
+        else:
+            raise AssertionError("invalid hook signature accepted")
+
+        manager.add_listener(listener=registered)
+        manager.add_listener(listener=registered)
+        assert manager.has_listeners
+        assert manager.hook.on_example(value=21) == [42]
+        try:
+            manager.hook.on_example(value=None)
+        except ValueError as error:
+            assert str(error) == "listener failed"
+        else:
+            raise AssertionError("listener failure did not propagate")
+
+        manager.clear()
+        assert not manager.has_listeners
+        assert manager.hook.on_example(value=21) == []
+        manager.add_listener(registered)
+        assert manager.hook.on_example(value=21) == [42]
+
+        get_listener_manager.cache_clear()
+        assert get_listener_manager() is not core
+        """,
+        native,
+    )
+
+
+def test_activation_preserves_preloaded_listener_manager(tmp_path):
+    _run(
+        tmp_path,
+        """
+        from airflow.listeners import hookimpl, listener
+        from airflow.listeners.listener import get_listener_manager
+
+        class Listener:
+            @hookimpl
+            def on_starting(self, component):
+                return component
+
+        original = get_listener_manager()
+        original.add_listener(Listener())
+
+        import riir_airflow.scheduler
+        from airflow.listeners import listener as active
+
+        assert active is listener
+        assert active.get_listener_manager is get_listener_manager
+        assert active.get_listener_manager() is original
+        assert original.hook.on_starting(component="scheduler") == ["scheduler"]
+        """,
+    )

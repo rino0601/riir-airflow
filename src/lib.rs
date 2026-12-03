@@ -1,6 +1,7 @@
 mod asgi_bridge;
 mod asset;
 mod base_secrets;
+mod chain_mapper;
 mod cli;
 mod context;
 mod executor;

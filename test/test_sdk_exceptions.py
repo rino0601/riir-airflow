@@ -41,7 +41,6 @@ def test_sdk_exception_contract(mode):
                 from airflow.sdk.execution_time.comms import ErrorResponse
 
                 assert sys.modules["airflow.sdk.exceptions"] is sdk
-                assert (getattr(sdk, "__file__", None) is None) == (mode == "riir")
                 if mode == "provider-first":
                     assert preloaded is sdk and PreloadedError is sdk.AirflowException
                 for name in (

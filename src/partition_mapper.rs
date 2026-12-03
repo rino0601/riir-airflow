@@ -1,7 +1,7 @@
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyInt, PyString};
+use pyo3::types::{PyDict, PyInt, PyString, PyTuple, PyType};
 
 use crate::wait_policy;
 
@@ -53,68 +53,104 @@ fn validate_rollup(instance: &Bound<'_, PyAny>) -> PyResult<()> {
     Err(PyTypeError::new_err(message.unbind()))
 }
 
+fn annotations<'py>(py: Python<'py>, items: &[(&str, &str)]) -> PyResult<Bound<'py, PyDict>> {
+    let values = PyDict::new(py);
+    for (name, annotation) in items {
+        values.set_item(name, annotation)?;
+    }
+    Ok(values)
+}
+
+fn define_attrs<'py>(py: Python<'py>, class: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    py.import("attrs")?.getattr("define")?.call1((class,))
+}
+
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
-    let namespace = module.dict();
     let policies = wait_policy::module(py)?;
-    for name in ["WaitForAll", "WaitPolicy"] {
-        module.add(name, policies.getattr(name)?)?;
-    }
+    let wait_policy_type = policies.getattr("WaitPolicy")?;
+    let wait_all = policies.getattr("WaitForAll")?;
+    module.add("WaitForAll", &wait_all)?;
+    module.add("WaitPolicy", &wait_policy_type)?;
+
+    let py_type = py.get_type::<PyType>();
+    let field = py.import("attrs")?.getattr("field")?;
+
+    // Builds the attrs data model that SDK and plugin subclasses extend.
+    let namespace = PyDict::new(py);
+    namespace.set_item("__module__", MODULE_PATH)?;
     namespace.set_item(
-        "_validate_max_downstream_keys",
+        "__doc__",
+        "Base class for mapping asset event keys to Dag run partitions.",
+    )?;
+    namespace.set_item(
+        "__annotations__",
+        annotations(
+            py,
+            &[
+                ("is_rollup", "ClassVar[bool]"),
+                ("expected_decoded_type", "ClassVar[type]"),
+                ("max_downstream_keys", "int | None"),
+            ],
+        )?,
+    )?;
+    namespace.set_item("is_rollup", false)?;
+    namespace.set_item("expected_decoded_type", py.get_type::<PyString>())?;
+    let options = PyDict::new(py);
+    options.set_item("default", py.None())?;
+    options.set_item("kw_only", true)?;
+    options.set_item(
+        "validator",
         wrap_pyfunction!(validate_max_downstream_keys, &module)?,
     )?;
+    namespace.set_item("max_downstream_keys", field.call((), Some(&options))?)?;
+    let partition_mapper = py_type.call1(("PartitionMapper", PyTuple::empty(py), namespace))?;
+    let partition_mapper = define_attrs(py, partition_mapper)?;
+    module.add("PartitionMapper", &partition_mapper)?;
+
+    let namespace = PyDict::new(py);
+    namespace.set_item("__module__", MODULE_PATH)?;
     namespace.set_item(
-        "_validate_rollup",
-        wrap_pyfunction!(validate_rollup, &module)?,
+        "__doc__",
+        "Rolls up many upstream keys into one downstream partition.\n\n\
+         The upstream mapper normalizes the keys, the window declares the expected\n\
+         keys, and the wait policy controls when the Dag run fires. The default\n\
+         WaitForAll policy requires every expected key.",
     )?;
-
-    // attrs supplies the data model that SDK and plugin subclasses extend.
-    py.run(
-        c"
-from __future__ import annotations
-
-from typing import TYPE_CHECKING, ClassVar
-
-import attrs
-
-if TYPE_CHECKING:
-    from airflow.sdk.definitions.partition_mappers.window import Window
-
-
-@attrs.define
-class PartitionMapper:
-    \"\"\"Base class for mapping asset event keys to Dag run partitions.\"\"\"
-
-    is_rollup: ClassVar[bool] = False
-    expected_decoded_type: ClassVar[type] = str
-
-    max_downstream_keys: int | None = attrs.field(
-        default=None, kw_only=True, validator=_validate_max_downstream_keys
-    )
-
-
-@attrs.define
-class RollupMapper(PartitionMapper):
-    \"\"\"Rolls up many upstream keys into one downstream partition.
-
-    The upstream mapper normalizes the keys, the window declares the expected
-    keys, and the wait policy controls when the Dag run fires. The default
-    WaitForAll policy requires every expected key.
-    \"\"\"
-
-    is_rollup: ClassVar[bool] = True
-
-    upstream_mapper: PartitionMapper = attrs.field(kw_only=True)
-    window: Window = attrs.field(kw_only=True)
-    wait_policy: WaitPolicy = attrs.field(factory=WaitForAll, kw_only=True)
-
-    def __attrs_post_init__(self) -> None:
-        _validate_rollup(self)
-",
-        Some(&namespace),
-        None,
+    namespace.set_item(
+        "__annotations__",
+        annotations(
+            py,
+            &[
+                ("is_rollup", "ClassVar[bool]"),
+                ("upstream_mapper", "PartitionMapper"),
+                ("window", "Window"),
+                ("wait_policy", "WaitPolicy"),
+            ],
+        )?,
     )?;
+    namespace.set_item("is_rollup", true)?;
+    let options = PyDict::new(py);
+    options.set_item("kw_only", true)?;
+    namespace.set_item("upstream_mapper", field.call((), Some(&options))?)?;
+    let options = PyDict::new(py);
+    options.set_item("kw_only", true)?;
+    namespace.set_item("window", field.call((), Some(&options))?)?;
+    let options = PyDict::new(py);
+    options.set_item("factory", &wait_all)?;
+    options.set_item("kw_only", true)?;
+    namespace.set_item("wait_policy", field.call((), Some(&options))?)?;
+    namespace.set_item(
+        "__attrs_post_init__",
+        py.import("functools")?
+            .getattr("partialmethod")?
+            .call1((wrap_pyfunction!(validate_rollup, &module)?,))?,
+    )?;
+    let bases = PyTuple::new(py, [&partition_mapper])?;
+    let rollup_mapper = py_type.call1(("RollupMapper", bases, namespace))?;
+    let rollup_mapper = define_attrs(py, rollup_mapper)?;
+    module.add("RollupMapper", &rollup_mapper)?;
+
     Ok(module)
 }
 

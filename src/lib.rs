@@ -4,6 +4,7 @@ mod base_secrets;
 mod chain_mapper;
 mod cli;
 mod context;
+mod core_exceptions;
 mod executor;
 mod hooks;
 mod http;

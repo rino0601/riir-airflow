@@ -8,7 +8,10 @@ pub const MODULE_PATH: &str = "airflow.sdk.exceptions";
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 
 #[pyfunction(signature = (error, /, **fields))]
-fn _set_fields(error: &Bound<'_, PyAny>, fields: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+pub(crate) fn _set_fields(
+    error: &Bound<'_, PyAny>,
+    fields: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
     if let Some(fields) = fields {
         for (name, value) in fields {
             error.setattr(name.cast_into::<PyString>()?, value)?;
@@ -26,12 +29,7 @@ fn _serialize<'py>(
     Bound<'py, PyTuple>,
     Bound<'py, PyDict>,
 )> {
-    let cls = error.getattr("__class__")?;
-    let name = format_message(
-        error.py(),
-        "{}.{}",
-        (cls.getattr("__module__")?, cls.getattr("__name__")?),
-    )?;
+    let name = _exception_path(error)?;
     let kwargs = PyDict::new(error.py());
     let args = if fields.is_empty() {
         PyTuple::new(error.py(), [error.str()?])?
@@ -45,8 +43,18 @@ fn _serialize<'py>(
     Ok((name, args, kwargs))
 }
 
+#[pyfunction]
+pub(crate) fn _exception_path<'py>(error: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyString>> {
+    let cls = error.getattr("__class__")?;
+    format_message(
+        error.py(),
+        "{}.{}",
+        (cls.getattr("__module__")?, cls.getattr("__name__")?),
+    )
+}
+
 // Keep Python's formatting protocol and Unicode strings throughout.
-fn format_message<'py>(
+pub(crate) fn format_message<'py>(
     py: Python<'py>,
     template: &str,
     args: impl PyCallArgs<'py>,

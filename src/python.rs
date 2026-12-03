@@ -7,6 +7,7 @@ use crate::base_secrets;
 use crate::chain_mapper;
 use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
+use crate::core_exceptions;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::identity_mapper;
@@ -227,6 +228,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Preserve types already bound by SDK consumers and the core exception aliases.
     if !loaded_modules.contains(sdk_exceptions::MODULE_PATH)? {
         modules.set_item(sdk_exceptions::MODULE_PATH, sdk_exceptions::module(py)?)?;
+    }
+    // Core and providers may already have caught or bound the original classes.
+    if !loaded_modules.contains(core_exceptions::MODULE_PATH)? {
+        modules.set_item(core_exceptions::MODULE_PATH, core_exceptions::module(py)?)?;
     }
     // Provider aliases and readers may already hold the upstream collector or its singleton.
     if !loaded_modules.contains(lineage::MODULE_PATH)? {

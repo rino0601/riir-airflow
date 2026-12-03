@@ -19,6 +19,7 @@ import attrs
 import pytest
 
 if startup == "preloaded":
+    from airflow.sdk import ChainMapper as ExistingChainMapper
     from airflow.sdk import IdentityMapper as ExistingIdentityMapper
     from airflow.sdk import RollupMapper as ExistingRollupMapper
     from airflow.serialization.serialized_objects import DagSerialization
@@ -31,9 +32,11 @@ if startup != "upstream":
 
 from airflow.sdk import (
     DAG,
+    AllowedKeyMapper,
     Asset,
     ChainMapper,
     DayWindow,
+    FixedKeyMapper,
     IdentityMapper,
     MinimumCount,
     PartitionedAssetTimetable,
@@ -42,12 +45,14 @@ from airflow.sdk import (
     SegmentWindow,
     WaitForAll,
 )
-from airflow.sdk.definitions.partition_mappers import base, identity
+from airflow.sdk.definitions.partition_mappers import base, chain, identity
 from airflow.serialization.serialized_objects import DagSerialization
 
 assert PartitionMapper is base.PartitionMapper
 assert RollupMapper is base.RollupMapper
 assert IdentityMapper is identity.IdentityMapper
+assert ChainMapper is chain.ChainMapper
+assert chain.PartitionMapper is PartitionMapper
 assert identity.PartitionMapper is PartitionMapper
 if startup == "base_preloaded":
     assert PartitionMapper is ExistingPartitionMapper
@@ -56,6 +61,7 @@ assert PartitionMapper.__module__ == RollupMapper.__module__ == base.__name__
 if startup == "preloaded":
     assert RollupMapper is ExistingRollupMapper
     assert IdentityMapper is ExistingIdentityMapper
+    assert ChainMapper is ExistingChainMapper
 
 assert all(p.kind == Parameter.KEYWORD_ONLY for p in signature(RollupMapper).parameters.values())
 assert PartitionMapper.expected_decoded_type is str
@@ -71,7 +77,40 @@ assert identity_mapper.to_downstream("") == ""
 assert pickle.loads(pickle.dumps(identity_mapper)) == identity_mapper
 assert issubclass(IdentityMapper, PartitionMapper)
 assert issubclass(ChainMapper, PartitionMapper)
-assert ChainMapper(IdentityMapper(), IdentityMapper(), max_downstream_keys=2).max_downstream_keys == 2
+first = FixedKeyMapper("normalized")
+second = AllowedKeyMapper(["normalized"])
+third = IdentityMapper()
+nested = ChainMapper(first, second)
+composed = ChainMapper(nested, third, IdentityMapper(), max_downstream_keys=2)
+assert nested.max_downstream_keys is None
+assert nested.mappers[0] is first
+assert nested.mappers[1] is second
+assert composed.mappers[0] is nested
+assert composed.mappers[1] is third
+assert composed.mappers == [nested, third, IdentityMapper()]
+assert composed.max_downstream_keys == 2
+assert pickle.loads(pickle.dumps(composed)) == composed
+another = ChainMapper(first, second)
+another.mappers.append(third)
+assert nested.mappers == [first, second]
+with pytest.raises(TypeError):
+    ChainMapper(first)
+with pytest.raises(TypeError):
+    ChainMapper(mapper0=first, mapper1=second)
+with pytest.raises(ValueError, match="max_downstream_keys must be a positive integer"):
+    ChainMapper(first, second, max_downstream_keys=0)
+
+chain_dag = DAG(
+    "mapper_chain",
+    schedule=PartitionedAssetTimetable(
+        assets=Asset.ref(name="source"),
+        default_partition_mapper=composed,
+    ),
+)
+loaded_chain = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(chain_dag))
+scheduler_mapper = loaded_chain.timetable.default_partition_mapper
+assert scheduler_mapper.max_downstream_keys == 2
+assert scheduler_mapper.to_downstream("raw") == "normalized"
 
 class Limit(int):
     pass

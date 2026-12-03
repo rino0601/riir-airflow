@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use crate::HEALTH_BODY;
 use crate::asset;
 use crate::base_secrets;
+use crate::chain_mapper;
 use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
@@ -193,6 +194,9 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Preserve the concrete class if an SDK caller or serializer already loaded it.
     if !loaded_modules.contains(identity_mapper::MODULE_PATH)? {
         modules.set_item(identity_mapper::MODULE_PATH, identity_mapper::module(py)?)?;
+    }
+    if !loaded_modules.contains(chain_mapper::MODULE_PATH)? {
+        modules.set_item(chain_mapper::MODULE_PATH, chain_mapper::module(py)?)?;
     }
     // Imported providers and serializers may already hold these classes.
     if !loaded_modules.contains(triggers::MODULE_PATH)? {

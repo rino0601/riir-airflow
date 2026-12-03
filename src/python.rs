@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::HEALTH_BODY;
+use crate::asset;
 use crate::base_secrets;
 use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::context;
@@ -206,6 +207,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Keep the existing singleton and its listeners when core already imported it.
     if !loaded_modules.contains(listener::MODULE_PATH)? {
         modules.set_item(listener::MODULE_PATH, listener::module(py)?)?;
+    }
+    // DAGs, serializers, and providers can already hold the original classes.
+    if !loaded_modules.contains(asset::MODULE_PATH)? {
+        modules.set_item(asset::MODULE_PATH, asset::module(py)?)?;
     }
     Ok(modules)
 }

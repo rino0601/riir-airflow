@@ -10,6 +10,7 @@ mod executor;
 mod hooks;
 mod http;
 mod identity_mapper;
+mod io_path;
 mod lineage;
 mod listener;
 mod local_executor;

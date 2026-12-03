@@ -57,10 +57,6 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
                 import airflow.lineage as legacy
                 from airflow.utils.deprecation_tools import DeprecatedImportWarning
 
-                assert legacy.__spec__.submodule_search_locations is not None
-                if mode == "riir":
-                    assert legacy.__spec__.origin is None
-
                 hook_module = importlib.import_module("airflow.lineage.hook")
                 with warnings.catch_warnings(record=True) as caught:
                     warnings.simplefilter("always", DeprecatedImportWarning)

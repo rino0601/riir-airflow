@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule};
+use pyo3::types::{PyDict, PyModule, PyTuple, PyType};
 
 pub const MODULE_PATH: &str = "airflow.hooks.base";
 
@@ -20,40 +20,53 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         .clone())
 }
 
+/// Return widgets for the hook's extra connection fields.
+#[pyfunction(name = "get_connection_form_widgets")]
+fn _get_connection_form_widgets() {}
+
+/// Return connection form customizations for this hook type.
+#[pyfunction(name = "get_ui_field_behaviour")]
+fn _get_ui_field_behaviour() {}
+
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    // Let typing create the protocol and its descriptors with Python semantics.
-    py.run(
-        c"
-from __future__ import annotations
-from typing import Any, Protocol
+    let typing = py.import("typing")?;
+    let builtins = py.import("builtins")?;
+    let staticmethod = builtins.getattr("staticmethod")?;
+    let string = builtins.getattr("str")?;
 
-class DiscoverableHook(Protocol):
-    \"\"\"Optional metadata and connection-form customizations recognized by provider discovery.
+    let widgets = wrap_pyfunction!(_get_connection_form_widgets, module)?;
+    let behaviour = wrap_pyfunction!(_get_ui_field_behaviour, module)?;
 
-    Declare the connection type and ID attributes to associate a connection with a hook.
-    Declare form customization methods on each hook class that contributes customizations.
-    \"\"\"
-
-    conn_name_attr: str
-    default_conn_name: str
-    conn_type: str
-    hook_name: str
-
-    @staticmethod
-    def get_connection_form_widgets() -> dict[str, Any]:
-        \"\"\"Return widgets for the hook's extra connection fields.\"\"\"
-        ...
-
-    @staticmethod
-    def get_ui_field_behaviour() -> dict[str, Any]:
-        \"\"\"Return connection form customizations for this hook type.\"\"\"
-        ...
-",
-        Some(&module.dict()),
-        None,
+    let namespace = PyDict::new(py);
+    namespace.set_item("__module__", MODULE_PATH)?;
+    namespace.set_item(
+        "__doc__",
+        "Optional metadata and connection-form customizations recognized by provider discovery.\n\n    Declare the connection type and ID attributes to associate a connection with a hook.\n    Declare form customization methods on each hook class that contributes customizations.\n    ",
     )?;
+    let annotations = PyDict::new(py);
+    for name in [
+        "conn_name_attr",
+        "default_conn_name",
+        "conn_type",
+        "hook_name",
+    ] {
+        annotations.set_item(name, &string)?;
+    }
+    namespace.set_item("__annotations__", annotations)?;
+    namespace.set_item(
+        "get_connection_form_widgets",
+        staticmethod.call1((widgets,))?,
+    )?;
+    namespace.set_item("get_ui_field_behaviour", staticmethod.call1((behaviour,))?)?;
+
+    let protocol = typing.getattr("Protocol")?;
+    let bases = PyTuple::new(py, [&protocol])?;
+    let discoverable_hook =
+        py.get_type::<PyType>()
+            .call1(("DiscoverableHook", bases, namespace))?;
+    module.add("DiscoverableHook", discoverable_hook)?;
 
     // The old path is a deprecated alias of the SDK hook, including for providers
     // that subclass the SDK class and for overrides using its connection methods.

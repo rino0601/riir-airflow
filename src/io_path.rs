@@ -1,9 +1,10 @@
 use pyo3::exceptions::{
-    PyAttributeError, PyFileNotFoundError, PyKeyError, PyNotADirectoryError, PyValueError,
+    PyAttributeError, PyFileNotFoundError, PyKeyError, PyNotADirectoryError, PyTypeError,
+    PyValueError,
 };
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyModule, PyString, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyModule, PyString, PyTuple, PyType};
 
 pub const MODULE_PATH: &str = "airflow.sdk.io.path";
 
@@ -64,14 +65,28 @@ fn inject_authenticated_fs(
 }
 
 #[pyfunction]
+#[pyo3(signature = (instance, *args, **kwargs))]
 fn _initialize(
     instance: &Bound<'_, PyAny>,
     args: &Bound<'_, PyTuple>,
-    protocol: &Bound<'_, PyAny>,
-    conn_id: &Bound<'_, PyAny>,
-    storage_options: &Bound<'_, PyDict>,
+    kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
     let py = instance.py();
+    let kwargs = match kwargs {
+        Some(value) => value.clone(),
+        None => PyDict::new(py),
+    };
+    let protocol = kwargs.get_item("protocol")?.unwrap_or_else(|| none(py));
+    let conn_id = kwargs.get_item("conn_id")?.unwrap_or_else(|| none(py));
+    // Remaining kwargs are storage options.
+    let storage_options = PyDict::new(py);
+    for (key, value) in kwargs.iter() {
+        let key_str = key.extract::<String>()?;
+        if key_str == "protocol" || key_str == "conn_id" {
+            continue;
+        }
+        storage_options.set_item(key, value)?;
+    }
     if !storage_options.contains("conn_id")? {
         storage_options.set_item("conn_id", py.None())?;
     }
@@ -251,13 +266,111 @@ fn _namespace(instance: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     }
 }
 
+#[pyclass(name = "_TrackingFileCall", module = "airflow.sdk.io.path")]
+struct TrackingFileCall {
+    path: Py<PyAny>,
+    obj: Py<PyAny>,
+    name: String,
+}
+
+#[pymethods]
+impl TrackingFileCall {
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __call__(
+        &self,
+        py: Python<'_>,
+        args: &Bound<'_, PyTuple>,
+        kwargs: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Py<PyAny>> {
+        let path = self.path.bind(py);
+        let collector = lineage_collector(py)?;
+        if self.name == "read" {
+            record_asset(&collector, "add_input_asset", path, path.str()?.as_any())?;
+        } else if self.name == "write" {
+            record_asset(&collector, "add_output_asset", path, path.str()?.as_any())?;
+        }
+        Ok(self
+            .obj
+            .bind(py)
+            .call_method(self.name.as_str(), args, kwargs)?
+            .unbind())
+    }
+}
+
+#[pyclass(name = "_TrackingFileWrapper", module = "airflow.sdk.io.path")]
+struct TrackingFileWrapper {
+    path: Py<PyAny>,
+    obj: Py<PyAny>,
+}
+
+#[pymethods]
+impl TrackingFileWrapper {
+    #[new]
+    fn new(path: Py<PyAny>, obj: Py<PyAny>) -> Self {
+        Self { path, obj }
+    }
+
+    fn __getattr__<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+        let attr = self.obj.bind(py).getattr(name)?;
+        if !attr.is_callable() {
+            return Ok(attr);
+        }
+        Bound::new(
+            py,
+            TrackingFileCall {
+                path: self.path.clone_ref(py),
+                obj: self.obj.clone_ref(py),
+                name: name.to_string(),
+            },
+        )
+        .map(|value| value.into_any())
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.obj.bind(py).call_method0("__iter__")
+    }
+
+    fn __getitem__<'py>(
+        &self,
+        py: Python<'py>,
+        key: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.obj.bind(py).call_method1("__getitem__", (key,))
+    }
+
+    fn __enter__<'py>(slf: PyRef<'py, Self>) -> PyResult<PyRef<'py, Self>> {
+        slf.obj.bind(slf.py()).call_method0("__enter__")?;
+        Ok(slf)
+    }
+
+    #[pyo3(signature = (exc_type=None, exc_val=None, exc_tb=None))]
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        exc_type: Option<&Bound<'_, PyAny>>,
+        exc_val: Option<&Bound<'_, PyAny>>,
+        exc_tb: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        Ok(self
+            .obj
+            .bind(py)
+            .call_method1("__exit__", (exc_type, exc_val, exc_tb))?
+            .unbind())
+    }
+}
+
 #[pyfunction]
+#[pyo3(signature = (instance, mode="r", **kwargs))]
 fn _open<'py>(
     instance: &Bound<'py, PyAny>,
-    mode: &Bound<'py, PyAny>,
-    kwargs: &Bound<'py, PyDict>,
+    mode: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = instance.py();
+    let kwargs = match kwargs {
+        Some(value) => value.clone(),
+        None => PyDict::new(py),
+    };
     let buffering = match kwargs.get_item("buffering")? {
         Some(value) => {
             kwargs.del_item("buffering")?;
@@ -279,9 +392,11 @@ fn _open<'py>(
         (instance.getattr("path")?,),
         Some(&open_kwargs),
     )?;
-    py.import(MODULE_PATH)?
-        .getattr("_TrackingFileWrapper")?
-        .call1((instance, file))
+    let wrapper = Bound::new(
+        py,
+        TrackingFileWrapper::new(instance.clone().unbind(), file.unbind()),
+    )?;
+    Ok(wrapper.into_any())
 }
 
 #[pyfunction]
@@ -364,33 +479,37 @@ fn _checksum(instance: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
 }
 
 #[pyfunction]
+#[pyo3(signature = (instance, offset, length, delimiter=None))]
 fn _read_block<'py>(
     instance: &Bound<'py, PyAny>,
     offset: &Bound<'py, PyAny>,
     length: &Bound<'py, PyAny>,
-    delimiter: &Bound<'py, PyAny>,
+    delimiter: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = instance.py();
     let kwargs = PyDict::new(py);
     kwargs.set_item("offset", offset)?;
     kwargs.set_item("length", length)?;
-    kwargs.set_item("delimiter", delimiter)?;
+    kwargs.set_item("delimiter", delimiter.cloned().unwrap_or_else(|| none(py)))?;
     instance
         .getattr("fs")?
         .call_method("read_block", (instance.getattr("path")?,), Some(&kwargs))
 }
 
 #[pyfunction]
+#[pyo3(signature = (instance, expiration=100, **kwargs))]
 fn _sign<'py>(
     instance: &Bound<'py, PyAny>,
-    expiration: &Bound<'py, PyAny>,
-    kwargs: &Bound<'py, PyDict>,
+    expiration: i64,
+    kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = instance.py();
     let call_kwargs = PyDict::new(py);
     call_kwargs.set_item("expiration", expiration)?;
-    for (key, value) in kwargs.iter() {
-        call_kwargs.set_item(key, value)?;
+    if let Some(kwargs) = kwargs {
+        for (key, value) in kwargs.iter() {
+            call_kwargs.set_item(key, value)?;
+        }
     }
     instance
         .getattr("fs")?
@@ -418,12 +537,17 @@ fn copy_kwargs<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (instance, dst, **kwargs))]
 fn _cp_file(
     instance: &Bound<'_, PyAny>,
     dst: &Bound<'_, PyAny>,
-    kwargs: &Bound<'_, PyDict>,
+    kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
     let py = instance.py();
+    let kwargs = match kwargs {
+        Some(value) => value.clone(),
+        None => PyDict::new(py),
+    };
     let mut dst = dst.clone();
     let dst_key = dst.getattr("key")?;
     let sep = instance.getattr("sep")?;
@@ -457,7 +581,7 @@ fn _cp_file(
     let result = py
         .import("shutil")?
         .getattr("copyfileobj")?
-        .call((reader, writer), Some(kwargs));
+        .call((reader, writer), Some(&kwargs));
     let closed = stack.call_method0("close");
     result?;
     closed?;
@@ -492,13 +616,19 @@ fn to_object_storage_path<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py,
 }
 
 #[pyfunction]
+#[pyo3(signature = (instance, dst, recursive=false, **kwargs))]
 fn _copy(
     instance: &Bound<'_, PyAny>,
     dst: &Bound<'_, PyAny>,
-    recursive: &Bound<'_, PyAny>,
-    kwargs: &Bound<'_, PyDict>,
+    recursive: bool,
+    kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
     let py = instance.py();
+    let kwargs = match kwargs {
+        Some(value) => value.clone(),
+        None => PyDict::new(py),
+    };
+    let recursive = PyBool::new(py, recursive).to_owned().into_any();
     let dst = to_object_storage_path(dst)?;
     let samestore = instance.call_method1("samestore", (&dst,))?.is_truthy()?;
     let protocol = instance.getattr("protocol")?;
@@ -521,7 +651,7 @@ fn _copy(
     let fs = instance.getattr("fs")?;
     let path = instance.getattr("path")?;
     let dst_path = dst.getattr("path")?;
-    let call_kwargs = copy_kwargs(kwargs, recursive)?;
+    let call_kwargs = copy_kwargs(&kwargs, &recursive)?;
     if samestore {
         fs.call_method("copy", (path, dst_path), Some(&call_kwargs))?;
         return Ok(py.None());
@@ -572,12 +702,12 @@ fn _copy(
             if child.call_method0("is_dir")?.is_truthy()? {
                 continue;
             }
-            _cp_file(&child, &dst, &PyDict::new(py))?;
+            _cp_file(&child, &dst, Some(&PyDict::new(py)))?;
         }
         return Ok(py.None());
     }
 
-    _cp_file(instance, &dst, kwargs)?;
+    _cp_file(instance, &dst, Some(&kwargs))?;
     Ok(py.None())
 }
 
@@ -593,27 +723,40 @@ fn ensure_directory<'py>(target_dir: &Bound<'py, PyAny>) -> PyResult<Bound<'py, 
 }
 
 #[pyfunction]
+#[pyo3(signature = (instance, target_dir, recursive=false, **kwargs))]
 fn _copy_into(
     instance: &Bound<'_, PyAny>,
     target_dir: &Bound<'_, PyAny>,
-    recursive: &Bound<'_, PyAny>,
-    kwargs: &Bound<'_, PyDict>,
+    recursive: bool,
+    kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
+    let py = instance.py();
+    let kwargs = match kwargs {
+        Some(value) => value.clone(),
+        None => PyDict::new(py),
+    };
+    let recursive = PyBool::new(py, recursive).to_owned().into_any();
     let target_dir = ensure_directory(target_dir)?;
     let dst_path = target_dir.call_method1("__truediv__", (instance.getattr("name")?,))?;
-    let call_kwargs = copy_kwargs(kwargs, recursive)?;
+    let call_kwargs = copy_kwargs(&kwargs, &recursive)?;
     instance.call_method("copy", (dst_path,), Some(&call_kwargs))?;
-    Ok(instance.py().None())
+    Ok(py.None())
 }
 
 #[pyfunction]
+#[pyo3(signature = (instance, path, recursive=false, **kwargs))]
 fn _move(
     instance: &Bound<'_, PyAny>,
     path: &Bound<'_, PyAny>,
-    recursive: &Bound<'_, PyAny>,
-    kwargs: &Bound<'_, PyDict>,
+    recursive: bool,
+    kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
     let py = instance.py();
+    let kwargs = match kwargs {
+        Some(value) => value.clone(),
+        None => PyDict::new(py),
+    };
+    let recursive = PyBool::new(py, recursive).to_owned().into_any();
     let path = to_object_storage_path(path)?;
     if instance.call_method1("samestore", (&path,))?.is_truthy()? {
         let collector = lineage_collector(py)?;
@@ -625,7 +768,7 @@ fn _move(
         )?;
         let path_uri = path.str()?;
         record_asset(&collector, "add_output_asset", &path, path_uri.as_any())?;
-        let call_kwargs = copy_kwargs(kwargs, recursive)?;
+        let call_kwargs = copy_kwargs(&kwargs, &recursive)?;
         return Ok(instance
             .getattr("fs")?
             .call_method(
@@ -636,24 +779,31 @@ fn _move(
             .unbind());
     }
 
-    let call_kwargs = copy_kwargs(kwargs, recursive)?;
+    let call_kwargs = copy_kwargs(&kwargs, &recursive)?;
     instance.call_method("copy", (&path,), Some(&call_kwargs))?;
     instance.call_method0("unlink")?;
     Ok(py.None())
 }
 
 #[pyfunction]
+#[pyo3(signature = (instance, target_dir, recursive=false, **kwargs))]
 fn _move_into(
     instance: &Bound<'_, PyAny>,
     target_dir: &Bound<'_, PyAny>,
-    recursive: &Bound<'_, PyAny>,
-    kwargs: &Bound<'_, PyDict>,
+    recursive: bool,
+    kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Py<PyAny>> {
+    let py = instance.py();
+    let kwargs = match kwargs {
+        Some(value) => value.clone(),
+        None => PyDict::new(py),
+    };
+    let recursive = PyBool::new(py, recursive).to_owned().into_any();
     let target_dir = ensure_directory(target_dir)?;
     let dst_path = target_dir.call_method1("__truediv__", (instance.getattr("name")?,))?;
-    let call_kwargs = copy_kwargs(kwargs, recursive)?;
+    let call_kwargs = copy_kwargs(&kwargs, &recursive)?;
     instance.call_method("move", (dst_path,), Some(&call_kwargs))?;
-    Ok(instance.py().None())
+    Ok(py.None())
 }
 
 #[pyfunction]
@@ -757,54 +907,152 @@ fn _str(instance: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
     }
 }
 
+#[pyclass(name = "_ClassOrInstanceMethod", module = "airflow.sdk.io.path")]
+struct ClassOrInstanceMethod {
+    func: Py<PyAny>,
+}
+
+#[pymethods]
+impl ClassOrInstanceMethod {
+    #[new]
+    fn new(func: Py<PyAny>) -> Self {
+        Self { func }
+    }
+
+    fn __get__<'py>(
+        &self,
+        py: Python<'py>,
+        instance: Option<&Bound<'py, PyAny>>,
+        owner: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let Some(target) = instance.or(owner) else {
+            return Err(PyTypeError::new_err(
+                "class-or-instance method requires an owner",
+            ));
+        };
+        py.import("functools")?
+            .getattr("partial")?
+            .call1((self.func.bind(py), target))
+    }
+}
+
+fn partial_method<'py>(
+    py: Python<'py>,
+    func: Bound<'py, pyo3::types::PyCFunction>,
+) -> PyResult<Bound<'py, PyAny>> {
+    py.import("functools")?
+        .getattr("partialmethod")?
+        .call1((func,))
+}
+
+fn class_or_instance_method<'py>(
+    py: Python<'py>,
+    func: Bound<'py, pyo3::types::PyCFunction>,
+) -> PyResult<Bound<'py, PyAny>> {
+    Bound::new(
+        py,
+        ClassOrInstanceMethod {
+            func: func.into_any().unbind(),
+        },
+    )
+    .map(|value| value.into_any())
+}
+
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
+    module.add_class::<TrackingFileWrapper>()?;
     module.add(
         "stat_result",
         py.import("airflow.sdk.io.stat")?.getattr("stat_result")?,
     )?;
     module.add("attach", store_attach(py)?)?;
-    for function in [
-        wrap_pyfunction!(_initialize, module)?,
-        wrap_pyfunction!(_from_upath, module)?,
-        wrap_pyfunction!(_inject_authenticated_fs, module)?,
-        wrap_pyfunction!(_conn_id, module)?,
-        wrap_pyfunction!(_fs, module)?,
-        wrap_pyfunction!(_bucket, module)?,
-        wrap_pyfunction!(_key, module)?,
-        wrap_pyfunction!(_namespace, module)?,
-        wrap_pyfunction!(_open, module)?,
-        wrap_pyfunction!(_stat, module)?,
-        wrap_pyfunction!(_samefile, module)?,
-        wrap_pyfunction!(_replace, module)?,
-        wrap_pyfunction!(_cwd, module)?,
-        wrap_pyfunction!(_home, module)?,
-        wrap_pyfunction!(_ukey, module)?,
-        wrap_pyfunction!(_checksum, module)?,
-        wrap_pyfunction!(_read_block, module)?,
-        wrap_pyfunction!(_sign, module)?,
-        wrap_pyfunction!(_size, module)?,
-        wrap_pyfunction!(_cp_file, module)?,
-        wrap_pyfunction!(_copy, module)?,
-        wrap_pyfunction!(_copy_into, module)?,
-        wrap_pyfunction!(_move, module)?,
-        wrap_pyfunction!(_move_into, module)?,
-        wrap_pyfunction!(_serialize, module)?,
-        wrap_pyfunction!(_deserialize, module)?,
-        wrap_pyfunction!(_samestore, module)?,
-        wrap_pyfunction!(_hash, module)?,
-        wrap_pyfunction!(_eq, module)?,
-        wrap_pyfunction!(_str, module)?,
+
+    let builtins = py.import("builtins")?;
+    let property = builtins.getattr("property")?;
+    let classmethod = builtins.getattr("classmethod")?;
+
+    let namespace = PyDict::new(py);
+    namespace.set_item("__module__", MODULE_PATH)?;
+    namespace.set_item("__doc__", "A path-like object for object storage.")?;
+    namespace.set_item("__version__", 1i32)?;
+    namespace.set_item("sep", "/")?;
+    namespace.set_item("root_marker", "/")?;
+    namespace.set_item(
+        "__slots__",
+        PyTuple::new(
+            py,
+            [
+                PyString::new(py, "_conn_id"),
+                PyString::new(py, "_hash_cached"),
+            ],
+        )?,
+    )?;
+
+    namespace.set_item(
+        "__init__",
+        partial_method(py, wrap_pyfunction!(_initialize, module)?)?,
+    )?;
+    namespace.set_item(
+        "_from_upath",
+        class_or_instance_method(py, wrap_pyfunction!(_from_upath, module)?)?,
+    )?;
+    namespace.set_item(
+        "_inject_authenticated_fs",
+        partial_method(py, wrap_pyfunction!(_inject_authenticated_fs, module)?)?,
+    )?;
+
+    for (name, getter) in [
+        ("conn_id", wrap_pyfunction!(_conn_id, module)?),
+        ("fs", wrap_pyfunction!(_fs, module)?),
+        ("container", wrap_pyfunction!(_bucket, module)?),
+        ("bucket", wrap_pyfunction!(_bucket, module)?),
+        ("key", wrap_pyfunction!(_key, module)?),
+        ("namespace", wrap_pyfunction!(_namespace, module)?),
     ] {
-        module.add_function(function)?;
+        namespace.set_item(name, property.call1((getter,))?)?;
     }
-    module.py().run(
-        &std::ffi::CString::new(include_str!("io_path/declarations.py"))
-            .expect("io path declarations contain no NUL"),
-        Some(&module.dict()),
-        None,
-    )
+
+    for (name, function) in [
+        ("open", wrap_pyfunction!(_open, module)?),
+        ("stat", wrap_pyfunction!(_stat, module)?),
+        ("samefile", wrap_pyfunction!(_samefile, module)?),
+        ("replace", wrap_pyfunction!(_replace, module)?),
+        ("ukey", wrap_pyfunction!(_ukey, module)?),
+        ("checksum", wrap_pyfunction!(_checksum, module)?),
+        ("read_block", wrap_pyfunction!(_read_block, module)?),
+        ("sign", wrap_pyfunction!(_sign, module)?),
+        ("size", wrap_pyfunction!(_size, module)?),
+        ("_cp_file", wrap_pyfunction!(_cp_file, module)?),
+        ("copy", wrap_pyfunction!(_copy, module)?),
+        ("copy_into", wrap_pyfunction!(_copy_into, module)?),
+        ("move", wrap_pyfunction!(_move, module)?),
+        ("move_into", wrap_pyfunction!(_move_into, module)?),
+        ("serialize", wrap_pyfunction!(_serialize, module)?),
+        ("samestore", wrap_pyfunction!(_samestore, module)?),
+        ("__hash__", wrap_pyfunction!(_hash, module)?),
+        ("__eq__", wrap_pyfunction!(_eq, module)?),
+        ("__str__", wrap_pyfunction!(_str, module)?),
+    ] {
+        namespace.set_item(name, partial_method(py, function)?)?;
+    }
+
+    for (name, function) in [
+        ("cwd", wrap_pyfunction!(_cwd, module)?),
+        ("home", wrap_pyfunction!(_home, module)?),
+        ("deserialize", wrap_pyfunction!(_deserialize, module)?),
+    ] {
+        namespace.set_item(name, classmethod.call1((function,))?)?;
+    }
+
+    let proxy_upath = py.import("upath.extensions")?.getattr("ProxyUPath")?;
+    let bases = PyTuple::new(py, [&proxy_upath])?;
+    let cls = builtins
+        .getattr("type")?
+        .call1(("ObjectStoragePath", bases, namespace))?;
+
+    module.add("ObjectStoragePath", cls)?;
+    Ok(())
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

@@ -60,6 +60,10 @@ def test_sdk_types_through_public_imports(tmp_path, mode):
                 assert hash(key) == hash(tuple(key))
                 mapped = key._replace(map_index=3)
                 retry = mapped.with_try_number(try_number=2)
+                assert TaskInstanceKey.with_try_number(self=mapped, try_number=2) == retry
+                assert get_type_hints(mapped.with_try_number) == {
+                    "try_number": int, "return": TaskInstanceKey
+                }
                 assert type(retry) is TaskInstanceKey
                 assert retry == ("dag", "task", "run", 2, 3)
                 assert retry.primary == mapped.primary == ("dag", "task", "run", 3)
@@ -98,6 +102,14 @@ def test_sdk_types_through_public_imports(tmp_path, mode):
                 assert inspect.signature(TaskInstance.get_dagrun_state).parameters.keys() == {
                     "dag_id", "run_id"
                 }
+                ti = TaskInstance()
+                assert "self" not in inspect.signature(ti.xcom_pull).parameters
+                assert ti.xcom_pull(map_indexes=0) is None
+                assert ti.get_dagrun_state("dag", "run") is None
+                assert ti.log_url is None
+                accessor = inspect.signature(types.OutletEventAccessorProtocol.__init__)
+                assert accessor.parameters["key"].kind is inspect.Parameter.KEYWORD_ONLY
+                assert accessor.parameters["partition_keys"].default is Ellipsis
                 assert "consumed_asset_events" in types.DagRunProtocol.__annotations__
                 assert "partition_keys" in types.OutletEventAccessorProtocol.__annotations__
                 """

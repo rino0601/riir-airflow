@@ -1,7 +1,7 @@
 use pyo3::exceptions::{PyException, PyNotImplementedError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PySet, PyTuple};
+use pyo3::types::{PyCFunction, PyDict, PySet, PyTuple};
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.notifier";
 
@@ -67,9 +67,46 @@ fn _render_template_fields(
     Ok(())
 }
 
-#[pyfunction]
-fn _notify(_instance: &Bound<'_, PyAny>, _context: &Bound<'_, PyAny>) -> PyResult<()> {
+#[pyfunction(signature = (instance, context))]
+fn _notify(instance: &Bound<'_, PyAny>, context: &Bound<'_, PyAny>) -> PyResult<()> {
+    let _ = (instance, context);
     Err(PyNotImplementedError::new_err(()))
+}
+
+#[pyfunction]
+async fn _async_notify(instance: Py<PyAny>, context: Py<PyAny>) -> PyResult<()> {
+    Python::attach(|py| _notify(instance.bind(py), context.bind(py)))
+}
+
+#[pyclass(dict, module = "airflow.sdk.bases.notifier")]
+struct AsyncNotifyMethod {
+    function: Py<PyCFunction>,
+}
+
+#[pymethods]
+impl AsyncNotifyMethod {
+    fn __get__<'py>(
+        slf: &Bound<'py, Self>,
+        instance: Option<&Bound<'py, PyAny>>,
+        _owner: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match instance {
+            Some(instance) => slf
+                .py()
+                .import("types")?
+                .getattr("MethodType")?
+                .call1((slf, instance)),
+            None => Ok(slf.as_any().clone()),
+        }
+    }
+
+    fn __call__<'py>(
+        &self,
+        instance: &Bound<'py, PyAny>,
+        context: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        self.function.bind(instance.py()).call1((instance, context))
+    }
 }
 
 fn log_dispatch_failure<'py>(
@@ -123,69 +160,117 @@ fn _await_notification<'py>(instance: &Bound<'py, PyAny>) -> PyResult<Bound<'py,
     log_dispatch_failure(instance, result, "Failed to send notification (async): %s")
 }
 
+#[pyfunction(signature = (instance, context=None))]
+fn _init(instance: &Bound<'_, PyAny>, context: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
+    let py = instance.py();
+    notifier_super(instance)?.call_method0("__init__")?;
+    let context = context
+        .filter(|context| !context.is_none())
+        .cloned()
+        .unwrap_or_else(|| py.None().into_bound(py));
+    _initialize(instance, &context)
+}
+
+fn notifier_super<'py>(instance: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = instance.py();
+    let notifier = py.import(MODULE_PATH)?.getattr("BaseNotifier")?;
+    py.import("builtins")?
+        .getattr("super")?
+        .call1((notifier, instance))
+}
+
+#[pyfunction]
+fn _update_context<'py>(
+    instance: &Bound<'py, PyAny>,
+    context: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let field_values = pyo3::types::PyList::empty(instance.py());
+    for field in instance.getattr("template_fields")?.try_iter()? {
+        let field = field?;
+        let name: String = field.extract()?;
+        let value = instance.getattr(name.as_str())?;
+        field_values.append(pyo3::types::PyTuple::new(instance.py(), [field, value])?)?;
+    }
+    _merge_context(context, &field_values)?;
+    Ok(context.clone())
+}
+
+#[pyfunction(signature = (instance, template, context, dag=None))]
+fn _render_method<'py>(
+    instance: &Bound<'py, PyAny>,
+    template: &Bound<'py, PyAny>,
+    context: &Bound<'py, PyAny>,
+    dag: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = instance.py();
+    let super_render = notifier_super(instance)?.getattr("_render")?;
+    let dag = dag.cloned().unwrap_or_else(|| py.None().into_bound(py));
+    _render(&super_render, template, context, &dag)
+}
+
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    let namespace = module.dict();
-    for function in [
-        wrap_pyfunction!(_initialize, module)?,
-        wrap_pyfunction!(_merge_context, module)?,
-        wrap_pyfunction!(_render, module)?,
-        wrap_pyfunction!(_render_template_fields, module)?,
-        wrap_pyfunction!(_notify, module)?,
-        wrap_pyfunction!(_call, module)?,
-        wrap_pyfunction!(_await_notification, module)?,
+    let py = module.py();
+    let namespace = PyDict::new(py);
+    let templater = py
+        .import("airflow.sdk.definitions._internal.templater")?
+        .getattr("Templater")?;
+    let logging_mixin = py
+        .import("airflow.sdk.definitions._internal.logging_mixin")?
+        .getattr("LoggingMixin")?;
+    let sequence = py.import("collections.abc")?.getattr("Sequence")?;
+    let generic_alias = py.import("types")?.getattr("GenericAlias")?;
+
+    let annotations = PyDict::new(py);
+    let str_type = py.get_type::<pyo3::types::PyString>();
+    let seq_str = generic_alias.call1((&sequence, PyTuple::new(py, [str_type.as_any()])?))?;
+    annotations.set_item("template_fields", seq_str.clone())?;
+    annotations.set_item("template_ext", seq_str)?;
+    annotations.set_item("context", "Context")?;
+
+    namespace.set_item("__module__", MODULE_PATH)?;
+    namespace.set_item(
+        "__doc__",
+        "Send Airflow notifications through subclass-defined sync or async callbacks.",
+    )?;
+    namespace.set_item("__annotations__", annotations)?;
+    namespace.set_item("template_fields", PyTuple::empty(py))?;
+    namespace.set_item("template_ext", PyTuple::empty(py))?;
+
+    let partialmethod = py.import("functools")?.getattr("partialmethod")?;
+    for (name, function) in [
+        ("__init__", wrap_pyfunction!(_init, module)?),
+        (
+            "_update_context",
+            wrap_pyfunction!(_update_context, module)?,
+        ),
+        ("_render", wrap_pyfunction!(_render_method, module)?),
+        (
+            "render_template_fields",
+            wrap_pyfunction!(_render_template_fields, module)?,
+        ),
+        ("notify", wrap_pyfunction!(_notify, module)?),
+        ("__call__", wrap_pyfunction!(_call, module)?),
+        ("__await__", wrap_pyfunction!(_await_notification, module)?),
     ] {
-        module.add_function(function)?;
+        namespace.set_item(name, partialmethod.call1((function,))?)?;
     }
-    module.py().run(
-        c"
-from __future__ import annotations
-from collections.abc import Sequence as _Sequence
-from airflow.sdk.definitions._internal.logging_mixin import LoggingMixin as _LoggingMixin
-from airflow.sdk.definitions._internal.templater import Templater as _Templater
+    let async_notify = Bound::new(
+        py,
+        AsyncNotifyMethod {
+            function: wrap_pyfunction!(_async_notify, module)?.unbind(),
+        },
+    )?;
+    py.import("inspect")?
+        .call_method1("markcoroutinefunction", (&async_notify,))?;
+    namespace.set_item("async_notify", async_notify)?;
 
-__all__ = ['BaseNotifier']
-
-
-class BaseNotifier(_LoggingMixin, _Templater):
-    \"\"\"Send Airflow notifications through subclass-defined sync or async callbacks.\"\"\"
-
-    template_fields: _Sequence[str] = ()
-    template_ext: _Sequence[str] = ()
-    context: Context
-
-    def __init__(self, context: Context | None = None):
-        super().__init__()
-        _initialize(self, context)
-
-    def _update_context(self, context: Context) -> Context:
-        _merge_context(context, ((field, getattr(self, field)) for field in self.template_fields))
-        return context
-
-    def _render(self, template, context, dag: DAG | None = None):
-        return _render(super()._render, template, context, dag)
-
-    def render_template_fields(self, context: Context, jinja_env: jinja2.Environment | None = None) -> None:
-        \"\"\"Render the configured template fields in-place.\"\"\"
-        _render_template_fields(self, context, jinja_env)
-
-    async def async_notify(self, context: Context) -> None:
-        \"\"\"Send a notification in the triggerer.\"\"\"
-        _notify(self, context)
-
-    def notify(self, context: Context) -> None:
-        \"\"\"Send a notification in the Dag processor.\"\"\"
-        _notify(self, context)
-
-    def __call__(self, *args) -> None:
-        _call(self, *args)
-
-    def __await__(self):
-        return _await_notification(self)
-",
-        Some(&namespace),
-        None,
-    )
+    let bases = PyTuple::new(py, [&logging_mixin, &templater])?;
+    let class = py
+        .get_type::<pyo3::types::PyType>()
+        .call1(("BaseNotifier", bases, namespace))?;
+    module.add("BaseNotifier", class)?;
+    module.add("__all__", vec!["BaseNotifier"])
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

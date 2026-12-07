@@ -14,6 +14,7 @@ def test_core_exception_contract(mode):
             dedent(
                 r"""
                 import importlib
+                import inspect
                 import pickle
                 import sys
                 from http import HTTPStatus
@@ -76,6 +77,14 @@ def test_core_exception_contract(mode):
                 assert type(restored) is type(duplicate)
                 assert restored.args == ("dag\udcff", "incoming.py", "existing.py")
                 assert str(restored) == "Ignoring DAG dag\udcff from incoming.py - also found in existing.py"
+                keyword_duplicate = core.AirflowDagDuplicatedIdException(
+                    existing="existing.py", incoming="incoming.py", dag_id="dag\udcff",
+                )
+                assert keyword_duplicate.args == duplicate.args
+                assert core.AirflowDagDuplicatedIdException.__str__(keyword_duplicate) == str(duplicate)
+                assert tuple(inspect.signature(core.AirflowDagDuplicatedIdException).parameters) == (
+                    "dag_id", "incoming", "existing",
+                )
 
                 syntax = core.FileSyntaxError(3, "unexpected token")
                 assert str(syntax) == "unexpected token. Line number: 3,"
@@ -93,6 +102,8 @@ def test_core_exception_contract(mode):
                     "An unexpected error occurred while trying to deserialize Dag 'demo'"
                 )
                 assert str(core.DeserializationError("demo", "custom")) == "custom"
+                assert str(core.DeserializationError(message="custom")) == "custom"
+                assert core.DeserializationError(dag_id="demo", message=None).dag_id == "demo"
                 try:
                     raise core.DeserializingResultError() from ValueError("broken")
                 except ValueError as exc:

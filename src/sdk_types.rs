@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use pyo3::exceptions::{PyAttributeError, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 pub const MODULE_PATH: &str = "airflow.sdk.types";
 
@@ -33,297 +34,757 @@ fn key_fields<'py>(key: &Bound<'py, PyAny>) -> PyResult<[Bound<'py, PyAny>; 4]> 
 }
 
 #[pyfunction]
-fn _primary<'py>(key: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
+fn primary<'py>(key: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
     PyTuple::new(key.py(), key_fields(key)?)
 }
 
-#[pyfunction]
-fn _with_try_number<'py>(
+#[pyfunction(pass_module)]
+fn with_try_number<'py>(
+    module: &Bound<'py, PyModule>,
     key: &Bound<'py, PyAny>,
-    key_type: &Bound<'py, PyAny>,
     try_number: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let [dag_id, task_id, run_id, map_index] = key_fields(key)?;
-    key_type.call1((dag_id, task_id, run_id, try_number, map_index))
+    module
+        .getattr("TaskInstanceKey")?
+        .call1((dag_id, task_id, run_id, try_number, map_index))
+}
+
+#[pyfunction]
+fn key<'py>(key: &Bound<'py, PyAny>) -> Bound<'py, PyAny> {
+    key.clone()
+}
+
+#[pyfunction]
+fn from_dict<'py>(
+    cls: &Bound<'py, PyAny>,
+    dictionary: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = cls.py();
+    if let Ok(dictionary) = dictionary.cast_exact::<PyDict>() {
+        return cls.call((), Some(dictionary));
+    }
+
+    // Expand mapping keys once, including for mappings that implement keys() without an ABC.
+    let keys = dictionary.getattr("keys").map_err(|err| {
+        if err.is_instance_of::<PyAttributeError>(py) {
+            PyTypeError::new_err("TaskInstanceKey.from_dict requires a mapping")
+        } else {
+            err
+        }
+    })?;
+    let keys = py.get_type::<PyList>().call1((keys.call0()?,))?;
+    let kwargs = PyDict::new(py);
+    for key in keys.try_iter()? {
+        let key = key?;
+        if kwargs.contains(&key)? {
+            return Err(PyTypeError::new_err("duplicate keyword argument"));
+        }
+        kwargs.set_item(&key, dictionary.get_item(&key)?)?;
+    }
+    cls.call((), Some(&kwargs))
+}
+
+#[pyclass(dict, module = "airflow.sdk.types")]
+struct SdkMethod {
+    function: Option<Py<PyAny>>,
+}
+
+#[pymethods]
+impl SdkMethod {
+    fn __get__<'py>(
+        slf: &Bound<'py, Self>,
+        instance: Option<&Bound<'py, PyAny>>,
+        _owner: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match instance {
+            Some(instance) => slf
+                .py()
+                .import("types")?
+                .getattr("MethodType")?
+                .call1((slf, instance)),
+            None => Ok(slf.as_any().clone()),
+        }
+    }
+
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __call__<'py>(
+        slf: &Bound<'py, Self>,
+        args: &Bound<'py, PyTuple>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        if let Some(function) = &slf.borrow().function
+            && kwargs.is_none()
+        {
+            return function.bind(args.py()).call(args, None);
+        }
+        let bound = slf
+            .getattr("__signature__")?
+            .call_method("bind", args, kwargs)?;
+        match &slf.borrow().function {
+            Some(function) => function.bind(args.py()).call(
+                bound.getattr("args")?.cast_into::<PyTuple>()?,
+                Some(&bound.getattr("kwargs")?.cast_into::<PyDict>()?),
+            ),
+            None => Ok(args.py().None().into_bound(args.py())),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum DefaultValue {
+    Required,
+    Null,
+    False,
+    MinusOne,
+    Ellipsis,
+    XcomReturnKey,
+    NotSet,
+}
+
+struct Parameter<'a> {
+    name: &'a str,
+    annotation: Option<&'a str>,
+    default: DefaultValue,
+    keyword_only: bool,
+}
+
+impl<'a> Parameter<'a> {
+    const fn new(name: &'a str, annotation: Option<&'a str>, default: DefaultValue) -> Self {
+        Self {
+            name,
+            annotation,
+            default,
+            keyword_only: false,
+        }
+    }
+
+    const fn keyword_only(mut self) -> Self {
+        self.keyword_only = true;
+        self
+    }
+}
+
+// Parameter declarations supply inspect metadata and validate calls to protocol stubs.
+macro_rules! parameters {
+    (
+        $($name:ident $(: $annotation:literal)? $(= $default:ident)?),*
+        $(; $($keyword:ident : $keyword_annotation:literal $(= $keyword_default:ident)?),+)?
+        $(,)?
+    ) => {
+        &[
+            $(parameters!(@parameter $name $(: $annotation)? $(= $default)?),)*
+            $($(parameters!(@parameter $keyword : $keyword_annotation $(= $keyword_default)?).keyword_only(),)+)?
+        ]
+    };
+    (@parameter $name:ident $(: $annotation:literal)? $(= $default:ident)?) => {
+        Parameter::new(
+            stringify!($name),
+            parameters!(@annotation $($annotation)?),
+            parameters!(@default $($default)?),
+        )
+    };
+    (@annotation $annotation:literal) => { Some($annotation) };
+    (@annotation) => { None };
+    (@default $default:ident) => { DefaultValue::$default };
+    (@default) => { DefaultValue::Required };
+}
+
+enum Binding {
+    Instance,
+    Property,
+    Class,
+    Static,
+}
+
+struct ClassNamespace<'py> {
+    module: Bound<'py, PyModule>,
+    namespace: Bound<'py, PyDict>,
+    annotations: Bound<'py, PyDict>,
+    name: &'static str,
+}
+
+impl<'py> ClassNamespace<'py> {
+    fn new(module: &Bound<'py, PyModule>, name: &'static str, doc: &str) -> PyResult<Self> {
+        let namespace = PyDict::new(module.py());
+        let annotations = PyDict::new(module.py());
+        namespace.set_item("__module__", MODULE_PATH)?;
+        namespace.set_item("__qualname__", name)?;
+        namespace.set_item("__doc__", doc)?;
+        namespace.set_item("__annotations__", &annotations)?;
+        Ok(Self {
+            module: module.clone(),
+            namespace,
+            annotations,
+            name,
+        })
+    }
+
+    fn fields(&self, fields: &[(&str, &str)]) -> PyResult<()> {
+        for (name, annotation) in fields {
+            self.annotations.set_item(name, annotation)?;
+        }
+        Ok(())
+    }
+
+    fn method(
+        &self,
+        name: &str,
+        binding: Binding,
+        parameters: &[Parameter<'_>],
+        returns: Option<&str>,
+        doc: Option<&str>,
+        function: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<()> {
+        let py = self.module.py();
+        let inspect = py.import("inspect")?;
+        let parameter_type = inspect.getattr("Parameter")?;
+        let parameter_list = PyList::empty(py);
+        let annotations = PyDict::new(py);
+        for parameter in parameters {
+            let options = PyDict::new(py);
+            if let Some(annotation) = parameter.annotation {
+                annotations.set_item(parameter.name, annotation)?;
+                options.set_item("annotation", annotation)?;
+            }
+            let default = match parameter.default {
+                DefaultValue::Required => parameter_type.getattr("empty")?,
+                DefaultValue::Null => py.None().into_bound(py),
+                DefaultValue::False => false.into_pyobject(py)?.to_owned().into_any(),
+                DefaultValue::MinusOne => (-1_i32).into_pyobject(py)?.into_any(),
+                DefaultValue::Ellipsis => py.Ellipsis().into_bound(py),
+                DefaultValue::XcomReturnKey => self
+                    .module
+                    .getattr("BaseXCom")?
+                    .getattr("XCOM_RETURN_KEY")?,
+                DefaultValue::NotSet => self.module.getattr("NOTSET")?,
+            };
+            options.set_item("default", default)?;
+            let kind = parameter_type.getattr(if parameter.keyword_only {
+                "KEYWORD_ONLY"
+            } else {
+                "POSITIONAL_OR_KEYWORD"
+            })?;
+            parameter_list.append(parameter_type.call((parameter.name, kind), Some(&options))?)?;
+        }
+        let options = PyDict::new(py);
+        if let Some(returns) = returns {
+            annotations.set_item("return", returns)?;
+            options.set_item("return_annotation", returns)?;
+        }
+        let signature = inspect
+            .getattr("Signature")?
+            .call((parameter_list,), Some(&options))?;
+        let method = Bound::new(
+            py,
+            SdkMethod {
+                function: function.map(Bound::unbind),
+            },
+        )?;
+        let qualified_name = format!("{}.{name}", self.name);
+        method.setattr("__name__", name)?;
+        method.setattr("__qualname__", qualified_name)?;
+        method.setattr("__module__", MODULE_PATH)?;
+        method.setattr("__doc__", doc)?;
+        method.setattr("__annotations__", annotations)?;
+        method.setattr("__globals__", self.module.dict())?;
+        method.setattr("__signature__", signature)?;
+        let method = method.into_any();
+        let builtins = py.import("builtins")?;
+        let descriptor = match binding {
+            Binding::Instance => method,
+            Binding::Property => builtins.getattr("property")?.call1((method,))?,
+            Binding::Class => builtins.getattr("classmethod")?.call1((method,))?,
+            Binding::Static => builtins.getattr("staticmethod")?.call1((method,))?,
+        };
+        self.namespace.set_item(name, descriptor)
+    }
+
+    fn register(self, base: &Bound<'py, PyAny>) -> PyResult<()> {
+        let py = self.module.py();
+        // Resolve NamedTuple's non-type base exactly as a class declaration does.
+        let original_bases = PyTuple::new(py, [base])?;
+        let types = py.import("types")?;
+        let bases = types.call_method1("resolve_bases", (&original_bases,))?;
+        if !bases.is(&original_bases) {
+            self.namespace.set_item("__orig_bases__", original_bases)?;
+        }
+        let prepared = types.call_method1("prepare_class", (self.name, &bases))?;
+        let (metaclass, namespace, kwargs) =
+            prepared.extract::<(Bound<'_, PyAny>, Bound<'_, PyDict>, Bound<'_, PyDict>)>()?;
+        namespace.update(self.namespace.as_mapping())?;
+        let class = metaclass.call((self.name, bases, namespace), Some(&kwargs))?;
+        self.module.add(self.name, class)
+    }
 }
 
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(_primary, module)?)?;
-    module.add_function(wrap_pyfunction!(_with_try_number, module)?)?;
-    // Use Python's typing factories for NamedTuple and Protocol runtime semantics.
-    module.py().run(
-        cr#"
-from __future__ import annotations
+    let py = module.py();
+    let typing = py.import("typing")?;
+    let protocol = typing.getattr("Protocol")?;
+    let named_tuple = typing.getattr("NamedTuple")?;
+    module.add("uuid", py.import("uuid")?)?;
+    module.add(
+        "Iterable",
+        py.import("collections.abc")?.getattr("Iterable")?,
+    )?;
+    for name in [
+        "TYPE_CHECKING",
+        "Any",
+        "NamedTuple",
+        "Protocol",
+        "TypeAlias",
+    ] {
+        module.add(name, typing.getattr(name)?)?;
+    }
+    let weight_rule = py
+        .import("airflow.sdk.api.datamodels._generated")?
+        .getattr("WeightRule")?;
+    module.add("WeightRule", &weight_rule)?;
+    module.add(
+        "BaseXCom",
+        py.import("airflow.sdk.bases.xcom")?.getattr("BaseXCom")?,
+    )?;
+    let internal_types = py.import("airflow.sdk.definitions._internal.types")?;
+    for name in ["NOTSET", "ArgNotSet"] {
+        module.add(name, internal_types.getattr(name)?)?;
+    }
 
-import uuid
-from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypeAlias
-
-from airflow.sdk.api.datamodels._generated import WeightRule
-from airflow.sdk.bases.xcom import BaseXCom
-from airflow.sdk.definitions._internal.types import NOTSET, ArgNotSet
-
-__all__ = ["TaskInstance", "TaskInstanceKey"]
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-    import jinja2
-    from pydantic import AwareDatetime, JsonValue
-
-    from airflow.models.taskinstance import TaskInstance as SchedulerTaskInstance
-    from airflow.sdk._shared.logging.types import Logger as Logger
-    from airflow.sdk.api.datamodels._generated import (
-        AssetEventDagRunReference,
-        DagRunState,
-        DagRunType,
-        PreviousTIResponse,
-        TaskInstanceState,
-    )
-    from airflow.sdk.bases.operator import BaseOperator
-    from airflow.sdk.definitions.asset import (
-        Asset,
-        AssetAlias,
-        AssetAliasEvent,
-        AssetRef,
-        BaseAssetUniqueKey,
-    )
-    from airflow.sdk.definitions.context import Context
-    from airflow.sdk.definitions.loop import LoopDecision
-    from airflow.sdk.definitions.mappedoperator import MappedOperator
-    from airflow.sdk.execution_time.comms import DagResult
-    from airflow.sdk.execution_time.loop import LoopContextAccessor
-
-    Operator: TypeAlias = BaseOperator | MappedOperator
-
-
-class WeightRuleProtocol(Protocol):
-    """
-    Protocol for custom weight strategy instances.
-
-    Matches objects that implement get_weight(ti).
-    """
-
-    def get_weight(self, ti: SchedulerTaskInstance) -> int:
-        """Return the priority weight for the task instance."""
-        ...
-
-
-WeightRuleParam: TypeAlias = str | WeightRule | WeightRuleProtocol
-
-
-class TaskInstanceKey(NamedTuple):
-    """Key used to identify task instance."""
-
-    dag_id: str
-    task_id: str
-    run_id: str
-    try_number: int = 1
-    map_index: int = -1
-
-    @property
-    def primary(self) -> tuple[str, str, str, int]:
-        """Return task instance primary key part of the key."""
-        return _primary(self)
-
-    def with_try_number(self, try_number: int) -> TaskInstanceKey:
-        """Return TaskInstanceKey with provided ``try_number``."""
-        return _with_try_number(self, TaskInstanceKey, try_number)
-
-    @property
-    def key(self) -> TaskInstanceKey:
-        """
-        For API-compatibility with TaskInstance.
-
-        Returns self
-        """
-        return self
-
-    @classmethod
-    def from_dict(cls, dictionary):
-        """Create TaskInstanceKey from dictionary."""
-        return cls(**dictionary)
-
-
-class DagRunProtocol(Protocol):
-    """Minimal interface for a Dag run available during the execution."""
-
-    dag_id: str
-    run_id: str
-    logical_date: AwareDatetime | None
-    data_interval_start: AwareDatetime | None
-    data_interval_end: AwareDatetime | None
-    run_after: AwareDatetime
-    start_date: AwareDatetime | None
-    end_date: AwareDatetime | None
-    clear_number: int | None
-    run_type: DagRunType
-    state: DagRunState
-    conf: dict[str, Any] | None
-    triggering_user_name: str | None
-    consumed_asset_events: list[AssetEventDagRunReference]
-    partition_key: str | None
-    partition_date: AwareDatetime | None
-    note: str | None
-
-
-class RuntimeTaskInstanceProtocol(Protocol):
-    """Minimal interface for a task instance available during the execution."""
-
-    id: uuid.UUID
-    dag_version_id: uuid.UUID
-    task: BaseOperator
-    task_id: str
-    dag_id: str
-    run_id: str
-    try_number: int
-    map_index: int | None
-    region_id: uuid.UUID | None
-    region_index: int | None
-    max_tries: int
-    hostname: str | None = None
-    start_date: AwareDatetime
-    end_date: AwareDatetime | None = None
-    state: TaskInstanceState | None = None
-    is_mapped: bool | None = None
-    rendered_map_index: str | None = None
-
-    @property
-    def log_url(self) -> str: ...
-
-    @property
-    def mark_success_url(self) -> str: ...
-
-    @property
-    def stats_tags(self) -> dict[str, str]: ...
-
-    @property
-    def loop(self) -> LoopContextAccessor | None: ...
-
-    @property
-    def loop_decision(self) -> LoopDecision | None: ...
-
-    @property
-    def expanded_ti_count(self) -> int | None: ...
-
-    def xcom_pull(
-        self,
-        task_ids: str | Iterable[str] | None = None,
-        dag_id: str | None = None,
-        key: str = BaseXCom.XCOM_RETURN_KEY,
-        include_prior_dates: bool = False,
-        *,
-        map_indexes: int | Iterable[int] | None | ArgNotSet = NOTSET,
-        default: Any = None,
-        run_id: str | None = None,
-    ) -> Any: ...
-
-    def xcom_push(self, key: str, value: Any) -> None: ...
-
-    def get_template_context(self) -> Context: ...
-
-    def render_templates(
-        self,
-        context: Context | None = None,
-        jinja_env: jinja2.Environment | None = None,
-    ) -> BaseOperator: ...
-
-    def get_first_reschedule_date(self, context: Context) -> AwareDatetime | None: ...
-
-    def get_previous_dagrun(self, state: str | None = None) -> DagRunProtocol | None: ...
-
-    def update_dagrun_note(self, note: str | None) -> None: ...
-
-    def get_previous_ti(
-        self,
-        state: TaskInstanceState | None = None,
-        logical_date: AwareDatetime | None = None,
-        map_index: int = -1,
-    ) -> PreviousTIResponse | None:
-        """
-        Return the previous task instance matching the given criteria.
-
-        Inside a loop, this is the task instance at the same iteration in the closest earlier Dag run
-        that reached that iteration, not that run's last iteration.
-        """
-        ...
-
-    @staticmethod
-    def get_ti_count(
-        dag_id: str,
-        map_index: int | None = None,
-        task_ids: list[str] | None = None,
-        task_group_id: str | None = None,
-        logical_dates: list[AwareDatetime] | None = None,
-        run_ids: list[str] | None = None,
-        states: list[str] | None = None,
-    ) -> int: ...
-
-    @staticmethod
-    def get_task_states(
-        dag_id: str,
-        map_index: int | None = None,
-        task_ids: list[str] | None = None,
-        task_group_id: str | None = None,
-        logical_dates: list[AwareDatetime] | None = None,
-        run_ids: list[str] | None = None,
-    ) -> dict[str, Any]: ...
-
-    @staticmethod
-    def get_dr_count(
-        dag_id: str,
-        logical_dates: list[AwareDatetime] | None = None,
-        run_ids: list[str] | None = None,
-        states: list[str] | None = None,
-    ) -> int: ...
-
-    @staticmethod
-    def get_dagrun_state(dag_id: str, run_id: str) -> str: ...
-
-    @staticmethod
-    def get_dag(dag_id: str) -> DagResult: ...
-
-
-# Public alias for RuntimeTaskInstanceProtocol
-class TaskInstance(RuntimeTaskInstanceProtocol):
-    """
-    Protocol for TaskInstance available during runtime.
-
-    This class provides the interface for interacting with TaskInstance attributes
-    and methods (like xcom_pull/push) within the Task SDK.
-    """
-
-
-class OutletEventAccessorProtocol(Protocol):
-    """Protocol for managing access to a specific outlet event accessor."""
-
-    key: BaseAssetUniqueKey
-    extra: dict[str, JsonValue]
-    asset_alias_events: list[AssetAliasEvent]
-    partition_keys: set[str]
-
-    def __init__(
-        self,
-        *,
-        key: BaseAssetUniqueKey,
-        extra: dict[str, JsonValue],
-        asset_alias_events: list[AssetAliasEvent],
-        partition_keys: set[str] = ...,
-    ) -> None: ...
-    def add(self, asset: Asset, extra: dict[str, JsonValue] | None = None) -> None: ...
-    def add_partitions(self, keys: str | list[str]) -> None: ...
-
-
-class OutletEventAccessorsProtocol(Protocol):
-    """Protocol for managing access to outlet event accessors."""
-
-    def __iter__(self) -> Iterator[Asset | AssetAlias]: ...
-    def __len__(self) -> int: ...
-    def __getitem__(self, key: Asset | AssetAlias | AssetRef) -> OutletEventAccessorProtocol: ...
-"#,
-        Some(&module.dict()),
+    let class = ClassNamespace::new(
+        module,
+        "WeightRuleProtocol",
+        "\n    Protocol for custom weight strategy instances.\n\n    Matches objects that implement get_weight(ti).\n    ",
+    )?;
+    class.method(
+        "get_weight",
+        Binding::Instance,
+        parameters![
+            self,
+            ti: "SchedulerTaskInstance",
+        ],
+        Some("int"),
+        Some("Return the priority weight for the task instance."),
         None,
+    )?;
+    class.register(&protocol)?;
+
+    let weight_param = py
+        .get_type::<pyo3::types::PyString>()
+        .call_method1("__or__", (&weight_rule,))?
+        .call_method1("__or__", (module.getattr("WeightRuleProtocol")?,))?;
+    module.add("WeightRuleParam", weight_param)?;
+
+    let class = ClassNamespace::new(
+        module,
+        "TaskInstanceKey",
+        "Key used to identify task instance.",
+    )?;
+    class.fields(&[
+        ("dag_id", "str"),
+        ("task_id", "str"),
+        ("run_id", "str"),
+        ("try_number", "int"),
+        ("map_index", "int"),
+    ])?;
+    class.namespace.set_item("try_number", 1)?;
+    class.namespace.set_item("map_index", -1)?;
+    class.method(
+        "primary",
+        Binding::Property,
+        parameters![self],
+        Some("tuple[str, str, str, int]"),
+        Some("Return task instance primary key part of the key."),
+        Some(wrap_pyfunction!(primary, module)?.into_any()),
+    )?;
+    class.method(
+        "with_try_number",
+        Binding::Instance,
+        parameters![
+            self,
+            try_number: "int",
+        ],
+        Some("TaskInstanceKey"),
+        Some("Return TaskInstanceKey with provided ``try_number``."),
+        Some(wrap_pyfunction!(with_try_number, module)?.into_any()),
+    )?;
+    class.method(
+        "key",
+        Binding::Property,
+        parameters![self],
+        Some("TaskInstanceKey"),
+        Some(
+            "\n        For API-compatibility with TaskInstance.\n\n        Returns self\n        ",
+        ),
+        Some(wrap_pyfunction!(key, module)?.into_any()),
+    )?;
+    class.method(
+        "from_dict",
+        Binding::Class,
+        parameters![cls, dictionary,],
+        None,
+        Some("Create TaskInstanceKey from dictionary."),
+        Some(wrap_pyfunction!(from_dict, module)?.into_any()),
+    )?;
+    class.register(&named_tuple)?;
+
+    let class = ClassNamespace::new(
+        module,
+        "DagRunProtocol",
+        "Minimal interface for a Dag run available during the execution.",
+    )?;
+    class.fields(&[
+        ("dag_id", "str"),
+        ("run_id", "str"),
+        ("logical_date", "AwareDatetime | None"),
+        ("data_interval_start", "AwareDatetime | None"),
+        ("data_interval_end", "AwareDatetime | None"),
+        ("run_after", "AwareDatetime"),
+        ("start_date", "AwareDatetime | None"),
+        ("end_date", "AwareDatetime | None"),
+        ("clear_number", "int | None"),
+        ("run_type", "DagRunType"),
+        ("state", "DagRunState"),
+        ("conf", "dict[str, Any] | None"),
+        ("triggering_user_name", "str | None"),
+        ("consumed_asset_events", "list[AssetEventDagRunReference]"),
+        ("partition_key", "str | None"),
+        ("partition_date", "AwareDatetime | None"),
+        ("note", "str | None"),
+    ])?;
+    class.register(&protocol)?;
+
+    let class = ClassNamespace::new(
+        module,
+        "RuntimeTaskInstanceProtocol",
+        "Minimal interface for a task instance available during the execution.",
+    )?;
+    class.fields(&[
+        ("id", "uuid.UUID"),
+        ("dag_version_id", "uuid.UUID"),
+        ("task", "BaseOperator"),
+        ("task_id", "str"),
+        ("dag_id", "str"),
+        ("run_id", "str"),
+        ("try_number", "int"),
+        ("map_index", "int | None"),
+        ("region_id", "uuid.UUID | None"),
+        ("region_index", "int | None"),
+        ("max_tries", "int"),
+        ("hostname", "str | None"),
+        ("start_date", "AwareDatetime"),
+        ("end_date", "AwareDatetime | None"),
+        ("state", "TaskInstanceState | None"),
+        ("is_mapped", "bool | None"),
+        ("rendered_map_index", "str | None"),
+    ])?;
+    class.namespace.set_item("hostname", py.None())?;
+    class.namespace.set_item("end_date", py.None())?;
+    class.namespace.set_item("state", py.None())?;
+    class.namespace.set_item("is_mapped", py.None())?;
+    class.namespace.set_item("rendered_map_index", py.None())?;
+    class.method(
+        "log_url",
+        Binding::Property,
+        parameters![self],
+        Some("str"),
+        None,
+        None,
+    )?;
+    class.method(
+        "mark_success_url",
+        Binding::Property,
+        parameters![self],
+        Some("str"),
+        None,
+        None,
+    )?;
+    class.method(
+        "stats_tags",
+        Binding::Property,
+        parameters![self],
+        Some("dict[str, str]"),
+        None,
+        None,
+    )?;
+    class.method(
+        "loop",
+        Binding::Property,
+        parameters![self],
+        Some("LoopContextAccessor | None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "loop_decision",
+        Binding::Property,
+        parameters![self],
+        Some("LoopDecision | None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "expanded_ti_count",
+        Binding::Property,
+        parameters![self],
+        Some("int | None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "xcom_pull",
+        Binding::Instance,
+        parameters![
+            self,
+            task_ids: "str | Iterable[str] | None" = Null,
+            dag_id: "str | None" = Null,
+            key: "str" = XcomReturnKey,
+            include_prior_dates: "bool" = False;
+            map_indexes: "int | Iterable[int] | None | ArgNotSet" = NotSet,
+            default: "Any" = Null,
+            run_id: "str | None" = Null,
+        ],
+        Some("Any"),
+        None,
+        None,
+    )?;
+    class.method(
+        "xcom_push",
+        Binding::Instance,
+        parameters![
+            self,
+            key: "str",
+            value: "Any",
+        ],
+        Some("None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "get_template_context",
+        Binding::Instance,
+        parameters![self],
+        Some("Context"),
+        None,
+        None,
+    )?;
+    class.method(
+        "render_templates",
+        Binding::Instance,
+        parameters![
+            self,
+            context: "Context | None" = Null,
+            jinja_env: "jinja2.Environment | None" = Null,
+        ],
+        Some("BaseOperator"),
+        None,
+        None,
+    )?;
+    class.method(
+        "get_first_reschedule_date",
+        Binding::Instance,
+        parameters![
+            self,
+            context: "Context",
+        ],
+        Some("AwareDatetime | None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "get_previous_dagrun",
+        Binding::Instance,
+        parameters![
+            self,
+            state: "str | None" = Null,
+        ],
+        Some("DagRunProtocol | None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "update_dagrun_note",
+        Binding::Instance,
+        parameters![
+            self,
+            note: "str | None",
+        ],
+        Some("None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "get_previous_ti",
+        Binding::Instance,
+        parameters![
+            self,
+            state: "TaskInstanceState | None" = Null,
+            logical_date: "AwareDatetime | None" = Null,
+            map_index: "int" = MinusOne,
+        ],
+        Some("PreviousTIResponse | None"),
+        Some("\n        Return the previous task instance matching the given criteria.\n\n        Inside a loop, this is the task instance at the same iteration in the closest earlier Dag run\n        that reached that iteration, not that run's last iteration.\n        "),
+        None,
+    )?;
+    class.method(
+        "get_ti_count",
+        Binding::Static,
+        parameters![
+            dag_id: "str",
+            map_index: "int | None" = Null,
+            task_ids: "list[str] | None" = Null,
+            task_group_id: "str | None" = Null,
+            logical_dates: "list[AwareDatetime] | None" = Null,
+            run_ids: "list[str] | None" = Null,
+            states: "list[str] | None" = Null,
+        ],
+        Some("int"),
+        None,
+        None,
+    )?;
+    class.method(
+        "get_task_states",
+        Binding::Static,
+        parameters![
+            dag_id: "str",
+            map_index: "int | None" = Null,
+            task_ids: "list[str] | None" = Null,
+            task_group_id: "str | None" = Null,
+            logical_dates: "list[AwareDatetime] | None" = Null,
+            run_ids: "list[str] | None" = Null,
+        ],
+        Some("dict[str, Any]"),
+        None,
+        None,
+    )?;
+    class.method(
+        "get_dr_count",
+        Binding::Static,
+        parameters![
+            dag_id: "str",
+            logical_dates: "list[AwareDatetime] | None" = Null,
+            run_ids: "list[str] | None" = Null,
+            states: "list[str] | None" = Null,
+        ],
+        Some("int"),
+        None,
+        None,
+    )?;
+    class.method(
+        "get_dagrun_state",
+        Binding::Static,
+        parameters![
+            dag_id: "str",
+            run_id: "str",
+        ],
+        Some("str"),
+        None,
+        None,
+    )?;
+    class.method(
+        "get_dag",
+        Binding::Static,
+        parameters![dag_id: "str"],
+        Some("DagResult"),
+        None,
+        None,
+    )?;
+    class.register(&protocol)?;
+
+    let class = ClassNamespace::new(
+        module,
+        "TaskInstance",
+        "\n    Protocol for TaskInstance available during runtime.\n\n    This class provides the interface for interacting with TaskInstance attributes\n    and methods (like xcom_pull/push) within the Task SDK.\n    ",
+    )?;
+    class.register(&module.getattr("RuntimeTaskInstanceProtocol")?)?;
+
+    let class = ClassNamespace::new(
+        module,
+        "OutletEventAccessorProtocol",
+        "Protocol for managing access to a specific outlet event accessor.",
+    )?;
+    class.fields(&[
+        ("key", "BaseAssetUniqueKey"),
+        ("extra", "dict[str, JsonValue]"),
+        ("asset_alias_events", "list[AssetAliasEvent]"),
+        ("partition_keys", "set[str]"),
+    ])?;
+    class.method(
+        "__init__",
+        Binding::Instance,
+        parameters![
+            self;
+            key: "BaseAssetUniqueKey",
+            extra: "dict[str, JsonValue]",
+            asset_alias_events: "list[AssetAliasEvent]",
+            partition_keys: "set[str]" = Ellipsis,
+        ],
+        Some("None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "add",
+        Binding::Instance,
+        parameters![
+            self,
+            asset: "Asset",
+            extra: "dict[str, JsonValue] | None" = Null,
+        ],
+        Some("None"),
+        None,
+        None,
+    )?;
+    class.method(
+        "add_partitions",
+        Binding::Instance,
+        parameters![
+            self,
+            keys: "str | list[str]",
+        ],
+        Some("None"),
+        None,
+        None,
+    )?;
+    class.register(&protocol)?;
+
+    let class = ClassNamespace::new(
+        module,
+        "OutletEventAccessorsProtocol",
+        "Protocol for managing access to outlet event accessors.",
+    )?;
+    class.method(
+        "__iter__",
+        Binding::Instance,
+        parameters![self],
+        Some("Iterator[Asset | AssetAlias]"),
+        None,
+        None,
+    )?;
+    class.method(
+        "__len__",
+        Binding::Instance,
+        parameters![self],
+        Some("int"),
+        None,
+        None,
+    )?;
+    class.method(
+        "__getitem__",
+        Binding::Instance,
+        parameters![
+            self,
+            key: "Asset | AssetAlias | AssetRef",
+        ],
+        Some("OutletEventAccessorProtocol"),
+        None,
+        None,
+    )?;
+    class.register(&protocol)?;
+
+    module.setattr(
+        "__all__",
+        PyList::new(py, ["TaskInstance", "TaskInstanceKey"])?,
     )
 }
 

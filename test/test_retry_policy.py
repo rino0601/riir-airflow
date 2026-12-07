@@ -34,8 +34,9 @@ def test_retry_policy_contract(startup):
 
 import json
 import pickle
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, fields, replace
 from datetime import timedelta
+from inspect import signature
 
 import pytest
 from airflow import sdk
@@ -58,6 +59,16 @@ timeout = timedelta(minutes=2)
 assert RetryDecision.default() == RetryDecision()
 assert RetryDecision.fail("done") == RetryDecision(RetryAction.FAIL, reason="done")
 assert RetryDecision.retry(delay).retry_delay == delay
+assert [field.name for field in fields(RetryDecision)] == [
+    "action", "retry_delay", "reason", "max_reschedules", "reschedule_timeout"
+]
+assert replace(RetryDecision.retry(delay), reason="updated") == RetryDecision.retry(delay, "updated")
+assert pickle.loads(pickle.dumps(RetryAction.RESCHEDULE)) is RetryAction.RESCHEDULE
+
+class CustomDecision(RetryDecision):
+    pass
+
+assert type(CustomDecision.fail("custom")) is CustomDecision
 with pytest.raises(FrozenInstanceError):
     RetryDecision().reason = "cannot change"
 with pytest.raises(TypeError):
@@ -74,6 +85,7 @@ with pytest.raises(ValueError, match="dotted import path"):
     RetryRule("ValueError")
 with pytest.raises(ValueError, match="default cannot be RESCHEDULE"):
     ExceptionRetryPolicy([], default=RetryAction.RESCHEDULE)
+assert signature(ExceptionRetryPolicy).parameters["default"].default is RetryAction.DEFAULT
 
 exact = RetryRule(ValueError, action=RetryAction.FAIL, match_subclasses=False)
 rule = RetryRule(
@@ -106,6 +118,15 @@ assert encoded["rules"][1] == {
     "reschedule_timeout": 120.0,
 }
 assert ExceptionRetryPolicy.deserialize(encoded).evaluate(TimeoutError(), 1, 3) == (
+    policy.evaluate(TimeoutError(), 1, 3)
+)
+
+class CustomPolicy(ExceptionRetryPolicy):
+    pass
+
+restored = CustomPolicy.deserialize(encoded)
+assert type(restored) is CustomPolicy
+assert restored.evaluate(exception=TimeoutError(), try_number=1, max_tries=3) == (
     policy.evaluate(TimeoutError(), 1, 3)
 )
 assert pickle.loads(pickle.dumps(policy)).evaluate(ValueError(), 1, 3) == (

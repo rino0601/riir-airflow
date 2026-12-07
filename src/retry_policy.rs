@@ -4,7 +4,6 @@ use pyo3::exceptions::{
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PyString, PyTuple};
-use std::ffi::CStr;
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.retry_policy";
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
@@ -15,7 +14,7 @@ fn action<'py>(py: Python<'py>, name: &str) -> PyResult<Object<'py>> {
     module(py)?.getattr("RetryAction")?.getattr(name)
 }
 
-#[pyfunction(name = "_validate_bounds")]
+#[pyfunction]
 fn validate_bounds(instance: &Object<'_>) -> PyResult<()> {
     let py = instance.py();
     let selected = instance.getattr("action")?;
@@ -82,7 +81,7 @@ fn import_spec<'py>(spec: &Object<'py>, warning: &str) -> PyResult<Option<Object
     }
 }
 
-#[pyfunction(name = "_init_rule")]
+#[pyfunction]
 fn init_rule(rule: &Object<'_>) -> PyResult<()> {
     validate_bounds(rule)?;
     for spec in specs(rule)?.as_any().try_iter()? {
@@ -120,7 +119,7 @@ fn paths<'py>(rule: &Object<'py>) -> PyResult<Bound<'py, PyList>> {
     Ok(paths)
 }
 
-#[pyfunction(name = "_exception_path")]
+#[pyfunction]
 fn exception_path<'py>(rule: &Object<'py>) -> PyResult<Object<'py>> {
     let paths = paths(rule)?;
     if paths.len() == 1 {
@@ -129,7 +128,7 @@ fn exception_path<'py>(rule: &Object<'py>) -> PyResult<Object<'py>> {
     PyString::new(rule.py(), ",").call_method1("join", (paths,))
 }
 
-#[pyfunction(name = "_matches")]
+#[pyfunction]
 fn matches(rule: &Object<'_>, exc: &Object<'_>) -> PyResult<bool> {
     let py = rule.py();
     let cached = rule.getattr("_resolved_classes")?;
@@ -166,7 +165,7 @@ fn matches(rule: &Object<'_>, exc: &Object<'_>) -> PyResult<bool> {
     }
 }
 
-#[pyfunction(name = "_serialize_rule")]
+#[pyfunction]
 fn serialize_rule<'py>(rule: &Object<'py>) -> PyResult<Bound<'py, PyDict>> {
     let paths = paths(rule)?;
     let result = PyDict::new(rule.py());
@@ -195,7 +194,7 @@ fn serialize_rule<'py>(rule: &Object<'py>) -> PyResult<Bound<'py, PyDict>> {
     Ok(result)
 }
 
-#[pyfunction(name = "_deserialize_rule")]
+#[pyfunction]
 fn deserialize_rule<'py>(cls: &Object<'py>, data: &Object<'py>) -> PyResult<Object<'py>> {
     let py = cls.py();
     let kwargs = PyDict::new(py);
@@ -230,7 +229,7 @@ fn deserialize_rule<'py>(cls: &Object<'py>, data: &Object<'py>) -> PyResult<Obje
     cls.call((), Some(&kwargs))
 }
 
-#[pyfunction(name = "_unsupported_serialize")]
+#[pyfunction]
 fn unsupported_serialize(policy: &Object<'_>) -> PyResult<()> {
     Err(PyNotImplementedError::new_err(format!(
         "{} must implement serialize()",
@@ -242,7 +241,6 @@ fn type_name<'py>(value: &Object<'py>) -> PyResult<Object<'py>> {
     value.get_type().getattr("__name__")
 }
 
-#[pyfunction(name = "_init_exception_policy")]
 fn init_exception_policy(
     policy: &Object<'_>,
     rules: &Object<'_>,
@@ -257,7 +255,6 @@ fn init_exception_policy(
     policy.setattr("default", default)
 }
 
-#[pyfunction(name = "_evaluate_exception_policy")]
 fn evaluate_exception_policy<'py>(
     policy: &Object<'py>,
     exception: &Object<'py>,
@@ -289,7 +286,7 @@ fn evaluate_exception_policy<'py>(
     decision.call1((policy.getattr("default")?,))
 }
 
-#[pyfunction(name = "_serialize_exception_policy")]
+#[pyfunction]
 fn serialize_exception_policy<'py>(policy: &Object<'py>) -> PyResult<Bound<'py, PyDict>> {
     let py = policy.py();
     let rules = PyList::empty(py);
@@ -303,7 +300,7 @@ fn serialize_exception_policy<'py>(policy: &Object<'py>) -> PyResult<Bound<'py, 
     Ok(data)
 }
 
-#[pyfunction(name = "_deserialize_exception_policy")]
+#[pyfunction]
 fn deserialize_exception_policy<'py>(
     cls: &Object<'py>,
     data: &Object<'py>,
@@ -323,7 +320,7 @@ fn deserialize_exception_policy<'py>(
     cls.call((), Some(&kwargs))
 }
 
-#[pyfunction(name = "_init_chain")]
+#[pyfunction]
 fn init_chain(policy: &Object<'_>, policies: &Object<'_>) -> PyResult<()> {
     let py = policy.py();
     let base = module(py)?.getattr("RetryPolicy")?;
@@ -352,13 +349,13 @@ fn init_chain(policy: &Object<'_>, policies: &Object<'_>) -> PyResult<()> {
     policy.setattr("policies", policies)
 }
 
-#[pyfunction(name = "_evaluate_chain")]
+#[pyfunction(signature = (chain, exception, try_number, max_tries, context=None))]
 fn evaluate_chain<'py>(
     chain: &Object<'py>,
     exception: &Object<'py>,
     try_number: &Object<'py>,
     max_tries: &Object<'py>,
-    context: &Object<'py>,
+    context: Option<&Object<'py>>,
 ) -> PyResult<Object<'py>> {
     let py = chain.py();
     let default = action(py, "DEFAULT")?;
@@ -448,6 +445,360 @@ fn evaluate_chain<'py>(
     decision_cls.call((), Some(&kwargs))
 }
 
+#[pyfunction(signature = (cls, reason=None))]
+fn fail<'py>(cls: &Object<'py>, reason: Option<&Object<'py>>) -> PyResult<Object<'py>> {
+    make_decision(cls, "FAIL", &[("reason", reason)])
+}
+
+#[pyfunction(signature = (cls, delay=None, reason=None))]
+fn retry<'py>(
+    cls: &Object<'py>,
+    delay: Option<&Object<'py>>,
+    reason: Option<&Object<'py>>,
+) -> PyResult<Object<'py>> {
+    make_decision(cls, "RETRY", &[("retry_delay", delay), ("reason", reason)])
+}
+
+#[pyfunction(signature = (cls, delay=None, *, max_reschedules=None, reschedule_timeout=None, reason=None))]
+fn reschedule<'py>(
+    cls: &Object<'py>,
+    delay: Option<&Object<'py>>,
+    max_reschedules: Option<&Object<'py>>,
+    reschedule_timeout: Option<&Object<'py>>,
+    reason: Option<&Object<'py>>,
+) -> PyResult<Object<'py>> {
+    make_decision(
+        cls,
+        "RESCHEDULE",
+        &[
+            ("retry_delay", delay),
+            ("reason", reason),
+            ("max_reschedules", max_reschedules),
+            ("reschedule_timeout", reschedule_timeout),
+        ],
+    )
+}
+
+#[pyfunction]
+fn default<'py>(cls: &Object<'py>) -> PyResult<Object<'py>> {
+    make_decision(cls, "DEFAULT", &[])
+}
+
+fn make_decision<'py>(
+    cls: &Object<'py>,
+    selected: &str,
+    fields: &[(&str, Option<&Object<'py>>)],
+) -> PyResult<Object<'py>> {
+    let kwargs = PyDict::new(cls.py());
+    kwargs.set_item("action", action(cls.py(), selected)?)?;
+    for (name, value) in fields {
+        kwargs.set_item(name, value)?;
+    }
+    cls.call((), Some(&kwargs))
+}
+
+#[pyfunction(signature = (_instance, exception, try_number, max_tries, context=None))]
+fn evaluate_abstract(
+    _instance: &Object<'_>,
+    exception: &Object<'_>,
+    try_number: &Object<'_>,
+    max_tries: &Object<'_>,
+    context: Option<&Object<'_>>,
+) {
+    let _ = (exception, try_number, max_tries, context);
+}
+
+#[pyfunction]
+fn deserialize_abstract(_cls: &Object<'_>, data: &Object<'_>) -> PyResult<()> {
+    let _ = data;
+    Err(PyNotImplementedError::new_err(()))
+}
+
+// Retain the distinction between an omitted action and an explicit None.
+fn supplied_default<'py>(value: &Object<'py>) -> PyResult<Option<Object<'py>>> {
+    Ok(Some(value.clone()))
+}
+
+#[pyfunction(signature = (policy, rules, default=None))]
+fn init_exception(
+    policy: &Object<'_>,
+    rules: &Object<'_>,
+    #[pyo3(from_py_with = supplied_default)] default: Option<Object<'_>>,
+) -> PyResult<()> {
+    let default = match default {
+        Some(default) => default,
+        None => action(policy.py(), "DEFAULT")?,
+    };
+    init_exception_policy(policy, rules, &default)
+}
+
+#[pyfunction(signature = (policy, exception, try_number, max_tries, context=None))]
+fn evaluate_exception<'py>(
+    policy: &Object<'py>,
+    exception: &Object<'py>,
+    try_number: &Object<'py>,
+    max_tries: &Object<'py>,
+    context: Option<&Object<'py>>,
+) -> PyResult<Object<'py>> {
+    let _ = (try_number, max_tries, context);
+    evaluate_exception_policy(policy, exception)
+}
+
+fn exception_policy_init<'py>(
+    module: &Bound<'py, PyModule>,
+    functools: &Bound<'py, PyModule>,
+    default: &Object<'py>,
+) -> PyResult<Object<'py>> {
+    let py = module.py();
+    let init = functools.call_method1("partial", (wrap_pyfunction!(init_exception, module)?,))?;
+    let signature = py.import("inspect")?.call_method1("signature", (&init,))?;
+    let parameters = signature.getattr("parameters")?;
+    // The Rust callable uses None as its omitted-argument marker.
+    let options = PyDict::new(py);
+    options.set_item("default", default)?;
+    let default = parameters
+        .get_item("default")?
+        .call_method("replace", (), Some(&options))?;
+    let options = PyDict::new(py);
+    options.set_item(
+        "parameters",
+        PyTuple::new(
+            py,
+            [
+                parameters.get_item("policy")?,
+                parameters.get_item("rules")?,
+                default,
+            ],
+        )?,
+    )?;
+    init.setattr(
+        "__signature__",
+        signature.call_method("replace", (), Some(&options))?,
+    )?;
+    functools.call_method1("partialmethod", (init,))
+}
+
+fn namespace<'py>(py: Python<'py>, doc: &str) -> PyResult<Bound<'py, PyDict>> {
+    let ns = PyDict::new(py);
+    ns.set_item("__module__", MODULE_PATH)?;
+    ns.set_item("__doc__", doc)?;
+    Ok(ns)
+}
+
+fn fields(
+    namespace: &Bound<'_, PyDict>,
+    fields: &[(&str, &str, Option<Object<'_>>)],
+) -> PyResult<()> {
+    let annotations = PyDict::new(namespace.py());
+    for (name, annotation, default) in fields {
+        annotations.set_item(name, annotation)?;
+        if let Some(default) = default {
+            namespace.set_item(name, default)?;
+        }
+    }
+    namespace.set_item("__annotations__", annotations)
+}
+
+fn register_types(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
+    let builtins = py.import("builtins")?;
+    let class = py.get_type::<pyo3::types::PyType>();
+    let classmethod = builtins.getattr("classmethod")?;
+    let functools = py.import("functools")?;
+    let partialmethod = functools.getattr("partialmethod")?;
+    let dataclasses = py.import("dataclasses")?;
+    let dataclass = dataclasses.getattr("dataclass")?;
+    let abc = py.import("abc")?;
+    let empty_bases = PyTuple::empty(py);
+    let none = py.None().into_bound(py);
+
+    module.add(
+        "log",
+        py.import("logging")?
+            .call_method1("getLogger", (MODULE_PATH,))?,
+    )?;
+    module.add("timedelta", py.import("datetime")?.getattr("timedelta")?)?;
+    let exception_type = class.get_item(builtins.getattr("BaseException")?)?;
+    module.add(
+        "ExceptionSpec",
+        exception_type.bitor(builtins.getattr("str")?)?,
+    )?;
+
+    let enum_options = PyDict::new(py);
+    enum_options.set_item("module", MODULE_PATH)?;
+    let retry_action = py.import("enum")?.getattr("Enum")?.call(
+        (
+            "RetryAction",
+            [
+                ("RETRY", "retry"),
+                ("FAIL", "fail"),
+                ("DEFAULT", "default"),
+                ("RESCHEDULE", "reschedule"),
+            ]
+            .to_vec(),
+        ),
+        Some(&enum_options),
+    )?;
+    retry_action.setattr("__doc__", "What should happen after a failure.")?;
+    module.add("RetryAction", &retry_action)?;
+
+    let decision = namespace(py, "The result of evaluating a retry policy.")?;
+    fields(
+        &decision,
+        &[
+            (
+                "action",
+                "RetryAction",
+                Some(retry_action.getattr("DEFAULT")?),
+            ),
+            ("retry_delay", "timedelta | None", Some(none.clone())),
+            ("reason", "str | None", Some(none.clone())),
+            ("max_reschedules", "int | None", Some(none.clone())),
+            ("reschedule_timeout", "timedelta | None", Some(none.clone())),
+        ],
+    )?;
+    decision.set_item(
+        "__post_init__",
+        partialmethod.call1((wrap_pyfunction!(validate_bounds, module)?,))?,
+    )?;
+    for (name, function) in [
+        ("fail", wrap_pyfunction!(fail, module)?),
+        ("retry", wrap_pyfunction!(retry, module)?),
+        ("reschedule", wrap_pyfunction!(reschedule, module)?),
+        ("default", wrap_pyfunction!(default, module)?),
+    ] {
+        decision.set_item(name, classmethod.call1((function,))?)?;
+    }
+    let frozen = PyDict::new(py);
+    frozen.set_item("frozen", true)?;
+    let decision = class.call1(("RetryDecision", &empty_bases, decision))?;
+    module.add("RetryDecision", dataclass.call((decision,), Some(&frozen))?)?;
+
+    let rule = namespace(
+        py,
+        "Map an exception class or dotted import path to a retry action.",
+    )?;
+    let cache = PyDict::new(py);
+    cache.set_item("default", py.get_type::<PyAny>())?;
+    for flag in ["init", "repr", "compare"] {
+        cache.set_item(flag, false)?;
+    }
+    fields(
+        &rule,
+        &[
+            ("exception", "ExceptionSpec | list[ExceptionSpec]", None),
+            (
+                "action",
+                "RetryAction",
+                Some(retry_action.getattr("RETRY")?),
+            ),
+            ("retry_delay", "timedelta | None", Some(none.clone())),
+            ("reason", "str | None", Some(none.clone())),
+            ("match_subclasses", "bool", Some(builtins.getattr("True")?)),
+            ("max_reschedules", "int | None", Some(none.clone())),
+            ("reschedule_timeout", "timedelta | None", Some(none.clone())),
+            (
+                "_resolved_classes",
+                "list[type[BaseException]] | None | object",
+                Some(dataclasses.getattr("field")?.call((), Some(&cache))?),
+            ),
+        ],
+    )?;
+    for (name, function) in [
+        ("__post_init__", wrap_pyfunction!(init_rule, module)?),
+        ("matches", wrap_pyfunction!(matches, module)?),
+        ("serialize", wrap_pyfunction!(serialize_rule, module)?),
+    ] {
+        rule.set_item(name, partialmethod.call1((function,))?)?;
+    }
+    rule.set_item(
+        "exception_path",
+        builtins
+            .getattr("property")?
+            .call1((wrap_pyfunction!(exception_path, module)?,))?,
+    )?;
+    rule.set_item(
+        "deserialize",
+        classmethod.call1((wrap_pyfunction!(deserialize_rule, module)?,))?,
+    )?;
+    let rule = class.call1(("RetryRule", &empty_bases, rule))?;
+    module.add("RetryRule", dataclass.call1((rule,))?)?;
+
+    let policy = namespace(
+        py,
+        "Base class for custom retry policies evaluated in the task worker.",
+    )?;
+    let evaluate = functools
+        .getattr("partial")?
+        .call1((wrap_pyfunction!(evaluate_abstract, module)?,))?;
+    let evaluate = abc.getattr("abstractmethod")?.call1((evaluate,))?;
+    policy.set_item("evaluate", partialmethod.call1((evaluate,))?)?;
+    policy.set_item(
+        "serialize",
+        partialmethod.call1((wrap_pyfunction!(unsupported_serialize, module)?,))?,
+    )?;
+    policy.set_item(
+        "deserialize",
+        classmethod.call1((wrap_pyfunction!(deserialize_abstract, module)?,))?,
+    )?;
+    let policy = abc.getattr("ABCMeta")?.call1((
+        "RetryPolicy",
+        PyTuple::new(py, [abc.getattr("ABC")?])?,
+        policy,
+    ))?;
+    module.add("RetryPolicy", &policy)?;
+
+    let bases = PyTuple::new(py, [policy])?;
+    let exception_policy = namespace(py, "Use the first rule that matches the task exception.")?;
+    exception_policy.set_item(
+        "__init__",
+        exception_policy_init(module, &functools, &retry_action.getattr("DEFAULT")?)?,
+    )?;
+    for (name, function) in [
+        ("evaluate", wrap_pyfunction!(evaluate_exception, module)?),
+        (
+            "serialize",
+            wrap_pyfunction!(serialize_exception_policy, module)?,
+        ),
+    ] {
+        exception_policy.set_item(name, partialmethod.call1((function,))?)?;
+    }
+    exception_policy.set_item(
+        "deserialize",
+        classmethod.call1((wrap_pyfunction!(deserialize_exception_policy, module)?,))?,
+    )?;
+    module.add(
+        "ExceptionRetryPolicy",
+        class.call1(("ExceptionRetryPolicy", &bases, exception_policy))?,
+    )?;
+
+    let chain = namespace(
+        py,
+        "Consult policies in order until one returns a decision other than DEFAULT.",
+    )?;
+    for (name, function) in [
+        ("__init__", wrap_pyfunction!(init_chain, module)?),
+        ("evaluate", wrap_pyfunction!(evaluate_chain, module)?),
+    ] {
+        chain.set_item(name, partialmethod.call1((function,))?)?;
+    }
+    module.add(
+        "ChainRetryPolicy",
+        class.call1(("ChainRetryPolicy", &bases, chain))?,
+    )?;
+    module.add(
+        "__all__",
+        vec![
+            "ChainRetryPolicy",
+            "ExceptionRetryPolicy",
+            "RetryAction",
+            "RetryDecision",
+            "RetryPolicy",
+            "RetryRule",
+        ],
+    )
+}
+
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
     module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
@@ -456,24 +807,8 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add_function(wrap_pyfunction!(validate_bounds, module)?)?;
-    module.add_function(wrap_pyfunction!(init_rule, module)?)?;
-    module.add_function(wrap_pyfunction!(exception_path, module)?)?;
-    module.add_function(wrap_pyfunction!(matches, module)?)?;
-    module.add_function(wrap_pyfunction!(serialize_rule, module)?)?;
-    module.add_function(wrap_pyfunction!(deserialize_rule, module)?)?;
-    module.add_function(wrap_pyfunction!(unsupported_serialize, module)?)?;
-    module.add_function(wrap_pyfunction!(init_exception_policy, module)?)?;
-    module.add_function(wrap_pyfunction!(evaluate_exception_policy, module)?)?;
-    module.add_function(wrap_pyfunction!(serialize_exception_policy, module)?)?;
-    module.add_function(wrap_pyfunction!(deserialize_exception_policy, module)?)?;
-    module.add_function(wrap_pyfunction!(init_chain, module)?)?;
-    module.add_function(wrap_pyfunction!(evaluate_chain, module)?)?;
-    // Keep the Python data model and method binding for DAG and provider subclasses.
-    let declarations =
-        CStr::from_bytes_with_nul(concat!(include_str!("retry_policy/types.py"), "\0").as_bytes())
-            .expect("retry policy declarations contain no NUL bytes");
-    module.py().run(declarations, Some(&module.dict()), None)
+    // The loader installs the module in sys.modules before the dataclasses inspect it.
+    register_types(module)
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

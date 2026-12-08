@@ -69,6 +69,7 @@ def test_sdk_exception_contract(mode):
                 response = ErrorResponse(error="PERMISSION_DENIED", detail={"message": "denied"})
                 assert response.error is sdk.ErrorType.PERMISSION_DENIED
                 assert str(sdk.AirflowRuntimeError(response)) == "PERMISSION_DENIED: {'message': 'denied'}"
+                assert str(sdk.AirflowRuntimeError(error=response)) == "PERMISSION_DENIED: {'message': 'denied'}"
                 assert pickle.loads(pickle.dumps(response.error)) is sdk.ErrorType.PERMISSION_DENIED
 
                 inactive = sdk.AirflowInactiveAssetInInletOrOutletException(

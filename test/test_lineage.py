@@ -32,6 +32,7 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
             "-c",
             dedent("""
                 import importlib
+                import inspect
                 import pickle
                 import sys
                 import warnings
@@ -178,6 +179,43 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
                 assert len(collector.collected_assets.inputs) == 3
                 assert HookLineage().inputs is not HookLineage().inputs
                 assert pickle.loads(pickle.dumps(HookLineage())) == HookLineage()
+                if mode != "airflow":
+                    class FactoryOptions(dict):
+                        def keys(self):
+                            raise AssertionError("unexpected override of dict keyword expansion")
+
+                    from_dict_subclass = collector.create_asset(
+                        scheme="file", asset_kwargs=FactoryOptions(path="/tmp/data")
+                    )
+                    assert from_dict_subclass.uri == "file:///tmp/data"
+
+                    create_asset = inspect.signature(lineage.HookLineageCollector.create_asset)
+                    assert str(create_asset) == (
+                        "(self, *, scheme: 'str | None' = None, uri: 'str | None' = None, "
+                        "name: 'str | None' = None, group: 'str | None' = None, "
+                        "asset_kwargs: 'dict | None' = None, "
+                        "asset_extra: 'dict[str, JsonValue] | None' = None) -> 'Asset | None'"
+                    )
+                    signature = inspect.signature(collector.add_output_asset)
+                    assert list(signature.parameters) == [
+                        "context", "scheme", "uri", "name", "group", "asset_kwargs", "asset_extra"
+                    ]
+                    assert signature.parameters["scheme"].kind == (
+                        inspect.Parameter.POSITIONAL_OR_KEYWORD
+                    )
+                    assert str(inspect.signature(lineage.HookLineageReader)) == "(**kwargs)"
+                    noop = lineage.NoOpCollector()
+                    assert str(inspect.signature(noop.add_extra)) == "(*_, **__)"
+                    noop.add_extra("anything", unexpected="value", _collector="keyword")
+                    assert not noop.has_collected
+                    assert noop.collected_assets == HookLineage()
+
+                    cached = get_hook_lineage_collector()
+                    get_hook_lineage_collector.cache_clear()
+                    replacement = get_hook_lineage_collector()
+                    assert type(replacement) is type(cached)
+                    assert replacement is not cached
+                    assert get_hook_lineage_collector() is replacement
             """),
             mode,
             str(reader_enabled),

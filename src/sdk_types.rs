@@ -90,6 +90,20 @@ struct SdkMethod {
     function: Option<Py<PyAny>>,
 }
 
+pub(crate) fn native_method<'py>(
+    signature: &Bound<'py, PyAny>,
+    function: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let method = Bound::new(
+        signature.py(),
+        SdkMethod {
+            function: function.map(Bound::unbind),
+        },
+    )?;
+    method.setattr("__signature__", signature)?;
+    Ok(method.into_any())
+}
+
 #[pymethods]
 impl SdkMethod {
     fn __get__<'py>(
@@ -275,12 +289,7 @@ impl<'py> ClassNamespace<'py> {
         let signature = inspect
             .getattr("Signature")?
             .call((parameter_list,), Some(&options))?;
-        let method = Bound::new(
-            py,
-            SdkMethod {
-                function: function.map(Bound::unbind),
-            },
-        )?;
+        let method = native_method(&signature, function)?;
         let qualified_name = format!("{}.{name}", self.name);
         method.setattr("__name__", name)?;
         method.setattr("__qualname__", qualified_name)?;
@@ -288,8 +297,6 @@ impl<'py> ClassNamespace<'py> {
         method.setattr("__doc__", doc)?;
         method.setattr("__annotations__", annotations)?;
         method.setattr("__globals__", self.module.dict())?;
-        method.setattr("__signature__", signature)?;
-        let method = method.into_any();
         let builtins = py.import("builtins")?;
         let descriptor = match binding {
             Binding::Instance => method,

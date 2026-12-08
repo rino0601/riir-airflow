@@ -41,6 +41,7 @@ def test_asset_declaration_and_schedule(tmp_path, mode):
             "-c",
             dedent(
                 """
+                import inspect
                 import os
                 import pickle
                 import sys
@@ -73,9 +74,15 @@ def test_asset_declaration_and_schedule(tmp_path, mode):
                     assert Asset is PreloadedAsset
                 assert asset is package_decorator
                 assert Metadata is PackageMetadata
+                assert tuple(inspect.signature(Asset).parameters) == (
+                    "name", "uri", "group", "extra", "watchers", "access_control",
+                )
+                assert tuple(inspect.signature(Asset.ref).parameters) == ("name", "uri")
 
-                with pytest.warns(UserWarning, match="should not contain a password"):
+                with pytest.warns(UserWarning, match="should not contain a password") as warnings:
                     source = Asset("source", "FILE://user:secret@host/data///?z=2&a=1#ignore")
+                if mode == "riir":
+                    assert warnings[0].filename == "<string>"
                 assert os.fspath(source) == "file://host/data?a=1&z=2"
                 assert source.normalized_uri == source.uri
                 assert Asset(uri="x-custom://host/path/#keep").uri == "x-custom://host/path/#keep"

@@ -186,6 +186,7 @@ print(
 def test_airflow_timetable_contract():
     report = _child(
         """
+import inspect
 import json
 
 import riir_airflow.scheduler
@@ -204,12 +205,15 @@ DEFAULTS = {
 }
 
 
-class CustomTimetable(BaseTimetable):
-    active_runs_limit = 2
-    asset_gated = True
-
+class ValidationMixin:
     def validate(self):
         self.validated = True
+        return super().validate()
+
+
+class CustomTimetable(ValidationMixin, BaseTimetable):
+    active_runs_limit = 2
+    asset_gated = True
 
 
 custom = CustomTimetable()
@@ -225,8 +229,12 @@ print(
                 getattr(BaseTimetable, name) is value
                 and getattr(BaseTimetable(), name) is value
                 for name, value in DEFAULTS.items()
-            )
-            and BaseTimetable().validate() is None,
+            ),
+            "default_validation": BaseTimetable().validate() is None
+            and BaseTimetable.validate(custom) is None
+            and BaseTimetable.validate(self=custom) is None
+            and str(inspect.signature(BaseTimetable.validate)) == "(self)"
+            and str(inspect.signature(BaseTimetable().validate)) == "()",
             "subclass_override": custom.active_runs_limit == 2
             and custom.asset_gated is True
             and custom.can_be_scheduled is False

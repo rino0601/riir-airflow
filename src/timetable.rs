@@ -3,6 +3,8 @@ use std::sync::OnceLock;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule, PyTuple};
 
+use crate::sdk_types::native_method;
+
 pub mod assets;
 pub mod core;
 pub mod interval;
@@ -22,6 +24,7 @@ fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(attrs)
 }
 
+// The core Timetable protocol still uses this callback.
 #[pyfunction]
 fn _validate(_instance: &Bound<'_, PyAny>) {}
 
@@ -39,10 +42,16 @@ fn create_class<'py>(
     attrs.update(defaults(py)?.as_mapping())?;
     attrs.set_item("asset_condition", py.None())?;
 
-    module.add_function(wrap_pyfunction!(_validate, module)?)?;
-    let validate = py.eval(c"lambda self: _validate(self)", Some(&module.dict()), None)?;
+    let inspect = py.import("inspect")?;
+    let parameter = inspect.getattr("Parameter")?;
+    let receiver = parameter.call1(("self", parameter.getattr("POSITIONAL_OR_KEYWORD")?))?;
+    let signature = inspect.getattr("Signature")?.call1(((receiver,),))?;
+    let validate = native_method(&signature, None)?;
     validate.setattr("__name__", "validate")?;
     validate.setattr("__qualname__", "BaseTimetable.validate")?;
+    validate.setattr("__module__", MODULE_PATH)?;
+    validate.setattr("__globals__", module.dict())?;
+    validate.setattr("__annotations__", PyDict::new(py))?;
     validate.setattr("__doc__", "Validate the timetable is correctly specified.")?;
     attrs.set_item("validate", validate)?;
 

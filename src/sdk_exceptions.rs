@@ -323,13 +323,10 @@ fn init_base<'py>(
 }
 
 #[pyfunction(name = "__init__")]
-fn _runtime_error_init<'py>(
-    error: &Bound<'py, PyAny>,
-    response: &Bound<'py, PyAny>,
-) -> PyResult<()> {
-    error.setattr("error", response)?;
-    let message = _runtime_message(response)?;
-    init_base(error, "AirflowRuntimeError", (message,))
+fn _runtime_error_init<'py>(slf: &Bound<'py, PyAny>, error: &Bound<'py, PyAny>) -> PyResult<()> {
+    slf.setattr("error", error)?;
+    let message = _runtime_message(error)?;
+    init_base(slf, "AirflowRuntimeError", (message,))
 }
 
 #[pyfunction(name = "__init__")]

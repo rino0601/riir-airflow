@@ -1,8 +1,9 @@
 use std::sync::OnceLock;
 
-use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyCFunction, PyDict, PyList, PyModule, PyString, PyTuple};
+use pyo3::pyclass::{PyTraverseError, PyVisit};
+use pyo3::types::{PyCFunction, PyDict, PyList, PyModule, PyString, PyTuple, PyType};
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.xcom";
 
@@ -148,7 +149,9 @@ fn decode_ignore(bytes: &[u8]) -> String {
     }
 }
 
-#[pyfunction]
+/// Build a byte-limited storage path for the given XCom key.
+#[pyfunction(name = "build_path")]
+#[pyo3(signature = (slf, /, prefix, key, *, suffix = "", max_length = 1024), text_signature = "(self, prefix, key, *, suffix='', max_length=1024)")]
 fn coordinate_build_path(
     slf: &Bound<'_, PyAny>,
     prefix: &str,
@@ -1031,6 +1034,51 @@ fn protocol<'py>(
         .call1((name, (base,), namespace))
 }
 
+#[pyclass(dict, module = "airflow.sdk.bases.xcom")]
+struct CoordinatePathMethod {
+    function: Py<PyCFunction>,
+}
+
+#[pymethods]
+impl CoordinatePathMethod {
+    fn __get__<'py>(
+        slf: &Bound<'py, Self>,
+        instance: Option<&Bound<'py, PyAny>>,
+        _owner: Option<&Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        match instance {
+            Some(instance) => slf
+                .py()
+                .import("types")?
+                .getattr("MethodType")?
+                .call1((slf, instance)),
+            None => Ok(slf.as_any().clone()),
+        }
+    }
+
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __call__<'py>(
+        &self,
+        args: &Bound<'py, PyTuple>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let function = self.function.bind(args.py());
+        if let Some(kwargs) = kwargs
+            && let Some(receiver) = kwargs.get_item("self")?
+        {
+            if !args.is_empty() {
+                return Err(PyTypeError::new_err(
+                    "build_path() got multiple values for argument 'self'",
+                ));
+            }
+            let kwargs = kwargs.copy()?;
+            kwargs.del_item("self")?;
+            return function.call((receiver,), Some(&kwargs));
+        }
+        function.call(args, kwargs)
+    }
+}
+
 fn coordinate_class<'py>(
     py: Python<'py>,
     module: &Bound<'py, PyModule>,
@@ -1065,21 +1113,15 @@ fn coordinate_class<'py>(
         )?;
     }
 
-    let globals = PyDict::new(py);
-    globals.set_item("__builtins__", py.import("builtins")?)?;
-    globals.set_item(
-        "_build_path_impl",
-        wrap_pyfunction!(coordinate_build_path, module)?,
+    let function = wrap_pyfunction!(coordinate_build_path, module)?;
+    let build_path = Bound::new(
+        py,
+        CoordinatePathMethod {
+            function: function.clone().unbind(),
+        },
     )?;
-    let locals = PyDict::new(py);
-    py.run(
-        c"def build_path(self, prefix, key, *, suffix='', max_length=1024):\n    return _build_path_impl(self, prefix, key, suffix, max_length)\n",
-        Some(&globals),
-        Some(&locals),
-    )?;
-    let build_path = locals
-        .get_item("build_path")?
-        .expect("build_path was defined");
+    build_path.setattr("__name__", "build_path")?;
+    build_path.setattr("__wrapped__", function)?;
     build_path.setattr("__module__", MODULE_PATH)?;
     build_path.setattr("__qualname__", "XComCoordinate.build_path")?;
     build_path.setattr(
@@ -1095,6 +1137,151 @@ fn coordinate_class<'py>(
     class.setattr("__module__", MODULE_PATH)?;
     class.setattr("__qualname__", "XComCoordinate")?;
     Ok(class)
+}
+
+// Use a stateless async context decorator to produce a Python coroutine that
+// awaits in the calling task. Rust drives the sequence of XCom operations.
+fn async_decorator(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    let contextlib = py.import("contextlib")?;
+    let bases = (
+        contextlib.getattr("AsyncContextDecorator")?,
+        contextlib.getattr("nullcontext")?,
+    );
+    py.get_type::<PyType>()
+        .call1(("_XComAsyncContext", bases, PyDict::new(py)))?
+        .call0()
+}
+
+#[pyclass(module = "airflow.sdk.bases.xcom")]
+struct XComAwait {
+    await_value: Py<PyAny>,
+    result: Option<Py<PyAny>>,
+    pending: Option<(Py<PyAny>, Py<PyAny>)>,
+}
+
+#[pymethods]
+impl XComAwait {
+    fn __await__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    fn __iter__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.send(py.None().bind(py))
+    }
+
+    fn send(&mut self, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let args = PyTuple::new(value.py(), [value])?;
+        self.advance("send", &args)
+    }
+
+    #[pyo3(signature = (*args))]
+    fn throw(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
+        self.advance("throw", args)
+    }
+
+    fn close(&mut self, py: Python<'_>) -> PyResult<()> {
+        self.result = None;
+        if let Some((pending, _)) = self.pending.take() {
+            pending.bind(py).call_method0("close")?;
+        }
+        Ok(())
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.await_value)?;
+        visit.call(&self.result)?;
+        if let Some((pending, resume)) = &self.pending {
+            visit.call(pending)?;
+            visit.call(resume)?;
+        }
+        Ok(())
+    }
+
+    fn __clear__(&mut self) {
+        self.result = None;
+        self.pending = None;
+    }
+}
+
+impl XComAwait {
+    fn accept_step(&mut self, result: Bound<'_, PyAny>) -> PyResult<()> {
+        let py = result.py();
+        let (value, resume): (Py<PyAny>, Option<Py<PyAny>>) = result.extract()?;
+        if let Some(resume) = resume {
+            // Python performs the await, including generator-based coroutines
+            // and forwarding exceptions into the underlying await iterator.
+            let pending = self.await_value.bind(py).call1(((value,),))?;
+            self.pending = Some((pending.unbind(), resume));
+        } else {
+            self.result = Some(value);
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, mut method: &str, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
+        let py = args.py();
+        let mut args = args.clone();
+        while let Some((pending, resume)) = self.pending.take() {
+            match pending.bind(py).call_method1(method, &args) {
+                Ok(yielded) => {
+                    self.pending = Some((pending, resume));
+                    return Ok(yielded.unbind());
+                }
+                Err(error) if error.is_instance_of::<PyStopIteration>(py) => {
+                    let value = error.value(py).getattr("value")?;
+                    let step = resume.bind(py).call1((value,)).map_err(|error| {
+                        if error.is_instance_of::<PyStopIteration>(py) {
+                            // An exception from a continuation is not an await result.
+                            let runtime_error =
+                                PyRuntimeError::new_err("coroutine raised StopIteration");
+                            runtime_error.set_cause(py, Some(error));
+                            runtime_error
+                        } else {
+                            error
+                        }
+                    })?;
+                    self.accept_step(step)?;
+                    method = "send";
+                    args = PyTuple::new(py, [py.None()])?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(PyStopIteration::new_err((self
+            .result
+            .take()
+            .unwrap_or_else(|| py.None()),)))
+    }
+}
+
+fn async_xcom_method<'py>(
+    decorate: &Bound<'py, PyAny>,
+    await_value: &Bound<'py, PyAny>,
+    start: Bound<'py, PyCFunction>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = start.py();
+    let start_step = start.clone().unbind();
+    let await_value = await_value.clone().unbind();
+    let call = PyCFunction::new_closure(py, None, None, move |args, kwargs| {
+        let mut pending = XComAwait {
+            await_value: await_value.clone_ref(args.py()),
+            result: None,
+            pending: None,
+        };
+        pending.accept_step(start_step.bind(args.py()).call(args, kwargs)?)?;
+        Bound::new(args.py(), pending).map(Bound::unbind)
+    })?;
+    let method = decorate.call1((call,))?;
+    let name: String = start.getattr("__name__")?.extract()?;
+    method.setattr("__name__", &name)?;
+    method.setattr("__qualname__", format!("BaseXCom.{name}"))?;
+    method.setattr("__module__", MODULE_PATH)?;
+    method.setattr("__wrapped__", start)?;
+    Ok(method)
 }
 
 fn base_xcom_class<'py>(
@@ -1113,31 +1300,18 @@ fn base_xcom_class<'py>(
     let builtins = py.import("builtins")?;
     let classmethod = builtins.getattr("classmethod")?;
     let staticmethod = builtins.getattr("staticmethod")?;
-    let async_namespace = PyDict::new(py);
-    py.run(
-        c"def wrap(start):
-    async def method(*args, **kwargs):
-        value, resume = start(*args, **kwargs)
-        while resume is not None:
-            value, resume = resume(await value)
-        return value
-    method.__name__ = start.__name__
-    method.__qualname__ = 'BaseXCom.' + start.__name__
-    method.__module__ = start.__module__
-    method.__wrapped__ = start
-    return method
-",
-        Some(&async_namespace),
-        None,
-    )?;
-    let wrap = async_namespace
-        .get_item("wrap")?
-        .expect("async wrapper was defined");
+    let decorate = async_decorator(py)?;
+    let first_item = py.import("operator")?.getattr("itemgetter")?.call1((0,))?;
+    let await_value = decorate.call1((first_item,))?;
     macro_rules! async_method {
         ($name:literal, $function:ident) => {
             namespace.set_item(
                 $name,
-                classmethod.call1((wrap.call1((wrap_pyfunction!($function, module)?,))?,))?,
+                classmethod.call1((async_xcom_method(
+                    &decorate,
+                    &await_value,
+                    wrap_pyfunction!($function, module)?,
+                )?,))?,
             )?;
         };
     }

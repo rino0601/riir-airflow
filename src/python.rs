@@ -27,6 +27,7 @@ use crate::sdk_types;
 use crate::state;
 use crate::timetable;
 use crate::triggers;
+use crate::variable;
 use crate::wait_policy;
 use crate::window;
 use crate::xcom;
@@ -214,6 +215,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Imported providers and serializers may already hold these classes.
     if !loaded_modules.contains(triggers::MODULE_PATH)? {
         modules.set_item(triggers::MODULE_PATH, triggers::module(py)?)?;
+    }
+    // A provider may already hold the upstream Variable type.
+    if !loaded_modules.contains(variable::MODULE_PATH)? {
+        modules.set_item(variable::MODULE_PATH, variable::module(py)?)?;
     }
     // A configured backend may already subclass the upstream base.
     if !loaded_modules.contains(xcom::MODULE_PATH)? {

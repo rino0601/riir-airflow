@@ -139,3 +139,89 @@ assert settings.get_dagbag_import_timeout("default.py") == 23.0
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("preload", [False, True], ids=["fresh", "preloaded"])
+def test_native_policy_module_supports_a_public_plugin_manager(tmp_path, preload):
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import importlib
+import sys
+from types import SimpleNamespace
+
+import pluggy
+
+if sys.argv[1] == "preloaded":
+    from airflow import policies as upstream
+else:
+    upstream = None
+
+import riir_airflow.scheduler
+import airflow
+from airflow import policies
+
+assert policies is airflow.policies
+assert policies is sys.modules["airflow.policies"]
+assert policies is importlib.import_module("airflow.policies")
+assert policies is not upstream
+
+pm = pluggy.PluginManager("airflow.policy")
+pm.add_hookspecs(policies)
+pm.register(policies.DefaultPolicy)
+
+class Plugin:
+    @staticmethod
+    @policies.hookimpl
+    def task_instance_mutation_hook(task_instance, dag_run):
+        task_instance.plugin_run = dag_run
+
+    @staticmethod
+    @policies.hookimpl
+    def get_dagbag_import_timeout(dag_file_path):
+        if dag_file_path == "plugin.py":
+            return 17
+
+pm.register(Plugin)
+
+def mutate(instance, run=None):
+    instance.local_run = run
+
+def timeout(path):
+    if path == "local.py":
+        return 0
+
+assert policies.make_plugin_from_local_settings(
+    pm,
+    SimpleNamespace(task_instance_mutation_hook=mutate, get_dagbag_import_timeout=timeout),
+    {"task_instance_mutation_hook", "get_dagbag_import_timeout"},
+) == {"task_instance_mutation_hook", "get_dagbag_import_timeout"}
+
+instance, run = SimpleNamespace(), object()
+assert pm.hook.task_instance_mutation_hook(task_instance=instance, dag_run=run) == []
+assert instance.local_run is instance.plugin_run is run
+assert pm.hook.get_dagbag_import_timeout(dag_file_path="local.py") == 0
+assert pm.hook.get_dagbag_import_timeout(dag_file_path="plugin.py") == 17
+assert pm.hook.get_dagbag_import_timeout(dag_file_path="default.py") == 23.0
+assert pm.hook.get_airflow_context_vars(context={}) == {}
+
+if upstream is not None:
+    original_pm = pluggy.PluginManager("airflow.policy")
+    original_pm.add_hookspecs(upstream)
+    original_pm.register(upstream.DefaultPolicy)
+    assert original_pm.hook.get_dagbag_import_timeout(dag_file_path="local.py") == 23.0
+""",
+            "preloaded" if preload else "fresh",
+        ],
+        env={
+            **os.environ,
+            "AIRFLOW_HOME": str(tmp_path),
+            "AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT": "23",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -2203,8 +2203,10 @@ source = { editable = "." }
 dependencies = [
     { name = "a2wsgi" },
     { name = "apache-airflow" },
+    { name = "pluggy" },
     { name = "starlette" },
     { name = "uvicorn", extra = ["standard"] },
+    { name = "wrapt" },
 ]
 
 [package.dev-dependencies]
@@ -2220,8 +2222,10 @@ dev = [
 requires-dist = [
     { name = "a2wsgi", specifier = ">=1.10.10" },
     { name = "apache-airflow", specifier = ">=3.4" },
+    { name = "pluggy", specifier = ">=1.7,<2" },
     { name = "starlette", specifier = ">=1.10.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
+    { name = "wrapt", specifier = ">=1.16,<3" },
 ]
 
 [package.metadata.requires-dev]

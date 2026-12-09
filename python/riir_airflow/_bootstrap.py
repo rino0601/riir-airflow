@@ -51,6 +51,24 @@ class _ReplacementLoader:
         return self.modules[spec.name]
 
     def exec_module(self, module):
+        self.initialize(module)
+
+    def initialize(self, module, original=None):
+        initialize = vars(module).get("_riir_exec_module_with_upstream")
+        if initialize is not None:
+            if original is None:
+                parent = sys.modules[module.__name__.rpartition(".")[0]]
+                spec = importlib.machinery.PathFinder.find_spec(
+                    module.__name__, parent.__path__
+                )
+                if spec is None or spec.loader is None:
+                    raise ImportError(f"Cannot load upstream {module.__name__}")
+                # Keep the replacement visible during Airflow package initialization.
+                original = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(original)
+            initialize(module, original)
+            del module._riir_exec_module_with_upstream
+
         # Load upstream base classes with the replacement finder already active.
         initialize = vars(module).get("_riir_exec_module")
         if initialize is not None:
@@ -64,14 +82,17 @@ def _install(path: str, module: ModuleType, loader: _ReplacementLoader) -> None:
         raise ValueError(f"not a nested Airflow module path: {path}")
     parent = importlib.import_module(parent_name)
     original = sys.modules.get(path)
-    if original is None and "_riir_exec_module" in vars(module):
+    if original is None and any(
+        initializer in vars(module)
+        for initializer in ("_riir_exec_module", "_riir_exec_module_with_upstream")
+    ):
         importlib.import_module(path)
         return
     if original is not module:
         _invalidate_caches(path, original)
     sys.modules[path] = module
     setattr(parent, name, module)
-    loader.exec_module(module)
+    loader.initialize(module, original)
 
 
 def _invalidate_caches(path: str, original: ModuleType | None) -> None:

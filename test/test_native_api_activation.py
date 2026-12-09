@@ -986,11 +986,20 @@ class CustomSchedule(sdk.AssetTriggeredTimetable):
 
 custom = CustomSchedule(left)
 assert custom.batch_asset_events
+assert sdk.AssetTriggeredTimetable.validate(self=custom) is None
 with pytest.raises(AirflowTimetableInvalid, match="custom batching rule"):
     attrs.evolve(custom, batch_asset_events=False).validate()
 
 assert not sdk.PartitionedAssetTimetable(left).batch_asset_events
 assert sdk.PartitionedAssetTimetable(left & right).batch_asset_events
+
+class CustomPartitionedSchedule(sdk.PartitionedAssetTimetable, CustomSchedule):
+    pass
+
+assert CustomPartitionedSchedule(left).batch_asset_events
+with pytest.raises(AirflowTimetableInvalid, match="custom batching rule"):
+    CustomPartitionedSchedule(left, batch_asset_events=False).validate()
+
 rollup = sdk.RollupMapper(upstream_mapper=sdk.StartOfDayMapper(), window=sdk.DayWindow())
 for mapper_options in (
     {"default_partition_mapper": rollup}, {"partition_mapper_config": {left: rollup}},

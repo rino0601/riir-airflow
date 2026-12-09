@@ -1,0 +1,111 @@
+import asyncio
+import inspect
+import multiprocessing
+import os
+import pickle
+
+import pytest
+
+if os.environ.get("VARIABLE_PROBE_NATIVE") == "True":
+    import riir_airflow.scheduler  # noqa: F401
+
+from airflow.providers.common.compat.sdk import Variable as ProviderVariable
+from airflow.sdk import DAG, Variable, get_current_context, task
+from airflow.sdk.definitions.variable import Variable as ModuleVariable
+from airflow.sdk.exceptions import (
+    AirflowRuntimeError,
+    AirflowSecretsBackendAccessDenied,
+    ErrorType,
+)
+from variable_secrets import waiting_lookup
+
+PREFIX = "variable_probe_db_"
+KEY = PREFIX + "key"
+
+
+with DAG("variable_probe", schedule=None) as dag:
+
+    @task
+    def verify_variable():
+        assert Variable is ModuleVariable is ProviderVariable
+        record = Variable(KEY, "initial", "description")
+        assert pickle.loads(pickle.dumps(record)) == record
+        assert (record.key, record.value, record.description) == (
+            KEY,
+            "initial",
+            "description",
+        )
+
+        assert Variable.get("variable_probe_env", deserialize_json=True) == {
+            "source": "environment"
+        }
+        assert "variable_probe_env" not in Variable.keys("variable_probe_env")
+        assert Variable.get("variable_probe_missing", default=None) is None
+        missing_default = inspect.signature(Variable.get).parameters["default"].default
+        with pytest.raises(AirflowRuntimeError) as error:
+            Variable.get("variable_probe_missing", default=missing_default)
+        assert error.value.error.error == ErrorType.VARIABLE_NOT_FOUND
+        assert Variable.get("variable_probe_fallback") == "fallback backend"
+        with pytest.raises(
+            AirflowSecretsBackendAccessDenied, match="denied by variable probe"
+        ):
+            Variable.get("variable_probe_denied", default="default")
+
+        keys = Variable.keys(PREFIX)
+        assert (
+            Variable.set(KEY, {"count": 1}, "description", serialize_json=True) is None
+        )
+        assert list(keys) == [KEY]
+        assert Variable.get(KEY) == '{\n  "count": 1\n}'
+        assert Variable.get(KEY, deserialize_json=True) == {"count": 1}
+
+        async def use_async():
+            context = get_current_context()
+            assert await Variable.aget("variable_probe_fallback") == "fallback backend"
+            with pytest.raises(
+                AirflowSecretsBackendAccessDenied, match="denied by variable probe"
+            ):
+                await Variable.aget("variable_probe_denied", default="default")
+
+            entered = asyncio.Event()
+
+            async def wait_for_variable():
+                token = waiting_lookup.set((asyncio.current_task(), context, entered))
+                try:
+                    return await Variable.aget("variable_probe_wait")
+                finally:
+                    waiting_lookup.reset(token)
+
+            waiting = asyncio.create_task(wait_for_variable())
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+
+            pending = Variable.aget(KEY, deserialize_json=True)
+            assert inspect.iscoroutine(pending)
+            assert await pending == {"count": 1}
+            assert await Variable.aset(KEY, {"count": 2}, serialize_json=True) is None
+            assert await Variable.aget(KEY, deserialize_json=True) == {"count": 2}
+            assert await Variable.akeys(PREFIX) == [KEY]
+            assert get_current_context() is context
+            assert context["var"]["json"].get(KEY) == {"count": 2}
+            assert context["var"]["value"].get(KEY) == '{\n  "count": 2\n}'
+            assert await Variable.adelete(KEY) is None
+            assert await Variable.aget(KEY, default=None) is None
+            assert await Variable.akeys(PREFIX) == []
+
+        asyncio.run(use_async())
+        assert list(keys) == [KEY]
+        Variable.set(KEY, "plain")
+        assert Variable.get(KEY) == "plain"
+        assert Variable.delete(KEY) is None
+        assert Variable.get(KEY, default="fallback") == "fallback"
+
+    verify_variable()
+
+
+if __name__ == "__main__":
+    multiprocessing.set_start_method("spawn")
+    result = dag.test(use_executor=True)
+    assert result.state == "success", result.state

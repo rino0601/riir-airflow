@@ -1,9 +1,10 @@
 use std::sync::OnceLock;
 
-use pyo3::exceptions::{PyRuntimeError, PyStopIteration, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::pyclass::{PyTraverseError, PyVisit};
-use pyo3::types::{PyCFunction, PyDict, PyList, PyModule, PyString, PyTuple, PyType};
+use pyo3::types::{PyCFunction, PyDict, PyList, PyModule, PyString, PyTuple};
+
+use crate::python_await::{AsyncMethods, AsyncStep, continue_with};
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.xcom";
 
@@ -296,21 +297,6 @@ fn find_own_coordinate(
 fn send_comms_message(py: Python<'_>, msg: &Bound<'_, PyAny>) -> PyResult<()> {
     supervisor_comms(py)?.call_method1("send", (msg,))?;
     Ok(())
-}
-
-// The Python coroutine awaits each step in the caller's task. Rust selects
-// the operation and its continuation, while asyncio handles cancellation and context.
-type AsyncStep<'py> = (Bound<'py, PyAny>, Option<Bound<'py, PyCFunction>>);
-
-fn continue_with<'py>(
-    pending: Bound<'py, PyAny>,
-    resume: impl for<'a> Fn(&Bound<'a, PyTuple>) -> PyResult<AsyncStep<'a>> + Send + Sync + 'static,
-) -> PyResult<AsyncStep<'py>> {
-    let continuation = PyCFunction::new_closure(pending.py(), None, None, move |args, _| {
-        let (value, next) = resume(args)?;
-        PyResult::Ok((value.unbind(), next.map(Bound::unbind)))
-    })?;
-    Ok((pending, Some(continuation)))
 }
 
 fn discard_result<'py>(args: &Bound<'py, PyTuple>) -> PyResult<AsyncStep<'py>> {
@@ -1139,151 +1125,6 @@ fn coordinate_class<'py>(
     Ok(class)
 }
 
-// Use a stateless async context decorator to produce a Python coroutine that
-// awaits in the calling task. Rust drives the sequence of XCom operations.
-fn async_decorator(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    let contextlib = py.import("contextlib")?;
-    let bases = (
-        contextlib.getattr("AsyncContextDecorator")?,
-        contextlib.getattr("nullcontext")?,
-    );
-    py.get_type::<PyType>()
-        .call1(("_XComAsyncContext", bases, PyDict::new(py)))?
-        .call0()
-}
-
-#[pyclass(module = "airflow.sdk.bases.xcom")]
-struct XComAwait {
-    await_value: Py<PyAny>,
-    result: Option<Py<PyAny>>,
-    pending: Option<(Py<PyAny>, Py<PyAny>)>,
-}
-
-#[pymethods]
-impl XComAwait {
-    fn __await__(slf: Py<Self>) -> Py<Self> {
-        slf
-    }
-
-    fn __iter__(slf: Py<Self>) -> Py<Self> {
-        slf
-    }
-
-    fn __next__(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.send(py.None().bind(py))
-    }
-
-    fn send(&mut self, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        let args = PyTuple::new(value.py(), [value])?;
-        self.advance("send", &args)
-    }
-
-    #[pyo3(signature = (*args))]
-    fn throw(&mut self, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
-        self.advance("throw", args)
-    }
-
-    fn close(&mut self, py: Python<'_>) -> PyResult<()> {
-        self.result = None;
-        if let Some((pending, _)) = self.pending.take() {
-            pending.bind(py).call_method0("close")?;
-        }
-        Ok(())
-    }
-
-    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
-        visit.call(&self.await_value)?;
-        visit.call(&self.result)?;
-        if let Some((pending, resume)) = &self.pending {
-            visit.call(pending)?;
-            visit.call(resume)?;
-        }
-        Ok(())
-    }
-
-    fn __clear__(&mut self) {
-        self.result = None;
-        self.pending = None;
-    }
-}
-
-impl XComAwait {
-    fn accept_step(&mut self, result: Bound<'_, PyAny>) -> PyResult<()> {
-        let py = result.py();
-        let (value, resume): (Py<PyAny>, Option<Py<PyAny>>) = result.extract()?;
-        if let Some(resume) = resume {
-            // Python performs the await, including generator-based coroutines
-            // and forwarding exceptions into the underlying await iterator.
-            let pending = self.await_value.bind(py).call1(((value,),))?;
-            self.pending = Some((pending.unbind(), resume));
-        } else {
-            self.result = Some(value);
-        }
-        Ok(())
-    }
-
-    fn advance(&mut self, mut method: &str, args: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
-        let py = args.py();
-        let mut args = args.clone();
-        while let Some((pending, resume)) = self.pending.take() {
-            match pending.bind(py).call_method1(method, &args) {
-                Ok(yielded) => {
-                    self.pending = Some((pending, resume));
-                    return Ok(yielded.unbind());
-                }
-                Err(error) if error.is_instance_of::<PyStopIteration>(py) => {
-                    let value = error.value(py).getattr("value")?;
-                    let step = resume.bind(py).call1((value,)).map_err(|error| {
-                        if error.is_instance_of::<PyStopIteration>(py) {
-                            // An exception from a continuation is not an await result.
-                            let runtime_error =
-                                PyRuntimeError::new_err("coroutine raised StopIteration");
-                            runtime_error.set_cause(py, Some(error));
-                            runtime_error
-                        } else {
-                            error
-                        }
-                    })?;
-                    self.accept_step(step)?;
-                    method = "send";
-                    args = PyTuple::new(py, [py.None()])?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        Err(PyStopIteration::new_err((self
-            .result
-            .take()
-            .unwrap_or_else(|| py.None()),)))
-    }
-}
-
-fn async_xcom_method<'py>(
-    decorate: &Bound<'py, PyAny>,
-    await_value: &Bound<'py, PyAny>,
-    start: Bound<'py, PyCFunction>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let py = start.py();
-    let start_step = start.clone().unbind();
-    let await_value = await_value.clone().unbind();
-    let call = PyCFunction::new_closure(py, None, None, move |args, kwargs| {
-        let mut pending = XComAwait {
-            await_value: await_value.clone_ref(args.py()),
-            result: None,
-            pending: None,
-        };
-        pending.accept_step(start_step.bind(args.py()).call(args, kwargs)?)?;
-        Bound::new(args.py(), pending).map(Bound::unbind)
-    })?;
-    let method = decorate.call1((call,))?;
-    let name: String = start.getattr("__name__")?.extract()?;
-    method.setattr("__name__", &name)?;
-    method.setattr("__qualname__", format!("BaseXCom.{name}"))?;
-    method.setattr("__module__", MODULE_PATH)?;
-    method.setattr("__wrapped__", start)?;
-    Ok(method)
-}
-
 fn base_xcom_class<'py>(
     py: Python<'py>,
     module: &Bound<'py, PyModule>,
@@ -1300,18 +1141,12 @@ fn base_xcom_class<'py>(
     let builtins = py.import("builtins")?;
     let classmethod = builtins.getattr("classmethod")?;
     let staticmethod = builtins.getattr("staticmethod")?;
-    let decorate = async_decorator(py)?;
-    let first_item = py.import("operator")?.getattr("itemgetter")?.call1((0,))?;
-    let await_value = decorate.call1((first_item,))?;
+    let async_methods = AsyncMethods::new(py, MODULE_PATH, "BaseXCom")?;
     macro_rules! async_method {
         ($name:literal, $function:ident) => {
             namespace.set_item(
                 $name,
-                classmethod.call1((async_xcom_method(
-                    &decorate,
-                    &await_value,
-                    wrap_pyfunction!($function, module)?,
-                )?,))?,
+                classmethod.call1((async_methods.wrap(wrap_pyfunction!($function, module)?)?,))?,
             )?;
         };
     }

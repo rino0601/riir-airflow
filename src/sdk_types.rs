@@ -146,9 +146,10 @@ impl SdkMethod {
 }
 
 #[derive(Clone, Copy)]
-enum DefaultValue {
+pub(crate) enum DefaultValue {
     Required,
     Null,
+    EmptyString,
     False,
     MinusOne,
     Ellipsis,
@@ -156,25 +157,36 @@ enum DefaultValue {
     NotSet,
 }
 
-struct Parameter<'a> {
+pub(crate) struct Parameter<'a> {
     name: &'a str,
     annotation: Option<&'a str>,
     default: DefaultValue,
-    keyword_only: bool,
+    kind: &'static str,
 }
 
 impl<'a> Parameter<'a> {
-    const fn new(name: &'a str, annotation: Option<&'a str>, default: DefaultValue) -> Self {
+    pub(crate) const fn new(
+        name: &'a str,
+        annotation: Option<&'a str>,
+        default: DefaultValue,
+    ) -> Self {
         Self {
             name,
             annotation,
             default,
-            keyword_only: false,
+            kind: "POSITIONAL_OR_KEYWORD",
         }
     }
 
-    const fn keyword_only(mut self) -> Self {
-        self.keyword_only = true;
+    pub(crate) const fn var_keyword(name: &'a str) -> Self {
+        Self {
+            kind: "VAR_KEYWORD",
+            ..Self::new(name, None, DefaultValue::Required)
+        }
+    }
+
+    pub(crate) const fn keyword_only(mut self) -> Self {
+        self.kind = "KEYWORD_ONLY";
         self
     }
 }
@@ -184,11 +196,13 @@ macro_rules! parameters {
     (
         $($name:ident $(: $annotation:literal)? $(= $default:ident)?),*
         $(; $($keyword:ident : $keyword_annotation:literal $(= $keyword_default:ident)?),+)?
+        $(; **$extra:ident)?
         $(,)?
     ) => {
         &[
             $(parameters!(@parameter $name $(: $annotation)? $(= $default)?),)*
             $($(parameters!(@parameter $keyword : $keyword_annotation $(= $keyword_default)?).keyword_only(),)+)?
+            $(Parameter::var_keyword(stringify!($extra)),)?
         ]
     };
     (@parameter $name:ident $(: $annotation:literal)? $(= $default:ident)?) => {
@@ -204,25 +218,31 @@ macro_rules! parameters {
     (@default) => { DefaultValue::Required };
 }
 
-enum Binding {
+pub(crate) use parameters;
+
+pub(crate) enum Binding {
     Instance,
     Property,
     Class,
     Static,
 }
 
-struct ClassNamespace<'py> {
+pub(crate) struct ClassNamespace<'py> {
     module: Bound<'py, PyModule>,
-    namespace: Bound<'py, PyDict>,
+    pub(crate) namespace: Bound<'py, PyDict>,
     annotations: Bound<'py, PyDict>,
     name: &'static str,
 }
 
 impl<'py> ClassNamespace<'py> {
-    fn new(module: &Bound<'py, PyModule>, name: &'static str, doc: &str) -> PyResult<Self> {
+    pub(crate) fn new(
+        module: &Bound<'py, PyModule>,
+        name: &'static str,
+        doc: &str,
+    ) -> PyResult<Self> {
         let namespace = PyDict::new(module.py());
         let annotations = PyDict::new(module.py());
-        namespace.set_item("__module__", MODULE_PATH)?;
+        namespace.set_item("__module__", module.name()?)?;
         namespace.set_item("__qualname__", name)?;
         namespace.set_item("__doc__", doc)?;
         namespace.set_item("__annotations__", &annotations)?;
@@ -234,14 +254,14 @@ impl<'py> ClassNamespace<'py> {
         })
     }
 
-    fn fields(&self, fields: &[(&str, &str)]) -> PyResult<()> {
+    pub(crate) fn fields(&self, fields: &[(&str, &str)]) -> PyResult<()> {
         for (name, annotation) in fields {
             self.annotations.set_item(name, annotation)?;
         }
         Ok(())
     }
 
-    fn method(
+    pub(crate) fn method(
         &self,
         name: &str,
         binding: Binding,
@@ -264,6 +284,7 @@ impl<'py> ClassNamespace<'py> {
             let default = match parameter.default {
                 DefaultValue::Required => parameter_type.getattr("empty")?,
                 DefaultValue::Null => py.None().into_bound(py),
+                DefaultValue::EmptyString => "".into_pyobject(py)?.into_any(),
                 DefaultValue::False => false.into_pyobject(py)?.to_owned().into_any(),
                 DefaultValue::MinusOne => (-1_i32).into_pyobject(py)?.into_any(),
                 DefaultValue::Ellipsis => py.Ellipsis().into_bound(py),
@@ -274,11 +295,7 @@ impl<'py> ClassNamespace<'py> {
                 DefaultValue::NotSet => self.module.getattr("NOTSET")?,
             };
             options.set_item("default", default)?;
-            let kind = parameter_type.getattr(if parameter.keyword_only {
-                "KEYWORD_ONLY"
-            } else {
-                "POSITIONAL_OR_KEYWORD"
-            })?;
+            let kind = parameter_type.getattr(parameter.kind)?;
             parameter_list.append(parameter_type.call((parameter.name, kind), Some(&options))?)?;
         }
         let options = PyDict::new(py);
@@ -293,7 +310,7 @@ impl<'py> ClassNamespace<'py> {
         let qualified_name = format!("{}.{name}", self.name);
         method.setattr("__name__", name)?;
         method.setattr("__qualname__", qualified_name)?;
-        method.setattr("__module__", MODULE_PATH)?;
+        method.setattr("__module__", self.module.name()?)?;
         method.setattr("__doc__", doc)?;
         method.setattr("__annotations__", annotations)?;
         method.setattr("__globals__", self.module.dict())?;
@@ -307,7 +324,13 @@ impl<'py> ClassNamespace<'py> {
         self.namespace.set_item(name, descriptor)
     }
 
-    fn register(self, base: &Bound<'py, PyAny>) -> PyResult<()> {
+    pub(crate) fn register(self, base: &Bound<'py, PyAny>) -> PyResult<()> {
+        let module = self.module.clone();
+        let name = self.name;
+        module.add(name, self.build(base)?)
+    }
+
+    pub(crate) fn build(self, base: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         let py = self.module.py();
         // Resolve NamedTuple's non-type base exactly as a class declaration does.
         let original_bases = PyTuple::new(py, [base])?;
@@ -320,8 +343,7 @@ impl<'py> ClassNamespace<'py> {
         let (metaclass, namespace, kwargs) =
             prepared.extract::<(Bound<'_, PyAny>, Bound<'_, PyDict>, Bound<'_, PyDict>)>()?;
         namespace.update(self.namespace.as_mapping())?;
-        let class = metaclass.call((self.name, bases, namespace), Some(&kwargs))?;
-        self.module.add(self.name, class)
+        metaclass.call((self.name, bases, namespace), Some(&kwargs))
     }
 }
 

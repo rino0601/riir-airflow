@@ -24,10 +24,6 @@ fn defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(attrs)
 }
 
-// The core Timetable protocol still uses this callback.
-#[pyfunction]
-fn _validate(_instance: &Bound<'_, PyAny>) {}
-
 fn create_class<'py>(
     py: Python<'py>,
     module: &Bound<'py, PyModule>,

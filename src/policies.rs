@@ -4,7 +4,6 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 
 pub const MODULE_PATH: &str = "airflow.policies";
-const PROJECT: &str = "airflow.policy";
 static POLICIES_MODULE: OnceLock<Py<PyModule>> = OnceLock::new();
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
@@ -12,7 +11,7 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         return Ok(module.bind(py).clone());
     }
     let module = PyModule::new(py, MODULE_PATH)?;
-    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module_with_upstream, &module)?)?;
     Ok(POLICIES_MODULE
         .get_or_init(|| module.unbind())
         .bind(py)
@@ -20,70 +19,60 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 }
 
 #[pyfunction]
-fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _riir_exec_module_with_upstream(
+    module: &Bound<'_, PyModule>,
+    upstream: &Bound<'_, PyModule>,
+) -> PyResult<()> {
     let py = module.py();
-    let pluggy = py.import("pluggy")?;
-    module.add(
+    // Pluggy derives argument names from Python functions' code objects.
+    // Reuse Airflow's declarations, including their firstresult markers.
+    for name in [
+        "__all__",
         "local_settings_hookspec",
-        pluggy.getattr("HookspecMarker")?.call1((PROJECT,))?,
-    )?;
-    module.add(
         "hookimpl",
-        pluggy.getattr("HookimplMarker")?.call1((PROJECT,))?,
-    )?;
-    module.add("__all__", vec!["hookimpl"])?;
+        "task_policy",
+        "dag_policy",
+        "task_instance_mutation_hook",
+        "pod_mutation_hook",
+        "get_airflow_context_vars",
+        "get_dagbag_import_timeout",
+    ] {
+        module.add(name, upstream.getattr(name)?)?;
+    }
     module.add_function(wrap_pyfunction!(make_plugin_from_local_settings, module)?)?;
-    module.add_function(wrap_pyfunction!(_default_import_timeout, module)?)?;
-    module.add_function(wrap_pyfunction!(_default_context_vars, module)?)?;
 
-    // Pluggy reads __code__ to determine which positional arguments to pass.
-    // Keep Python functions at that boundary and implement the defaults in Rust.
-    py.run(
-        c"
-from __future__ import annotations
-
-@local_settings_hookspec
-def task_policy(task) -> None:
-    \"\"\"Alter a loaded task or raise AirflowClusterPolicyViolation to reject it.\"\"\"
-
-@local_settings_hookspec
-def dag_policy(dag) -> None:
-    \"\"\"Alter a loaded DAG or raise AirflowClusterPolicyViolation to reject it.\"\"\"
-
-@local_settings_hookspec
-def task_instance_mutation_hook(task_instance: TaskInstance, dag_run: DagRun | None) -> None:
-    \"\"\"Alter a task instance before scheduling.
-
-    The scheduler prohibits commits during this hook. Use the supplied dag_run,
-    which can be None, without opening a new database session.
-    \"\"\"
-
-@local_settings_hookspec
-def pod_mutation_hook(pod) -> None:
-    \"\"\"Alter a Kubernetes pod before scheduling it.\"\"\"
-
-@local_settings_hookspec(firstresult=True)
-def get_airflow_context_vars(context) -> dict[str, str]:
-    \"\"\"Supply extra environment variables for a task context.\"\"\"
-
-@local_settings_hookspec(firstresult=True)
-def get_dagbag_import_timeout(dag_file_path: str) -> int | float:
-    \"\"\"Return the parsing timeout for a DAG file. Non-positive values disable it.\"\"\"
-
-class DefaultPolicy:
-    @staticmethod
-    @hookimpl
-    def get_airflow_context_vars(context):
-        return _default_context_vars()
-
-    @staticmethod
-    @hookimpl
-    def get_dagbag_import_timeout(dag_file_path: str):
-        return _default_import_timeout()
-",
-        Some(&module.dict()),
-        None,
-    )
+    let builtins = py.import("builtins")?;
+    let staticmethod = builtins.getattr("staticmethod")?;
+    let hookimpl = module.getattr("hookimpl")?;
+    let signature = py.import("inspect")?.getattr("signature")?;
+    let wrapper = py.import("wrapt")?.getattr("FunctionWrapper")?;
+    let defaults = PyDict::new(py);
+    defaults.set_item("__module__", MODULE_PATH)?;
+    for (name, target) in [
+        (
+            "get_airflow_context_vars",
+            wrap_pyfunction!(_default_context_vars, module)?,
+        ),
+        (
+            "get_dagbag_import_timeout",
+            wrap_pyfunction!(_default_import_timeout, module)?,
+        ),
+    ] {
+        let spec = module.getattr(name)?;
+        let callback = positional_wrapper(
+            &wrapper,
+            &spec,
+            signature.call1((&spec,))?,
+            target.as_any(),
+            0,
+        )?;
+        defaults.set_item(name, hookimpl.call1((staticmethod.call1((callback,))?,))?)?;
+    }
+    let plugin =
+        builtins
+            .getattr("type")?
+            .call1(("DefaultPolicy", PyTuple::empty(py), defaults))?;
+    module.add("DefaultPolicy", plugin)
 }
 
 #[pyfunction]
@@ -113,6 +102,7 @@ fn make_plugin_from_local_settings<'py>(
     let empty = inspect.getattr("Parameter")?.getattr("empty")?;
     let builtins = py.import("builtins")?;
     let staticmethod = builtins.getattr("staticmethod")?;
+    let wrapper = py.import("wrapt")?.getattr("FunctionWrapper")?;
     let methods = PyDict::new(py);
     let registered = PySet::empty(py)?;
 
@@ -121,15 +111,16 @@ fn make_plugin_from_local_settings<'py>(
         if !hook.hasattr(&name)? {
             continue;
         }
-        let mut policy = module.getattr(&name)?;
+        let policy = module.getattr(&name)?;
         if !policy.is_truthy()? {
             continue;
         }
 
         let local_parameters = signature.call1((&policy,))?.getattr("parameters")?;
-        let spec_parameters = signature
-            .call1((pymodule.getattr(&name)?,))?
-            .getattr("parameters")?;
+        let spec = pymodule.getattr(&name)?;
+        let spec_signature = signature.call1((&spec,))?;
+        let spec_parameters = spec_signature.getattr("parameters")?;
+        let mut needs_wrapper = false;
         // Pluggy omits defaulted parameters and validates names. Local settings
         // use positional calls, so a shim forwards the leading spec arguments.
         for parameter in local_parameters.try_iter()? {
@@ -140,18 +131,27 @@ fn make_plugin_from_local_settings<'py>(
                     .getattr("default")?
                     .is(&empty)
             {
-                let arguments = spec_parameters
-                    .try_iter()?
-                    .map(|argument| argument?.extract::<String>())
-                    .collect::<PyResult<Vec<_>>>()?;
-                policy = positional_shim(py, &policy, &arguments, local_parameters.len()?)?;
+                needs_wrapper = true;
                 break;
             }
         }
         let kwargs = PyDict::new(py);
         kwargs.set_item("specname", &name)?;
-        let implementation = hookimpl.call((&policy,), Some(&kwargs))?;
-        methods.set_item(&name, staticmethod.call1((implementation,))?)?;
+        let implementation = if needs_wrapper {
+            positional_wrapper(
+                &wrapper,
+                &spec,
+                spec_signature,
+                &policy,
+                local_parameters.len()?,
+            )?
+        } else {
+            policy
+        };
+        // wrapt proxies writes to the wrapped function. Mark the descriptor
+        // itself so the shared hookspec and local callable are left intact.
+        let method = staticmethod.call1((implementation,))?;
+        methods.set_item(&name, hookimpl.call((&method,), Some(&kwargs))?)?;
         registered.add(name)?;
     }
 
@@ -167,22 +167,34 @@ fn make_plugin_from_local_settings<'py>(
     Ok(registered)
 }
 
-fn positional_shim<'py>(
-    py: Python<'py>,
+fn positional_wrapper<'py>(
+    wrapper: &Bound<'py, PyAny>,
+    spec: &Bound<'py, PyAny>,
+    signature: Bound<'py, PyAny>,
     target: &Bound<'py, PyAny>,
-    arguments: &[String],
     arity: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let scope = PyDict::new(py);
-    scope.set_item("__name__", MODULE_PATH)?;
-    scope.set_item("_target", target)?;
-    let parameters = arguments.join(", ");
-    let forwarded = arguments[..arity.min(arguments.len())].join(", ");
-    let source = std::ffi::CString::new(format!(
-        "def policy({parameters}):\n    return _target({forwarded})\n"
+    let py = spec.py();
+    let forward = py.import("functools")?.getattr("partial")?.call1((
+        wrap_pyfunction!(forward_policy, py)?,
+        target,
+        signature,
+        arity,
     ))?;
-    py.run(&source, Some(&scope), None)?;
-    scope.get_item("policy")?.ok_or_else(|| {
-        pyo3::exceptions::PyRuntimeError::new_err("Failed to define a local settings policy shim")
-    })
+    wrapper.call1((spec, forward))
+}
+
+#[pyfunction]
+fn forward_policy<'py>(
+    target: &Bound<'py, PyAny>,
+    signature: &Bound<'py, PyAny>,
+    arity: usize,
+    _wrapped: &Bound<'py, PyAny>,
+    _instance: &Bound<'py, PyAny>,
+    args: &Bound<'py, PyTuple>,
+    kwargs: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let bound = signature.call_method("bind", args, Some(kwargs))?;
+    let positional = bound.getattr("args")?.cast_into::<PyTuple>()?;
+    target.call1(positional.get_slice(0, arity))
 }

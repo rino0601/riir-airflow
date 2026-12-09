@@ -9,8 +9,10 @@ description = "Add your description here"
 dependencies = [
     "a2wsgi>=1.10.10",
     "apache-airflow>=3.4",
+    "pluggy>=1.7,<2",
     "starlette>=1.10.0",
     "uvicorn[standard]>=0.54.0",
+    "wrapt>=1.16,<3",
 ]
 readme = "README.md"
 requires-python = ">=3.13"

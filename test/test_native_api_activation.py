@@ -553,8 +553,9 @@ fingerprint = compute_rollup_fingerprint(partitioned)
 event = SimpleNamespace(timestamp=datetime.datetime(2026, 2, 1, tzinfo=datetime.UTC))
 events = [event]
 single = list(custom.group_asset_events(events, end))
+pending_batch = custom.group_asset_events(events=events, triggered_date=end)
 custom.batch_asset_events = True
-batch = list(custom.group_asset_events(events, end))
+batch = list(pending_batch)
 dag = DAG("native_core_timetable", schedule=CustomTimetable())
 provider_task = LatestOnlyOperator(task_id="latest_only", dag=dag)
 dag.validate()
@@ -577,7 +578,7 @@ print(
             and type(null.infer_manual_data_interval(run_after=start)) is DataInterval
             and type(pickle.loads(pickle.dumps(info))) is DagRunInfo
             and pickle.loads(pickle.dumps(info)) == (end, interval, None, None)
-            and DagRunInfo.exact(start).data_interval == DataInterval.exact(start)
+            and DagRunInfo.exact(at=start).data_interval == DataInterval.exact(at=start)
             and info.logical_date == start
             and DagRunInfo(end, None).logical_date is None
             and TimeRestriction._fields == ("earliest", "latest", "catchup")
@@ -596,7 +597,9 @@ print(
             and custom.next_run_info_from_dag_model(dag_model=scheduled) == info
             and custom.run_info_from_dag_run(dag_run=partition_run)
             == DagRunInfo(end, None, start, "2026-02-01")
-            and custom.generate_run_id(run_type=DagRunType.SCHEDULED, run_after=end, data_interval=interval)
+            and custom.generate_run_id(
+                run_type=DagRunType.SCHEDULED, run_after=end, data_interval=interval, partition_key="example"
+            )
             == f"scheduled__{end.isoformat()}",
             "asset_groups": single == [(start, events)]
             and isinstance(single[0][0], pendulum.DateTime)

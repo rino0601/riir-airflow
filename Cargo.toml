@@ -12,6 +12,10 @@ crate-type = ["cdylib"]
 [lints.rust]
 unsafe_code = "forbid"
 
+[lints.clippy]
+disallowed_methods = "forbid"
+disallowed_macros = "forbid"
+
 [dependencies]
 pyo3 = { version = "0.30.1", features = ["experimental-async"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

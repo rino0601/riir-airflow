@@ -6,6 +6,7 @@ set -euo pipefail
 uv run prek validate-config prek.toml
 mise run format-check
 uv run ruff check .
+PYO3_PYTHON="$(uv python find)" cargo clippy --locked --all-targets
 uv run pytest -q --durations=0
 mise run test-rust
 mise run test-differential

@@ -29,6 +29,8 @@ def test_variable_task_contract(tmp_path, migrated_db_factory, activate):
         AIRFLOW__API_AUTH__JWT_SECRET="variable-probe-secret-" * 3,
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
         AIRFLOW__WORKERS__SECRETS_BACKEND="variable_secrets.VariableProbeBackend",
+        AIRFLOW_CONN_CONNECTION_PROBE_DENIED="fs://must-remain-hidden",
+        AIRFLOW_CONN_CONNECTION_PROBE_FALLBACK='{"conn_type": "fs", "extra": {"path": "/tmp"}}',
         AIRFLOW_VAR_VARIABLE_PROBE_DENIED="must remain hidden",
         AIRFLOW_VAR_VARIABLE_PROBE_FALLBACK="fallback backend",
         PYTHONPATH=os.pathsep.join(
@@ -38,6 +40,22 @@ def test_variable_task_contract(tmp_path, migrated_db_factory, activate):
         VARIABLE_PROBE_NATIVE=str(activate),
     )
     migrated_db_factory.prepare(tmp_path, env)
+    setup_log = tmp_path / "connection.log"
+    with process(
+        [
+            "-m",
+            "airflow",
+            "connections",
+            "add",
+            "connection_probe_db",
+            "--conn-uri",
+            "postgres://reader:probe-secret@database:5432/example?sslmode=require",
+        ],
+        setup_log,
+        env=env,
+        cwd=tmp_path,
+    ) as setup:
+        assert setup.wait(timeout=30) == 0, setup_log.read_text()
     log = tmp_path / "dag.log"
     with (
         execution_api(tmp_path, env),

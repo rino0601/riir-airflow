@@ -1,3 +1,5 @@
+use std::sync::Mutex;
+
 use pyo3::exceptions::{PyRuntimeError, PyStopIteration};
 use pyo3::prelude::*;
 use pyo3::pyclass::{PyTraverseError, PyVisit};
@@ -200,4 +202,62 @@ impl<'py> AsyncMethods<'py> {
         method.setattr("__wrapped__", start)?;
         Ok(method)
     }
+}
+
+// A sync operation and its async counterpart share the same continuation.
+// Async calls await SDK I/O in the current Python task.
+pub(crate) trait OperationCall: Send + 'static {
+    fn invoke(&self, py: Python<'_>, asynchronous: bool) -> PyResult<Py<PyAny>>;
+}
+
+type Resume<C> = Box<dyn FnOnce(Python<'_>, PyResult<Py<PyAny>>) -> PyResult<Operation<C>> + Send>;
+
+pub(crate) enum Operation<C> {
+    Done(Py<PyAny>),
+    Call(C, Resume<C>),
+}
+
+pub(crate) fn run_sync<C: OperationCall>(
+    py: Python<'_>,
+    mut step: Operation<C>,
+) -> PyResult<Py<PyAny>> {
+    loop {
+        match step {
+            Operation::Done(value) => return Ok(value),
+            Operation::Call(call, resume) => step = resume(py, call.invoke(py, false))?,
+        }
+    }
+}
+
+pub(crate) fn run_async<C: OperationCall>(
+    py: Python<'_>,
+    mut step: Operation<C>,
+) -> PyResult<AsyncStep<'_>> {
+    loop {
+        match step {
+            Operation::Done(value) => return Ok((value.into_bound(py), None)),
+            Operation::Call(call, resume) => match call.invoke(py, true) {
+                Ok(awaitable) => {
+                    let resume = Mutex::new(Some(resume));
+                    return continue_with_result(awaitable.into_bound(py), move |result, py| {
+                        let resume = resume
+                            .lock()
+                            .expect("continuation mutex poisoned")
+                            .take()
+                            .ok_or_else(|| PyRuntimeError::new_err("Operation already resumed"))?;
+                        let result = result.and_then(|args| args.get_item(0).map(Bound::unbind));
+                        run_async(py, resume(py, result)?)
+                    });
+                }
+                Err(error) => step = resume(py, Err(error))?,
+            },
+        }
+    }
+}
+
+pub(crate) fn later<C: OperationCall>(
+    call: C,
+    resume: impl FnOnce(Python<'_>, PyResult<Py<PyAny>>) -> PyResult<Operation<C>> + Send + 'static,
+) -> Operation<C> {
+    Operation::Call(call, Box::new(resume))
 }

@@ -672,3 +672,118 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         })
         .map(|module| module.bind(py).clone())
 }
+
+pub(crate) fn context_get(
+    key: Bound<'_, PyAny>,
+    deserialize_json: bool,
+) -> PyResult<Bound<'_, PyAny>> {
+    let py = key.py();
+    Ok(run_sync(
+        py,
+        lookup(py, key.unbind(), LookupDefault(None), deserialize_json)?,
+    )?
+    .into_bound(py))
+}
+
+#[pyfunction]
+fn _get_variable(key: Bound<'_, PyAny>, deserialize_json: bool) -> PyResult<Bound<'_, PyAny>> {
+    context_get(key, deserialize_json)
+}
+
+#[pyfunction]
+fn _async_get_variable(key: Bound<'_, PyAny>, deserialize_json: bool) -> PyResult<AsyncStep<'_>> {
+    let py = key.py();
+    run_async(
+        py,
+        lookup(py, key.unbind(), LookupDefault(None), deserialize_json)?,
+    )
+}
+
+#[pyfunction(signature = (key, value, description=None, serialize_json=false))]
+fn _set_variable(
+    py: Python<'_>,
+    key: Py<PyAny>,
+    value: Py<PyAny>,
+    description: Option<Py<PyAny>>,
+    serialize_json: bool,
+) -> PyResult<()> {
+    run_sync(
+        py,
+        write(
+            py,
+            key,
+            value,
+            description.unwrap_or_else(|| py.None()),
+            serialize_json,
+        )?,
+    )?;
+    Ok(())
+}
+
+#[pyfunction(signature = (key, value, description=None, serialize_json=false))]
+fn _async_set_variable(
+    py: Python<'_>,
+    key: Py<PyAny>,
+    value: Py<PyAny>,
+    description: Option<Py<PyAny>>,
+    serialize_json: bool,
+) -> PyResult<AsyncStep<'_>> {
+    run_async(
+        py,
+        write(
+            py,
+            key,
+            value,
+            description.unwrap_or_else(|| py.None()),
+            serialize_json,
+        )?,
+    )
+}
+
+#[pyfunction(signature = (prefix=None))]
+fn _get_variable_keys(py: Python<'_>, prefix: Option<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+    run_sync(py, list_keys(py, prefix.unwrap_or_else(|| py.None()))?)
+}
+
+#[pyfunction(signature = (prefix=None))]
+fn _async_get_variable_keys(py: Python<'_>, prefix: Option<Py<PyAny>>) -> PyResult<AsyncStep<'_>> {
+    run_async(py, list_keys(py, prefix.unwrap_or_else(|| py.None()))?)
+}
+
+#[pyfunction]
+fn _delete_variable(py: Python<'_>, key: Py<PyAny>) -> PyResult<()> {
+    run_sync(py, delete_key(py, key)?)?;
+    Ok(())
+}
+
+#[pyfunction]
+fn _async_delete_variable(py: Python<'_>, key: Py<PyAny>) -> PyResult<AsyncStep<'_>> {
+    run_async(py, delete_key(py, key)?)
+}
+
+// The stock Variable class can already be held by providers at activation.
+pub(crate) fn register_context_lookup(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    for method in [
+        wrap_pyfunction!(_get_variable, module)?,
+        wrap_pyfunction!(_set_variable, module)?,
+        wrap_pyfunction!(_get_variable_keys, module)?,
+        wrap_pyfunction!(_delete_variable, module)?,
+    ] {
+        module.add_function(method)?;
+    }
+    let methods = AsyncMethods::new(module.py(), crate::execution_context::MODULE_PATH, "")?;
+    for method in [
+        wrap_pyfunction!(_async_get_variable, module)?,
+        wrap_pyfunction!(_async_set_variable, module)?,
+        wrap_pyfunction!(_async_get_variable_keys, module)?,
+        wrap_pyfunction!(_async_delete_variable, module)?,
+    ] {
+        module.add(
+            method
+                .getattr("__name__")?
+                .cast_into::<pyo3::types::PyString>()?,
+            methods.wrap(method)?,
+        )?;
+    }
+    Ok(())
+}

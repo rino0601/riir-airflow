@@ -10,6 +10,7 @@ use crate::connection;
 use crate::context;
 use crate::core_exceptions;
 use crate::core_lineage;
+use crate::execution_context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
 use crate::identity_mapper;
@@ -166,6 +167,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
     modules.set_item(retry_policy::MODULE_PATH, retry_policy::module(py)?)?;
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
+    modules.set_item(
+        execution_context::MODULE_PATH,
+        execution_context::module(py)?,
+    )?;
     modules.set_item(hooks::MODULE_PATH, hooks::module(py)?)?;
     // Provider subclasses and the SDK alias may already hold the upstream base.
     if !loaded_modules.contains(notifier::MODULE_PATH)? {

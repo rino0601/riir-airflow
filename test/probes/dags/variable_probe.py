@@ -10,13 +10,25 @@ if os.environ.get("VARIABLE_PROBE_NATIVE") == "True":
     import riir_airflow.scheduler  # noqa: F401
 
 from airflow.providers.common.compat.sdk import Variable as ProviderVariable
-from airflow.sdk import DAG, Connection, Variable, get_current_context, task
+from airflow.sdk import (
+    DAG,
+    NEVER_EXPIRE,
+    Connection,
+    Variable,
+    get_current_context,
+    task,
+)
 from airflow.sdk.definitions.variable import Variable as ModuleVariable
 from airflow.sdk.exceptions import (
     AirflowNotFoundException,
     AirflowRuntimeError,
     AirflowSecretsBackendAccessDenied,
     ErrorType,
+)
+from airflow.sdk.execution_time.context import (
+    ConnectionAccessor,
+    TaskStateStoreAccessor,
+    VariableAccessor,
 )
 from variable_secrets import waiting_lookup
 
@@ -134,6 +146,28 @@ with DAG("variable_probe", schedule=None) as dag:
 
         asyncio.run(use_async())
 
+    @task
+    def verify_state_store():
+        context = get_current_context()
+        assert type(context["conn"]) is ConnectionAccessor
+        assert type(context["var"]["json"]) is VariableAccessor
+        store = context["task_state_store"]
+        assert type(store) is TaskStateStoreAccessor
+        assert store.get("context_probe", "missing") == "missing"
+        store.set("context_probe", {"synced": True}, retention=NEVER_EXPIRE)
+        assert store.get("context_probe") == {"synced": True}
+
+        async def use_async():
+            assert get_current_context() is context
+            assert await store.aget("context_probe") == {"synced": True}
+            await store.aset("context_probe", 42, retention=NEVER_EXPIRE)
+            assert await store.aget("context_probe") == 42
+            await store.adelete("context_probe")
+            assert await store.aget("context_probe", "missing") == "missing"
+
+        asyncio.run(use_async())
+
+    verify_state_store()
     verify_variable()
     verify_connection()
 

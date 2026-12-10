@@ -1,6 +1,5 @@
 use std::sync::OnceLock;
 
-use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyModule, PyString, PyTuple};
 
@@ -8,7 +7,6 @@ pub const MODULE_PATH: &str = "airflow.sdk.definitions.context";
 
 const DAG_ID_ENV: &str = "_AIRFLOW_PARSING_CONTEXT_DAG_ID";
 const TASK_ID_ENV: &str = "_AIRFLOW_PARSING_CONTEXT_TASK_ID";
-const NO_CONTEXT: &str = "Current context was requested but no context was found! Are you running within an Airflow task?";
 
 static CONTEXT_MODULE: OnceLock<Py<PyModule>> = OnceLock::new();
 
@@ -142,13 +140,7 @@ fn context_merge(
 
 #[pyfunction]
 fn get_current_context(py: Python<'_>) -> PyResult<Py<PyAny>> {
-    let stack = py
-        .import("airflow.sdk.definitions._internal.contextmanager")?
-        .getattr("_CURRENT_CONTEXT")?;
-    if !stack.is_truthy()? {
-        return Err(PyRuntimeError::new_err(NO_CONTEXT));
-    }
-    Ok(stack.get_item(-1)?.unbind())
+    crate::execution_context::current(py)
 }
 
 #[pyfunction]

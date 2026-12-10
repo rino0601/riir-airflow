@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use crate::HEALTH_BODY;
 use crate::asset;
+use crate::base_executor;
 use crate::base_secrets;
 use crate::chain_mapper;
 use crate::cli::{self, Config, ServeMode, Subcommand};
@@ -157,9 +158,13 @@ fn settings_mode() -> OsString {
 #[pyfunction]
 fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
+    let loaded_modules = py.import("sys")?.getattr("modules")?;
+    // Already-loaded providers may inherit the upstream executor base class.
+    if !loaded_modules.contains(base_executor::MODULE_PATH)? {
+        modules.set_item(base_executor::MODULE_PATH, base_executor::module(py)?)?;
+    }
     // Airflow binds its public alias and backend subclasses during its import.
     // Keep that class hierarchy intact if Airflow was loaded before activation.
-    let loaded_modules = py.import("sys")?.getattr("modules")?;
     if !loaded_modules.contains(base_secrets::MODULE_PATH)? {
         modules.set_item(base_secrets::MODULE_PATH, base_secrets::module(py)?)?;
     }

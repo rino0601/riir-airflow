@@ -1183,3 +1183,126 @@ print(json.dumps({
 """
     )
     assert all(report.values()), report
+
+
+def test_base_executor_activation_and_workload_contract():
+    assert _child(
+        """
+import json
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+from riir_airflow import _lowlevel
+from riir_airflow._bootstrap import activate
+
+path = "airflow.executors.base_executor"
+replacements = _lowlevel.airflow_module_replacements()
+activate(replacements)
+
+from airflow.executors import base_executor
+from airflow.executors.base_executor import BaseExecutor, ExecutorLoader
+from airflow.executors.executor_loader import ExecutorLoader as DefiningExecutorLoader
+from airflow.executors.local_executor import LocalExecutor
+from airflow.executors.workloads import BundleInfo, ExecuteTask, TaskInstanceDTO, WorkloadType
+from airflow.executors.workloads.connection_test import TestConnection
+from airflow.utils.state import TaskInstanceState
+from riir_airflow.executors.asgi_executor import AsgiExecutor
+
+class Provider(BaseExecutor):
+    supported_workload_types = frozenset({WorkloadType.EXECUTE_TASK, WorkloadType.TEST_CONNECTION})
+    supports_task_instance_uuid = True
+
+    def __init__(self):
+        super().__init__(parallelism=2)
+        self.submissions = []
+        self.sync_count = 0
+
+    def _process_workloads(self, workload_items):
+        for workload in workload_items:
+            key = self.get_workload_key(workload)
+            del self.executor_queues[workload.type][key]
+            self.running.add(key)
+            self.submissions.append(key)
+
+    def sync(self):
+        self.sync_count += 1
+
+def task(dag_id, name, priority):
+    return ExecuteTask(
+        ti=TaskInstanceDTO(
+            id=uuid4(), dag_id=dag_id, task_id=name, run_id="manual",
+            try_number=1, dag_version_id=uuid4(), pool_slots=1, priority_weight=priority,
+        ),
+        dag_rel_path=Path("tasks.py"),
+        bundle_info=BundleInfo(name="dags", version=None),
+        log_path=None,
+        token="",
+    )
+
+executor = Provider()
+low = task("first", "low", 1)
+high = task("second", "high", 10)
+tied = task("second", "tied", 10)
+connection = TestConnection(connection_test_id=uuid4(), connection_id="example", timeout=10, token="")
+try:
+    BaseExecutor().queue_workload(connection, session=None)
+except NotImplementedError:
+    pass
+else:
+    raise AssertionError("Unadvertised workload type was accepted")
+
+for workload in (low, high, tied, connection):
+    executor.queue_workload(workload, session=None)
+assert executor.slots_occupied == 4
+assert executor.slots_available == -2
+assert executor.has_task(high.ti)
+
+connection_key = connection.key
+high_key = executor.get_workload_key(high)
+tied_key = executor.get_workload_key(tied)
+executor.heartbeat()
+assert executor.submissions == [connection_key, high_key]
+executor.running_state(high_key, info="worker")
+assert executor.get_event_buffer(["first"]) == {}
+assert executor.get_event_buffer(["second"]) == {high_key: (TaskInstanceState.RUNNING, "worker")}
+assert executor.has_task(high.ti)
+executor.heartbeat()
+assert executor.submissions == [connection_key, high_key]
+
+executor.fail_connection_test(connection_key)
+executor.success(high_key)
+executor.heartbeat()
+assert executor.submissions == [connection_key, high_key, tied_key, executor.get_workload_key(low)]
+assert executor.sync_count == 3
+assert executor.get_event_buffer() == {high_key: (TaskInstanceState.SUCCESS, None)}
+assert executor.get_event_buffer() == {}
+assert not executor.has_task(high.ti)
+
+class CoordinateProvider(BaseExecutor):
+    def queue_workload(self, workload, session):
+        self.success(workload.key, info="finished at submission")
+
+    def try_adopt_task_instances(self, tis):
+        completed, accepted, rejected = tis
+        self.fail(completed.key, info="finished at adoption")
+        return [rejected]
+
+legacy = CoordinateProvider(parallelism=2)
+legacy.queue_workload(workload=low, session=None)
+assert legacy.get_event_buffer(["first"]) == {low.key: (TaskInstanceState.SUCCESS, "finished at submission")}
+assert legacy.try_adopt_task_instances(tis=[low.ti, high.ti, tied.ti]) == [tied.ti]
+assert legacy.has_task(high.ti)
+assert not legacy.has_task(tied.ti)
+assert not legacy.has_task(low.ti)
+assert legacy.slots_available == 1
+assert legacy.get_event_buffer(["first"]) == {low.key: (TaskInstanceState.FAILED, "finished at adoption")}
+
+print(json.dumps({
+    "module": base_executor is replacements[path] is sys.modules[path],
+    "class": BaseExecutor is base_executor.BaseExecutor,
+    "loader": ExecutorLoader is DefiningExecutorLoader,
+    "providers": issubclass(LocalExecutor, BaseExecutor) and issubclass(AsgiExecutor, BaseExecutor),
+}))
+"""
+    ) == {"module": True, "class": True, "loader": True, "providers": True}

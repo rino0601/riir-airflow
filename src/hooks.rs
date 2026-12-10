@@ -1,3 +1,5 @@
+pub(crate) mod sdk;
+
 use std::sync::OnceLock;
 
 use pyo3::prelude::*;

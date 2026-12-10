@@ -657,27 +657,31 @@ print(
     assert all(report.values()), report
 
 
-@pytest.mark.parametrize("preload_legacy_alias", [False, True])
-def test_native_hooks_module_preserves_provider_and_connection_contract(
-    preload_legacy_alias,
-):
+@pytest.mark.parametrize(
+    "preload", [None, "airflow.hooks.base", "airflow.sdk.bases.hook"]
+)
+def test_native_hooks_module_preserves_provider_and_connection_contract(preload):
     report = _child(
-        f"preload_legacy_alias = {preload_legacy_alias!r}\n"
+        f"preload = {preload!r}\n"
         """
 import asyncio
+import contextvars
 import importlib
+import inspect
 import json
 import os
 import typing
 import warnings
 
-original = importlib.import_module("airflow.hooks.base") if preload_legacy_alias else None
+original = importlib.import_module(preload) if preload else None
 
 import riir_airflow.scheduler
 from airflow.hooks import base
 from airflow.hooks.base import DiscoverableHook
 from airflow.providers.standard.hooks.filesystem import FSHook
-from airflow.sdk import BaseHook as SDKBaseHook
+from airflow.sdk import BaseHook as SDKBaseHook, Connection
+from airflow.sdk.bases import hook as sdk_hook
+from airflow.sdk.exceptions import AirflowNotFoundException
 from airflow.utils.deprecation_tools import DeprecatedImportWarning
 
 with warnings.catch_warnings(record=True) as caught:
@@ -700,12 +704,72 @@ os.environ["AIRFLOW_CONN_RIIR_NATIVE_FS"] = json.dumps(
 connection = BaseHook.get_connection("riir_native_fs")
 async_connection = asyncio.run(BaseHook.aget_connection("riir_native_fs"))
 hook = BaseHook.get_hook("riir_native_fs", hook_params={"logger_name": "riir.test"})
-async_hook = asyncio.run(BaseHook.aget_hook("riir_native_fs"))
+async_hook = asyncio.run(BaseHook.aget_hook("riir_native_fs", {"logger_name": "riir.async"}))
+
+prefix = contextvars.ContextVar("prefix")
+
+class OverrideHook(BaseHook):
+    @classmethod
+    def get_connection(cls, conn_id):
+        return super().get_connection(prefix.get() + conn_id)
+
+    @classmethod
+    async def aget_connection(cls, conn_id):
+        ready = asyncio.Event()
+        asyncio.get_running_loop().call_soon(ready.set)
+        await ready.wait()
+        return await super().aget_connection(prefix.get() + conn_id)
+
+prefix.set("riir_native_")
+override_hook = OverrideHook.get_hook("fs")
+async_override_hook = asyncio.run(OverrideHook.aget_hook("fs"))
+
+class CooperativeMixin:
+    def __init__(self):
+        super().__init__()
+        self.initialized = True
+
+class CooperativeHook(BaseHook, CooperativeMixin):
+    pass
+
+class PresetConnection(Connection):
+    def get_hook(self, *, hook_params=None):
+        return self
+
+    def test_connection(self):
+        return (
+            BaseHook.get_connection(self.conn_id) is self
+            and asyncio.run(BaseHook.aget_connection(self.conn_id)) is self,
+            "preset",
+        )
+
+preset = PresetConnection(conn_id="riir_native_preset")
+preset_result = Connection.test_connection(preset)
+missing = 0
+for lookup in (
+    lambda: BaseHook.get_connection(preset.conn_id),
+    lambda: asyncio.run(BaseHook.aget_connection(preset.conn_id)),
+):
+    try:
+        lookup()
+    except AirflowNotFoundException:
+        missing += 1
+
+try:
+    BaseHook().get_conn()
+except NotImplementedError:
+    unimplemented = True
+else:
+    unimplemented = False
+
+BaseHook.get_connection_form_widgets()["widget"] = "custom"
 
 print(json.dumps({
     "replacement": base is importlib.import_module("airflow.hooks.base")
     and base is not original,
-    "alias": BaseHook is SDKBaseHook
+    "sdk_module": sdk_hook is importlib.import_module("airflow.sdk.bases.hook")
+    and (preload != "airflow.sdk.bases.hook" or sdk_hook is original),
+    "alias": BaseHook is SDKBaseHook is sdk_hook.BaseHook
     and any(item.category is DeprecatedImportWarning for item in caught),
     "protocol": typing.is_protocol(DiscoverableHook)
     and DiscoverableHook.__module__ == base.__name__
@@ -713,12 +777,22 @@ print(json.dumps({
         "conn_name_attr": str, "default_conn_name": str, "conn_type": str, "hook_name": str
     }
     and CustomHook().get_ui_field_behaviour() == {"hidden_fields": ["host"]},
-    "connection": connection.conn_id == async_connection.conn_id == "riir_native_fs",
+    "connection": type(connection) is type(async_connection) is Connection
+    and connection.conn_id == async_connection.conn_id == "riir_native_fs",
+    "preset": preset_result == (True, "preset") and missing == 2,
+    "extension": CooperativeHook().initialized
+    and CooperativeHook().log.name == "airflow.task.hooks.__main__.CooperativeHook"
+    and unimplemented
+    and BaseHook.get_connection_form_widgets() == BaseHook.get_ui_field_behaviour() == {}
+    and inspect.iscoroutinefunction(BaseHook.aget_connection)
+    and inspect.iscoroutinefunction(BaseHook.aget_hook),
+    "override": isinstance(override_hook, FSHook) and isinstance(async_override_hook, FSHook),
     "provider": isinstance(hook, FSHook)
     and isinstance(async_hook, FSHook)
     and isinstance(hook, BaseHook)
     and hook.get_path() == async_hook.get_path() == "/tmp/riir-test"
-    and hook.log.name == "airflow.task.hooks.riir.test",
+    and hook.log.name == "airflow.task.hooks.riir.test"
+    and async_hook.log.name == "airflow.task.hooks.riir.async",
 }))
 """
     )

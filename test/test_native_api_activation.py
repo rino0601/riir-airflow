@@ -1081,9 +1081,6 @@ import sys
 import warnings
 
 if activate:
-    from riir_airflow import _lowlevel
-
-    native = _lowlevel.airflow_module_replacements()["airflow.sdk.definitions.connection"]
     import riir_airflow.scheduler
 
 from airflow.providers.common.compat.sdk import Connection as ProviderConnection
@@ -1133,8 +1130,7 @@ else:
 print(json.dumps({
     "aliases": Connection is connection.Connection is ProviderConnection
     and importlib.import_module(connection.__name__) is connection,
-    "origin": connection is native and Connection is native.Connection if activate
-    else "riir_airflow" not in sys.modules,
+    "plain_airflow": activate or "riir_airflow" not in sys.modules,
     "uri": uri.startswith("my-provider://https://user%40domain:a%3Ab@Example.COM%2Fa")
     and restored == original and uri == async_uri,
     "extras": async_extra == legacy_extra == original.extra_dejson

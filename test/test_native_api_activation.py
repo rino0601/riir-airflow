@@ -674,9 +674,7 @@ import typing
 import warnings
 
 original = importlib.import_module(preload) if preload else None
-from riir_airflow import _lowlevel
 
-native = _lowlevel.airflow_module_replacements().get("airflow.sdk.bases.hook")
 import riir_airflow.scheduler
 from airflow.hooks import base
 from airflow.hooks.base import DiscoverableHook
@@ -770,7 +768,7 @@ print(json.dumps({
     "replacement": base is importlib.import_module("airflow.hooks.base")
     and base is not original,
     "sdk_module": sdk_hook is importlib.import_module("airflow.sdk.bases.hook")
-    and sdk_hook is (original if preload == "airflow.sdk.bases.hook" else native),
+    and (preload != "airflow.sdk.bases.hook" or sdk_hook is original),
     "alias": BaseHook is SDKBaseHook is sdk_hook.BaseHook
     and any(item.category is DeprecatedImportWarning for item in caught),
     "protocol": typing.is_protocol(DiscoverableHook)

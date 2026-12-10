@@ -6,6 +6,7 @@ use crate::asset;
 use crate::base_secrets;
 use crate::chain_mapper;
 use crate::cli::{self, Config, ServeMode, Subcommand};
+use crate::connection;
 use crate::context;
 use crate::core_exceptions;
 use crate::core_lineage;
@@ -215,6 +216,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Imported providers and serializers may already hold these classes.
     if !loaded_modules.contains(triggers::MODULE_PATH)? {
         modules.set_item(triggers::MODULE_PATH, triggers::module(py)?)?;
+    }
+    // Keep Connection aliases coherent if a provider imported the class before activation.
+    if !loaded_modules.contains(connection::MODULE_PATH)? {
+        modules.set_item(connection::MODULE_PATH, connection::module(py)?)?;
     }
     // A provider may already hold the upstream Variable type.
     if !loaded_modules.contains(variable::MODULE_PATH)? {

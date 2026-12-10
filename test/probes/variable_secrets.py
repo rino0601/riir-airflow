@@ -9,6 +9,13 @@ waiting_lookup = ContextVar("waiting_lookup")
 
 
 class VariableProbeBackend(BaseSecretsBackend):
+    def get_connection(self, conn_id, team_name=None):
+        if conn_id == "connection_probe_denied":
+            raise AirflowSecretsBackendAccessDenied("denied by connection probe")
+        if conn_id == "connection_probe_fallback":
+            raise RuntimeError("connection probe backend unavailable")
+        return None
+
     def get_variable(self, key):
         if key == "variable_probe_denied":
             raise AirflowSecretsBackendAccessDenied("denied by variable probe")

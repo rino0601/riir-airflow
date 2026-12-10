@@ -1065,3 +1065,84 @@ for schedule in (
 print(json.dumps({}))
 """
     )
+
+
+@pytest.mark.parametrize("activate", [False, True], ids=["airflow", "riir"])
+def test_connection_conversion_contract(activate):
+    report = _child(
+        f"activate = {activate!r}\n"
+        """
+import asyncio
+import importlib
+import inspect
+import json
+import pickle
+import sys
+import warnings
+
+if activate:
+    import riir_airflow.scheduler
+
+from airflow.providers.common.compat.sdk import Connection as ProviderConnection
+from airflow.sdk import Connection
+from airflow.sdk.definitions import connection
+from airflow.sdk.exceptions import AirflowException, AirflowNotFoundException
+
+original = Connection(
+    conn_id="example", conn_type="my_provider", host="https://Example.COM/a",
+    login="user@domain", password="a:b", port=443, schema="a/b",
+    extra='{"nested": {"number": 3}, "empty": ""}',
+)
+uri = original.get_uri()
+restored = Connection(conn_id="example", uri=uri)
+async def convert():
+    assert inspect.iscoroutinefunction(original.aget_uri)
+    return await original.aget_uri(), await original.aextra_dejson()
+
+async_uri, async_extra = asyncio.run(convert())
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    legacy_extra = original.get_extra_dejson()
+try:
+    Connection(conn_id="example", uri=uri, host=None)
+except AirflowException:
+    mixed_fields_rejected = True
+else:
+    mixed_fields_rejected = False
+
+class ProbeConnection(Connection):
+    def get_hook(self):
+        return self
+
+    # The hook resolves the in-memory connection by ID during its test.
+    def test_connection(self):
+        return Connection.get(self.conn_id) is self, "preset"
+
+probe = ProbeConnection(conn_id="riir_test_connection_preset")
+test_result = Connection.test_connection(probe)
+try:
+    Connection.get(probe.conn_id)
+except AirflowNotFoundException:
+    preset_reset = True
+else:
+    preset_reset = False
+
+print(json.dumps({
+    "aliases": Connection is connection.Connection is ProviderConnection
+    and importlib.import_module(connection.__name__) is connection,
+    "plain_airflow": activate or "riir_airflow" not in sys.modules,
+    "uri": uri.startswith("my-provider://https://user%40domain:a%3Ab@Example.COM%2Fa")
+    and restored == original and uri == async_uri,
+    "extras": async_extra == legacy_extra == original.extra_dejson
+    and caught[0].category is DeprecationWarning,
+    "json": Connection.from_json(original.as_json(), conn_id="example") == original
+    and list(json.loads(original.as_json())) == [
+        "conn_type", "host", "login", "password", "schema", "port", "extra",
+    ],
+    "pickle": pickle.loads(pickle.dumps(original)) == original,
+    "mixed_fields_rejected": mixed_fields_rejected,
+    "test_connection": test_result == (True, "preset") and preset_reset,
+}))
+"""
+    )
+    assert all(report.values()), report

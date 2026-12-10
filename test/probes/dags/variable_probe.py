@@ -10,9 +10,10 @@ if os.environ.get("VARIABLE_PROBE_NATIVE") == "True":
     import riir_airflow.scheduler  # noqa: F401
 
 from airflow.providers.common.compat.sdk import Variable as ProviderVariable
-from airflow.sdk import DAG, Variable, get_current_context, task
+from airflow.sdk import DAG, Connection, Variable, get_current_context, task
 from airflow.sdk.definitions.variable import Variable as ModuleVariable
 from airflow.sdk.exceptions import (
+    AirflowNotFoundException,
     AirflowRuntimeError,
     AirflowSecretsBackendAccessDenied,
     ErrorType,
@@ -102,7 +103,39 @@ with DAG("variable_probe", schedule=None) as dag:
         assert Variable.delete(KEY) is None
         assert Variable.get(KEY, default="fallback") == "fallback"
 
+    @task
+    def verify_connection():
+        conn_id = "connection_probe_db"
+        context = get_current_context()
+        assert context["conn"].connection_probe_db == Connection.get(conn_id)
+        assert context["conn"].get(conn_id).schema == "example"
+        assert context["conn"].get("connection_probe_missing", "default") == "default"
+        assert Connection.get("connection_probe_fallback").extra_dejson == {
+            "path": "/tmp"
+        }
+        with pytest.raises(
+            AirflowSecretsBackendAccessDenied, match="denied by connection probe"
+        ):
+            Connection.get("connection_probe_denied")
+
+        async def use_async():
+            db = await Connection.async_get(conn_id)
+            assert (db.host, db.port, db.password) == ("database", 5432, "probe-secret")
+            assert await db.aextra_dejson() == {"sslmode": "require"}
+            assert (await db.aget_uri()).endswith("/example?sslmode=require")
+            with pytest.raises(
+                AirflowSecretsBackendAccessDenied, match="denied by connection probe"
+            ):
+                await Connection.async_get("connection_probe_denied")
+            with pytest.raises(
+                AirflowNotFoundException, match="connection_probe_missing"
+            ):
+                await Connection.async_get("connection_probe_missing")
+
+        asyncio.run(use_async())
+
     verify_variable()
+    verify_connection()
 
 
 if __name__ == "__main__":

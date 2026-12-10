@@ -1,11 +1,11 @@
-use std::sync::Mutex;
-
-use pyo3::exceptions::{PyException, PyRuntimeError, PyTypeError};
+use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyCFunction, PyDict, PyIterator, PyList, PyString, PyType};
 
-use crate::python_await::{AsyncMethods, AsyncStep, continue_with_result};
+use crate::python_await::{
+    AsyncMethods, AsyncStep, Operation, OperationCall, later, run_async, run_sync,
+};
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.variable";
 const COMMS_PATH: &str = "airflow.sdk.execution_time.comms";
@@ -87,14 +87,7 @@ fn cache_value<'py>(key: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     }
 }
 
-// Both entry points drive the same Variable operation. The async driver awaits
-// only SDK I/O in the calling Python task, preserving its task-local context.
-type Resume = Box<dyn FnOnce(Python<'_>, PyResult<Py<PyAny>>) -> PyResult<Step> + Send>;
-
-enum Step {
-    Done(Py<PyAny>),
-    Call(Call, Resume),
-}
+type Step = Operation<Call>;
 
 enum Call {
     Backend {
@@ -112,7 +105,7 @@ enum Call {
     },
 }
 
-impl Call {
+impl OperationCall for Call {
     fn invoke(&self, py: Python<'_>, asynchronous: bool) -> PyResult<Py<PyAny>> {
         let result = match self {
             Self::Backend { backend, key, read } => {
@@ -155,47 +148,6 @@ impl Call {
         };
         Ok(result.unbind())
     }
-}
-
-fn run_sync(py: Python<'_>, mut step: Step) -> PyResult<Py<PyAny>> {
-    loop {
-        match step {
-            Step::Done(value) => return Ok(value),
-            Step::Call(call, resume) => step = resume(py, call.invoke(py, false))?,
-        }
-    }
-}
-
-fn run_async(py: Python<'_>, mut step: Step) -> PyResult<AsyncStep<'_>> {
-    loop {
-        match step {
-            Step::Done(value) => return Ok((value.into_bound(py), None)),
-            Step::Call(call, resume) => match call.invoke(py, true) {
-                Ok(awaitable) => {
-                    let resume = Mutex::new(Some(resume));
-                    return continue_with_result(awaitable.into_bound(py), move |result, py| {
-                        let resume = resume
-                            .lock()
-                            .expect("continuation mutex poisoned")
-                            .take()
-                            .ok_or_else(|| {
-                                PyRuntimeError::new_err("Variable operation already resumed")
-                            })?;
-                        let result = result.and_then(|args| args.get_item(0).map(Bound::unbind));
-                        run_async(py, resume(py, result)?)
-                    });
-                }
-                Err(error) => step = resume(py, Err(error))?,
-            },
-        }
-    }
-}
-
-fn later(
-    call: Call,
-    resume: impl FnOnce(Python<'_>, PyResult<Py<PyAny>>) -> PyResult<Step> + Send + 'static,
-) -> Step {
-    Step::Call(call, Box::new(resume))
 }
 
 fn mask(value: &Py<PyAny>, name: Option<Py<PyAny>>, py: Python<'_>) -> Call {

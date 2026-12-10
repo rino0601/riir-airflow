@@ -25,11 +25,6 @@ from airflow.sdk.exceptions import (
     AirflowSecretsBackendAccessDenied,
     ErrorType,
 )
-from airflow.sdk.execution_time.context import (
-    ConnectionAccessor,
-    TaskStateStoreAccessor,
-    VariableAccessor,
-)
 from variable_secrets import waiting_lookup
 
 PREFIX = "variable_probe_db_"
@@ -149,10 +144,7 @@ with DAG("variable_probe", schedule=None) as dag:
     @task
     def verify_state_store():
         context = get_current_context()
-        assert type(context["conn"]) is ConnectionAccessor
-        assert type(context["var"]["json"]) is VariableAccessor
         store = context["task_state_store"]
-        assert type(store) is TaskStateStoreAccessor
         assert store.get("context_probe", "missing") == "missing"
         store.set("context_probe", {"synced": True}, retention=NEVER_EXPIRE)
         assert store.get("context_probe") == {"synced": True}

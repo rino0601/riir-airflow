@@ -1,7 +1,7 @@
 use pyo3::exceptions::{PyImportError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PyString, PyType};
+use pyo3::types::{PyDict, PyList, PySet, PyString, PyType};
 
 use crate::python_await::{AsyncMethods, AsyncStep, Operation, later, run_async, run_sync};
 
@@ -718,4 +718,26 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
             Ok(module.unbind())
         })
         .map(|module| module.bind(py).clone())
+}
+
+// An SDK class imported before activation still calls these context entry points.
+pub(crate) fn register_context_lookup(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(lookup::_get_connection, module)?)?;
+    let methods = AsyncMethods::new(module.py(), crate::execution_context::MODULE_PATH, "")?;
+    module.add(
+        "_async_get_connection",
+        methods.wrap(wrap_pyfunction!(lookup::_async_get_connection, module)?)?,
+    )
+}
+
+pub(crate) fn from_result<'py>(response: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = response.py();
+    let options = PyDict::new(py);
+    options.set_item("exclude", PySet::new(py, ["type"])?)?;
+    options.set_item("by_alias", true)?;
+    let fields = response
+        .call_method("model_dump", (), Some(&options))?
+        .cast_into::<PyDict>()?;
+    py.import(MODULE_PATH)?
+        .call_method("Connection", (), Some(&fields))
 }

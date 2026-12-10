@@ -1,6 +1,6 @@
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyIterator, PySet};
+use pyo3::types::{PyDict, PyIterator};
 
 use super::{MODULE_PATH, airflow_error};
 use crate::python_await::{AsyncStep, Operation, OperationCall, later, run_async, run_sync};
@@ -237,16 +237,7 @@ impl Lookup {
             }
             return Ok(py.None());
         }
-        let options = PyDict::new(py);
-        options.set_item("exclude", PySet::new(py, ["type"])?)?;
-        options.set_item("by_alias", true)?;
-        let fields = response
-            .call_method("model_dump", (), Some(&options))?
-            .cast_into::<PyDict>()?;
-        Ok(py
-            .import(MODULE_PATH)?
-            .call_method("Connection", (), Some(&fields))?
-            .unbind())
+        Ok(super::from_result(response)?.unbind())
     }
 
     fn with_fallback(self, step: Step, backends: Py<PyIterator>, backend: Py<PyAny>) -> Step {
@@ -323,7 +314,19 @@ fn can_fall_back(error: &PyErr, py: Python<'_>) -> PyResult<bool> {
 
 #[pyfunction]
 pub(super) fn get(cls: &Bound<'_, PyAny>, conn_id: Py<PyAny>) -> PyResult<Py<PyAny>> {
-    let py = cls.py();
+    _get_connection(cls.py(), conn_id)
+}
+
+#[pyfunction]
+pub(super) fn async_get<'py>(
+    cls: &Bound<'py, PyAny>,
+    conn_id: Py<PyAny>,
+) -> PyResult<AsyncStep<'py>> {
+    _async_get_connection(cls.py(), conn_id)
+}
+
+#[pyfunction]
+pub(super) fn _get_connection(py: Python<'_>, conn_id: Py<PyAny>) -> PyResult<Py<PyAny>> {
     let lookup = Lookup { id: conn_id };
     lookup
         .start(py)
@@ -332,11 +335,7 @@ pub(super) fn get(cls: &Bound<'_, PyAny>, conn_id: Py<PyAny>) -> PyResult<Py<PyA
 }
 
 #[pyfunction]
-pub(super) fn async_get<'py>(
-    cls: &Bound<'py, PyAny>,
-    conn_id: Py<PyAny>,
-) -> PyResult<AsyncStep<'py>> {
-    let py = cls.py();
+pub(super) fn _async_get_connection(py: Python<'_>, conn_id: Py<PyAny>) -> PyResult<AsyncStep<'_>> {
     let lookup = Lookup { id: conn_id };
     let step = lookup
         .start(py)

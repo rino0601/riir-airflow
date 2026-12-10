@@ -5,7 +5,12 @@ from airflow.sdk import DAG, get_current_context, task
 
 
 def record(label):
-    attempt = get_current_context()["ti"].try_number
+    from airflow.sdk.execution_time.context import context_get_outlet_events
+
+    context = get_current_context()
+    assert context["ti"] is context["task_instance"]
+    assert context_get_outlet_events(context) is context["outlet_events"]
+    attempt = context["ti"].try_number
     with Path(os.environ["EXECUTION_PROBE_ATTEMPTS"]).open("a") as stream:
         stream.write(f"{label}:{attempt}\n")
     return attempt

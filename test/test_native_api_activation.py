@@ -374,11 +374,17 @@ print(
 def test_native_context_execution_handoff():
     report = _child(
         """
+import importlib
 import json
+from collections.abc import Mapping, Sequence
+from types import SimpleNamespace
 
 import riir_airflow.scheduler
-from airflow.sdk import get_current_context
+from airflow.sdk import NEVER_EXPIRE, Asset, get_current_context
+from airflow.sdk.execution_time import context as execution_context
 from airflow.sdk.execution_time.context import set_current_context
+from airflow.providers.common.compat.sdk import context_to_airflow_vars
+from airflow.providers.standard.operators.python import PythonOperator
 
 MISSING = (
     "Current context was requested but no context was found! "
@@ -402,11 +408,42 @@ with set_current_context(outer):
     with set_current_context(inner):
         nested = get_current_context() is inner
     restored = get_current_context() is outer
-after = missing()
+try:
+    with set_current_context(outer):
+        raise ValueError("task failed")
+except ValueError:
+    after = missing()
+
+public = importlib.import_module("airflow.sdk.execution_time.context")
+outlet_events = execution_context.context_get_outlet_events(outer)
+asset = Asset(name="context_asset", uri="test://context")
+outlet_events[asset].add_partitions(["first", "second"])
+outlet_events[asset].extra["rows"] = 4
+inlets = execution_context.InletEventsAccessors([asset])
+environment = context_to_airflow_vars(
+    {"task_instance": SimpleNamespace(task_id="sample_task", try_number=2)},
+    in_env_var_format=True,
+)
 
 print(
     json.dumps(
         {
+            "public_imports": public is execution_context
+            and set_current_context is public.set_current_context,
+            "provider_function": context_to_airflow_vars
+            is public.context_to_airflow_vars,
+            "provider_import": PythonOperator.__name__ == "PythonOperator",
+            "public_constant": NEVER_EXPIRE is public.NEVER_EXPIRE,
+            "outlet_accessor": outlet_events is execution_context.context_get_outlet_events(outer),
+            "asset_events": isinstance(outlet_events, Mapping)
+            and list(outlet_events) == [asset]
+            and outlet_events.for_asset(name=asset.name, uri=asset.uri).extra
+            == {"rows": 4}
+            and outlet_events[asset].partition_keys == {"first", "second"}
+            and list(inlets) == [asset]
+            and isinstance(inlets[asset], Sequence),
+            "context_env": environment["AIRFLOW_CTX_TASK_ID"] == "sample_task"
+            and environment["AIRFLOW_CTX_TRY_NUMBER"] == "2",
             "missing_before": before,
             "current": current,
             "nested": nested,

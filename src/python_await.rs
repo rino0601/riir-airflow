@@ -196,7 +196,12 @@ impl<'py> AsyncMethods<'py> {
         let method = self.decorate.call1((call,))?;
         let name: String = start.getattr("__name__")?.extract()?;
         method.setattr("__name__", &name)?;
-        method.setattr("__qualname__", format!("{}.{name}", self.class))?;
+        let qualname = if self.class.is_empty() {
+            name.clone()
+        } else {
+            format!("{}.{name}", self.class)
+        };
+        method.setattr("__qualname__", qualname)?;
         method.setattr("__module__", self.module)?;
         method.setattr("__doc__", start.getattr("__doc__")?)?;
         method.setattr("__wrapped__", start)?;

@@ -1,0 +1,186 @@
+import os
+import subprocess
+import sys
+from textwrap import dedent
+
+import pytest
+
+
+@pytest.mark.parametrize("startup", ["upstream", "riir", "cached-sdk", "cached-dag"])
+def test_deadline_contract(tmp_path, startup):
+    (tmp_path / "deadline_plugin.py").write_text(
+        dedent("""
+        from dataclasses import dataclass
+        from datetime import timedelta
+
+        from airflow.plugins_manager import AirflowPlugin
+        from airflow.sdk import BaseDeadlineReference, DeadlineReference, deadline_reference
+
+        @deadline_reference(DeadlineReference.TYPES.DAGRUN_QUEUED)
+        @dataclass
+        class QueuedReference(BaseDeadlineReference):
+            delay: int = 7
+
+            def serialize_reference(self):
+                return dict(super().serialize_reference(), delay=self.delay)
+
+            @classmethod
+            def deserialize_reference(cls, reference_data):
+                return cls(delay=reference_data["delay"])
+
+            def _evaluate_with(self, *, session, dagrun):
+                return dagrun.queued_at + timedelta(seconds=self.delay)
+
+        class DeadlinePlugin(AirflowPlugin):
+            name = "deadline_plugin"
+            deadline_references = [QueuedReference]
+        """)
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import pickle
+import sys
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pendulum
+import pytest
+from attrs.exceptions import FrozenInstanceError
+
+mode = sys.argv[1]
+if mode in ("cached-sdk", "cached-dag"):
+    from airflow.sdk import DeadlineAlert as upstream_alert
+    from airflow.sdk.definitions import deadline as upstream_deadline
+if mode == "cached-dag":
+    from airflow.sdk import DAG as upstream_dag
+if mode != "upstream":
+    import riir_airflow.scheduler
+
+import airflow.sdk as sdk
+from airflow.sdk.definitions import deadline
+from airflow.sdk.exceptions import RemovedInAirflow4Warning
+
+assert sys.modules["airflow.sdk.definitions.deadline"] is deadline
+if mode == "cached-sdk":
+    assert deadline is not upstream_deadline
+    assert sdk.DeadlineAlert is not upstream_alert
+if mode == "cached-dag":
+    assert deadline is upstream_deadline
+    assert sdk.DeadlineAlert is upstream_alert
+    assert sdk.DAG is upstream_dag
+for name in ("BaseDeadlineReference", "DeadlineAlert", "DeadlineReference", "deadline_reference"):
+    assert getattr(sdk, name) is getattr(deadline, name)
+if mode == "upstream":
+    assert deadline.__file__.endswith("deadline.py")
+
+from airflow.sdk import (
+    DAG, BaseDeadlineReference, DeadlineAlert, DeadlineReference, SyncCallback, deadline_reference,
+)
+from airflow.serialization.serialized_objects import BaseSerialization, DagSerialization
+from airflow.sdk.definitions.deadline import AverageRuntimeDeadline, FixedDatetimeDeadline, VariableInterval
+
+assert deadline.DeadlineReferenceType is BaseDeadlineReference
+assert deadline.DeadlineReferenceTypes == tuple[type[BaseDeadlineReference], ...]
+logical = DeadlineReference.DAGRUN_LOGICAL_DATE
+assert logical.serialize_reference() == {"reference_type": "DagRunLogicalDateDeadline"}
+assert type(logical) in DeadlineReference.TYPES.DAGRUN_CREATED
+assert type(DeadlineReference.DAGRUN_QUEUED_AT) in DeadlineReference.TYPES.DAGRUN_QUEUED
+assert hash(logical) == hash(type(logical).deserialize_reference({}))
+dt = datetime(2026, 2, 3, 4, 5, 6, 123456, tzinfo=UTC)
+fixed = DeadlineReference.FIXED_DATETIME(dt=dt)
+assert fixed.serialize_reference() == {"reference_type": "FixedDatetimeDeadline", "datetime": dt.timestamp()}
+assert FixedDatetimeDeadline.deserialize_reference(reference_data=fixed.serialize_reference()) == fixed
+assert pickle.loads(pickle.dumps(fixed)) == fixed
+assert replace(fixed, _datetime=dt + timedelta(seconds=1)) != fixed
+
+average = DeadlineReference.AVERAGE_RUNTIME(max_runs=5, min_runs=2)
+assert average.serialize_reference() == {"reference_type": "AverageRuntimeDeadline", "max_runs": 5, "min_runs": 2}
+assert AverageRuntimeDeadline.deserialize_reference(average.serialize_reference()) == average
+assert AverageRuntimeDeadline.deserialize_reference({}) == DeadlineReference.AVERAGE_RUNTIME()
+with pytest.raises(ValueError, match="min_runs must be at least 1"):
+    DeadlineReference.AVERAGE_RUNTIME(min_runs=0)
+
+@deadline_reference
+class CreatedReference(BaseDeadlineReference):
+    pass
+
+@deadline_reference()
+class DefaultReference(BaseDeadlineReference):
+    pass
+
+assert type(DeadlineReference.CreatedReference) is CreatedReference
+assert DefaultReference in DeadlineReference.TYPES.DAGRUN_CREATED
+
+class NeedsParameters(BaseDeadlineReference):
+    def __init__(self, required):
+        self.required = required
+
+with pytest.raises(TypeError, match="must be constructible") as error:
+    deadline_reference(NeedsParameters)
+assert isinstance(error.value.__cause__, TypeError)
+with pytest.raises(ValueError, match="must inherit"):
+    deadline_reference(int)
+
+interval = VariableInterval("test_deadline_seconds")
+assert pickle.loads(pickle.dumps(interval)) == interval
+with pytest.raises(FrozenInstanceError):
+    interval.key = "another_key"
+with pytest.warns(RemovedInAirflow4Warning, match="VariableInterval.resolve"):
+    assert interval.resolve() == timedelta(seconds=37)
+with pytest.warns(RemovedInAirflow4Warning), pytest.raises(ValueError, match="must be an integer"):
+    VariableInterval("test_deadline_invalid").resolve()
+
+callback = SyncCallback("builtins.print")
+with pytest.warns(RemovedInAirflow4Warning, match="Passing a number") as captured:
+    numeric = DeadlineAlert(logical, 1.5, callback)
+assert captured[0].filename == "<string>"
+assert numeric.interval == timedelta(seconds=1.5)
+assert type(DeadlineAlert(logical, pendulum.duration(seconds=2), callback).interval) is timedelta
+with pytest.raises(ValueError, match="Interval must be"):
+    DeadlineAlert(logical, True, callback)
+
+class SyncSubclass(SyncCallback):
+    pass
+
+with pytest.raises(ValueError, match="Callbacks must be"):
+    DeadlineAlert(logical, interval, SyncSubclass("builtins.print"))
+alert = DeadlineAlert(reference=fixed, interval=interval, callback=callback, name="named")
+same = DeadlineAlert(DeadlineReference.FIXED_DATETIME(dt + timedelta(days=1)), interval, callback)
+assert alert == same
+assert hash(alert) == hash(same)
+dag = DAG("deadline_contract", schedule=None, deadline=alert)
+assert dag.deadline == [alert]
+serialized = DagSerialization.serialize_dag(dag)["deadline"][0]
+assert serialized["name"] == "named"
+assert serialized["reference"] == fixed.serialize_reference()
+assert serialized["interval"]["__data__"] == {"key": interval.key}
+
+from airflow.plugins_manager import ensure_plugins_loaded
+
+ensure_plugins_loaded()
+queued = DeadlineReference.QueuedReference
+assert type(queued) in DeadlineReference.TYPES.DAGRUN_QUEUED
+assert type(queued) in DeadlineReference.TYPES.DAGRUN
+custom_alert = DeadlineAlert(replace(queued, delay=4), timedelta(seconds=1), callback)
+decoded = BaseSerialization.deserialize(BaseSerialization.serialize(custom_alert))
+assert decoded.reference.evaluate_with(
+    session=None, dagrun=SimpleNamespace(queued_at=dt), interval=decoded.interval,
+) == dt + timedelta(seconds=5)
+""",
+            startup,
+        ],
+        env={
+            **os.environ,
+            "AIRFLOW__CORE__PLUGINS_FOLDER": str(tmp_path),
+            "AIRFLOW_VAR_TEST_DEADLINE_SECONDS": "37",
+            "AIRFLOW_VAR_TEST_DEADLINE_INVALID": "not an integer",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

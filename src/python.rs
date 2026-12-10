@@ -182,6 +182,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         execution_context::module(py)?,
     )?;
     modules.set_item(hooks::MODULE_PATH, hooks::module(py)?)?;
+    // Preserve the base class already held by imported provider subclasses.
+    if !loaded_modules.contains(hooks::sdk::MODULE_PATH)? {
+        modules.set_item(hooks::sdk::MODULE_PATH, hooks::sdk::module(py)?)?;
+    }
     // Provider subclasses and the SDK alias may already hold the upstream base.
     if !loaded_modules.contains(notifier::MODULE_PATH)? {
         modules.set_item(notifier::MODULE_PATH, notifier::module(py)?)?;

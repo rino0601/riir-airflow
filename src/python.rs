@@ -172,7 +172,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(plugins_manager::MODULE_PATH, plugins_manager::module(py)?)?;
     modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
     modules.set_item(retry_policy::MODULE_PATH, retry_policy::module(py)?)?;
-    modules.set_item(deadline::MODULE_PATH, deadline::module(py)?)?;
+    // An already-imported DAG captures DeadlineAlert in its attrs validator.
+    if !loaded_modules.contains("airflow.sdk.definitions.dag")? {
+        modules.set_item(deadline::MODULE_PATH, deadline::module(py)?)?;
+    }
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(
         execution_context::MODULE_PATH,

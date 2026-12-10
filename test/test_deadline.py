@@ -6,7 +6,7 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("startup", ["upstream", "riir", "cached-sdk"])
+@pytest.mark.parametrize("startup", ["upstream", "riir", "cached-sdk", "cached-dag"])
 def test_deadline_contract(tmp_path, startup):
     (tmp_path / "deadline_plugin.py").write_text(
         dedent("""
@@ -52,9 +52,11 @@ import pytest
 from attrs.exceptions import FrozenInstanceError
 
 mode = sys.argv[1]
-if mode == "cached-sdk":
+if mode in ("cached-sdk", "cached-dag"):
     from airflow.sdk import DeadlineAlert as upstream_alert
     from airflow.sdk.definitions import deadline as upstream_deadline
+if mode == "cached-dag":
+    from airflow.sdk import DAG as upstream_dag
 if mode != "upstream":
     import riir_airflow.scheduler
 
@@ -66,6 +68,10 @@ assert sys.modules["airflow.sdk.definitions.deadline"] is deadline
 if mode == "cached-sdk":
     assert deadline is not upstream_deadline
     assert sdk.DeadlineAlert is not upstream_alert
+if mode == "cached-dag":
+    assert deadline is upstream_deadline
+    assert sdk.DeadlineAlert is upstream_alert
+    assert sdk.DAG is upstream_dag
 for name in ("BaseDeadlineReference", "DeadlineAlert", "DeadlineReference", "deadline_reference"):
     assert getattr(sdk, name) is getattr(deadline, name)
 if mode == "upstream":

@@ -13,6 +13,7 @@ use crate::context;
 use crate::core_exceptions;
 use crate::core_lineage;
 use crate::deadline;
+use crate::edges;
 use crate::execution_context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::hooks;
@@ -176,6 +177,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // An already-imported DAG captures DeadlineAlert in its attrs validator.
     if !loaded_modules.contains("airflow.sdk.definitions.dag")? {
         modules.set_item(deadline::MODULE_PATH, deadline::module(py)?)?;
+    }
+    // BaseOperator and the legacy Label alias bind these objects at import time.
+    if !loaded_modules.contains(edges::MODULE_PATH)? {
+        modules.set_item(edges::MODULE_PATH, edges::module(py)?)?;
     }
     modules.set_item(context::MODULE_PATH, context::module(py)?)?;
     modules.set_item(

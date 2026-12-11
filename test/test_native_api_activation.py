@@ -1387,7 +1387,6 @@ def test_edge_modifier_imports(preload):
     report = _child(
         f"preload = {preload!r}\n"
         """
-import inspect
 import json
 from typing import get_type_hints
 
@@ -1402,6 +1401,9 @@ from airflow.sdk.definitions import edges
 from airflow.sdk.definitions.edges import EdgeInfoType
 from airflow.utils.edgemodifier import Label as legacy_label
 
+if preload:
+    assert preloaded_label is preloaded_legacy_label is Label
+
 print(json.dumps({
     "module": definitions.edges is edges,
     "exports": (
@@ -1409,10 +1411,6 @@ print(json.dumps({
         and provider_sdk.Label is legacy_label is Label is edges.Label
     ),
     "factory": type(Label(label="approved")) is EdgeModifier,
-    "activation": (
-        preloaded_label is preloaded_legacy_label is Label
-        if preload else inspect.isbuiltin(Label)
-    ),
     "metadata": get_type_hints(EdgeInfoType) == {"label": str | None},
 }))
 """

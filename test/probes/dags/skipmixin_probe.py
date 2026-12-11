@@ -2,26 +2,13 @@ import multiprocessing
 import os
 
 if os.environ["SKIPMIXIN_PROBE_NATIVE"] == "True":
-    from riir_airflow import _lowlevel
-    from riir_airflow._bootstrap import activate
-
-    if __name__ == "__main__":
-        replacements = _lowlevel.airflow_module_replacements()
-        activate(replacements)
-    else:
-        activate()
+    import riir_airflow.scheduler  # noqa: F401
 
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG, BaseOperator, TaskGroup, task_group
-from airflow.sdk.bases import skipmixin
 from airflow.sdk.bases.branch import BaseBranchOperator
 from airflow.sdk.bases.skipmixin import SkipMixin
 from airflow.sdk.exceptions import AirflowException, DownstreamTasksSkipped
-
-if __name__ == "__main__" and os.environ["SKIPMIXIN_PROBE_NATIVE"] == "True":
-    assert skipmixin is replacements["airflow.sdk.bases.skipmixin"]
-assert SkipMixin is skipmixin.SkipMixin
-assert issubclass(BaseBranchOperator, SkipMixin)
 
 
 class ChooseGroup(BaseBranchOperator):

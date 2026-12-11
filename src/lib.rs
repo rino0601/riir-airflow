@@ -10,6 +10,7 @@ mod context;
 mod core_exceptions;
 mod core_lineage;
 mod deadline;
+mod edges;
 mod execution_context;
 mod executor;
 mod hooks;

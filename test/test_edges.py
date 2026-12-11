@@ -1,0 +1,74 @@
+from test.test_native_api_activation import _child
+
+
+def test_labeled_dag_dependencies():
+    report = _child(
+        """
+import json
+
+import riir_airflow.scheduler
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import DAG, EdgeModifier, Label, TaskGroup, chain, chain_linear
+
+with DAG("labeled_dependencies", schedule=None) as dag:
+    start = EmptyOperator(task_id="start")
+    alternate = EmptyOperator(task_id="alternate")
+    finish = EmptyOperator(task_id="finish")
+    with TaskGroup("build") as build:
+        first = EmptyOperator(task_id="first")
+        last = EmptyOperator(task_id="last")
+    with TaskGroup("publish")  :
+        output = EmptyOperator(task_id="output")
+
+    start >> Label("start build") >> first
+    first >> Label("same group") >> last
+    last >> Label("different groups") >> output
+    finish << EdgeModifier() << output.output
+
+    modifier = Label("progressive")
+    modifier.set_upstream((start, alternate))
+    assert not alternate.downstream_task_ids
+    modifier.set_downstream(finish)
+    chain(alternate, [Label("chain")], build)
+
+try:
+    chain_linear(start, Label("invalid"), finish)
+except ValueError as error:
+    assert "Labels are not supported" in str(error)
+else:
+    raise AssertionError("chain_linear must reject labels")
+
+print(json.dumps({
+    "upstream": {task.task_id: sorted(task.upstream_task_ids) for task in dag.tasks},
+    "labels": [
+        dag.get_edge_info(upstream, downstream)
+        for upstream, downstream in [
+            (start.task_id, first.task_id),
+            (first.task_id, last.task_id),
+            (build.downstream_join_id, output.task_id),
+            (output.task_id, finish.task_id),
+            (start.task_id, finish.task_id),
+            (alternate.task_id, finish.task_id),
+            (alternate.task_id, first.task_id),
+        ]
+    ],
+}))
+"""
+    )
+    assert report["upstream"] == {
+        "start": [],
+        "alternate": [],
+        "build.first": ["alternate", "start"],
+        "build.last": ["build.first"],
+        "publish.output": ["build.last"],
+        "finish": ["alternate", "publish.output", "start"],
+    }
+    assert report["labels"] == [
+        {"label": "start build"},
+        {"label": "same group"},
+        {"label": "different groups"},
+        {"label": None},
+        {"label": "progressive"},
+        {"label": "progressive"},
+        {"label": "chain"},
+    ]

@@ -1380,3 +1380,41 @@ print(json.dumps({
 }))
 """
     ) == {"module": True, "class": True, "loader": True, "providers": True}
+
+
+@pytest.mark.parametrize("preload", [False, True])
+def test_edge_modifier_imports(preload):
+    report = _child(
+        f"preload = {preload!r}\n"
+        """
+import inspect
+import json
+from typing import get_type_hints
+
+if preload:
+    from airflow.sdk import BaseOperator, Label as preloaded_label
+    from airflow.utils.edgemodifier import Label as preloaded_legacy_label
+
+import riir_airflow.scheduler
+from airflow.providers.common.compat import sdk as provider_sdk
+from airflow.sdk import EdgeModifier, Label, definitions
+from airflow.sdk.definitions import edges
+from airflow.sdk.definitions.edges import EdgeInfoType
+from airflow.utils.edgemodifier import Label as legacy_label
+
+print(json.dumps({
+    "module": definitions.edges is edges,
+    "exports": (
+        provider_sdk.EdgeModifier is EdgeModifier is edges.EdgeModifier
+        and provider_sdk.Label is legacy_label is Label is edges.Label
+    ),
+    "factory": type(Label(label="approved")) is EdgeModifier,
+    "activation": (
+        preloaded_label is preloaded_legacy_label is Label
+        if preload else inspect.isbuiltin(Label)
+    ),
+    "metadata": get_type_hints(EdgeInfoType) == {"label": str | None},
+}))
+"""
+    )
+    assert all(report.values()), report

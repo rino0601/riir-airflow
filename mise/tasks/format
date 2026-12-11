@@ -2,5 +2,6 @@
 set -euo pipefail
 
 # Python과 Rust 코드를 포맷한다.
-uv run ruff format .
+uv sync --locked --inexact --no-install-project
+uv run --no-sync ruff format .
 cargo fmt --all

@@ -2,6 +2,6 @@
 set -euo pipefail
 
 # 확장 모듈 빌드 없이 의존성을 설치하고 .env와 prek 훅을 설정한다.
-uv sync --no-install-project
+uv sync --locked --inexact --no-install-project
 mise run configure
-uv run --no-sync prek install --force --allow-missing-config --hook-command 'uv run prek'
+uv run --no-sync prek install --force --allow-missing-config --hook-command 'uv run --no-sync prek'

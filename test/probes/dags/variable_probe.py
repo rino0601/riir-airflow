@@ -33,7 +33,6 @@ KEY = PREFIX + "key"
 
 with DAG("variable_probe", schedule=None) as dag:
 
-    @task
     def verify_variable():
         assert Variable is ModuleVariable is ProviderVariable
         record = Variable(KEY, "initial", "description")
@@ -110,7 +109,6 @@ with DAG("variable_probe", schedule=None) as dag:
         assert Variable.delete(KEY) is None
         assert Variable.get(KEY, default="fallback") == "fallback"
 
-    @task
     def verify_connection():
         conn_id = "connection_probe_db"
         context = get_current_context()
@@ -141,7 +139,6 @@ with DAG("variable_probe", schedule=None) as dag:
 
         asyncio.run(use_async())
 
-    @task
     def verify_state_store():
         context = get_current_context()
         store = context["task_state_store"]
@@ -159,9 +156,13 @@ with DAG("variable_probe", schedule=None) as dag:
 
         asyncio.run(use_async())
 
-    verify_state_store()
-    verify_variable()
-    verify_connection()
+    @task
+    def verify_contract():
+        verify_state_store()
+        verify_variable()
+        verify_connection()
+
+    verify_contract()
 
 
 if __name__ == "__main__":

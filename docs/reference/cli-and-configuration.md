@@ -65,8 +65,8 @@ Rust에서 출력과 서버 실행에 직접 사용합니다.
 
 | 명령 | 동작 |
 | --- | --- |
-| `mise run setup` | `uv sync --no-install-project`, `.env` 생성, 파일 검사·포맷·전체 검사용 prek 훅 설치 |
-| `mise run check` | prek 설정 검사, `mise run format-check`, Ruff 린트, Python/Rust 테스트, 차분 테스트, Zensical 빌드 (커밋 훅 및 CI) |
+| `mise run setup` | `uv sync --locked --inexact --no-install-project`, `.env` 생성, 파일 검사·포맷·전체 검사용 prek 훅 설치 |
+| `mise run check` | 포맷·prek 설정·Ruff·Clippy 검사, 확장 모듈 빌드, 전체 pytest 단일 세션, Zensical 빌드 (커밋 훅 및 CI) |
 | `mise run build` | maturin으로 pyo3 확장 모듈 빌드 |
 | `mise run format` | Python `ruff format .`, Rust `cargo fmt --all` |
 | `mise run format-check` | Python `ruff format --check .`, Rust `cargo fmt --all -- --check` (파일 수정 없음) |

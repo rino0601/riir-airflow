@@ -72,3 +72,33 @@ print(json.dumps({
         {"label": "progressive"},
         {"label": "chain"},
     ]
+
+
+def test_labeled_nested_task_group_to_sibling():
+    assert _child(
+        """
+import json
+
+import riir_airflow.scheduler
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import DAG, Label, TaskGroup
+
+with DAG("nested_labeled_dependencies", schedule=None) as dag:
+    with TaskGroup("parent"):
+        with TaskGroup("nested") as nested:
+            EmptyOperator(task_id="source")
+        sibling = EmptyOperator(task_id="sibling")
+
+    modifier = Label("nested output")
+    modifier.set_upstream(nested)
+    modifier.set_downstream(sibling)
+
+print(json.dumps({
+    "upstream": sorted(sibling.upstream_task_ids),
+    "join_label": dag.get_edge_info(nested.downstream_join_id, sibling.task_id),
+}))
+"""
+    ) == {
+        "upstream": ["parent.nested.source"],
+        "join_label": {"label": "nested output"},
+    }

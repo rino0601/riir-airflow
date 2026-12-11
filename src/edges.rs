@@ -211,16 +211,18 @@ fn connect(
             .chain(modifier.getattr("_downstream")?.try_iter()?)
         {
             let node = node?;
-            if node.is_instance(&group_type)? {
-                groups.add(node.getattr("group_id")?)?;
-                continue;
+            let mut group = task_group(&node, &dag_node)?;
+            if group.is_none() {
+                // TaskGroup is also a DAGNode. Its parent takes precedence.
+                if node.is_instance(&group_type)? {
+                    groups.add(node.getattr("group_id")?)?;
+                    continue;
+                }
+                if node.is_instance(&xcom_arg)? {
+                    group = task_group(&node.getattr("operator")?, &dag_node)?;
+                }
             }
-            let task = if node.is_instance(&xcom_arg)? {
-                node.getattr("operator")?
-            } else {
-                node
-            };
-            if let Some(group) = task_group(&task, &dag_node)? {
+            if let Some(group) = group {
                 if group.getattr("is_root")?.is_truthy()? {
                     groups.add("root")?;
                 } else {

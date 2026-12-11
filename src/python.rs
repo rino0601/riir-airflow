@@ -37,6 +37,7 @@ use crate::variable;
 use crate::wait_policy;
 use crate::window;
 use crate::xcom;
+use crate::xcom_arg;
 use crate::xcom_backend;
 use crate::{plugins_manager, scheduler};
 
@@ -297,6 +298,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
             base_auth_manager::MODULE_PATH,
             base_auth_manager::module(py)?,
         )?;
+    }
+    // Already imported SDK consumers may hold the upstream XComArg types.
+    if !loaded_modules.contains(xcom_arg::MODULE_PATH)? {
+        modules.set_item(xcom_arg::MODULE_PATH, xcom_arg::module(py)?)?;
     }
     Ok(modules)
 }

@@ -39,6 +39,7 @@ mod variable;
 mod wait_policy;
 mod window;
 mod xcom;
+mod xcom_arg;
 mod xcom_backend;
 
 const HEALTH_BODY: &str = r#"{"status":"healthy"}"#;

@@ -752,11 +752,13 @@ fn map_length<'py>(
     resolved_val: &Bound<'py, PyAny>,
     upstream_map_indexes: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    local(xcom_arg.py(), "get_task_map_length")?.call1((
-        xcom_arg.getattr("arg")?,
-        resolved_val,
-        upstream_map_indexes,
-    ))
+    let py = xcom_arg.py();
+    let value = if resolved_val.is_instance(&local(py, "_MapResult")?)? {
+        resolved_val.getattr("value")?
+    } else {
+        resolved_val.clone()
+    };
+    local(py, "get_task_map_length")?.call1((xcom_arg.getattr("arg")?, value, upstream_map_indexes))
 }
 
 #[pyfunction]
@@ -768,10 +770,29 @@ fn combined_length<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = xcom_arg.py();
     let length = local(py, "get_task_map_length")?;
+    let result_type = if operation == "concat" {
+        "_ConcatResult"
+    } else {
+        "_ZipResult"
+    };
+    let components = if resolved_val.is_instance(&local(py, result_type)?)? {
+        Some(resolved_val.getattr("values")?)
+    } else {
+        None
+    };
+    // The runner supplies a composite result. Pair each reference with its
+    // resolved input so nested expressions can compute their own lengths.
     let values = xcom_arg
         .getattr("args")?
         .try_iter()?
-        .map(|arg| length.call1((arg?, resolved_val, upstream_map_indexes)))
+        .enumerate()
+        .map(|(index, arg)| {
+            let value = match &components {
+                Some(components) => components.get_item(index)?,
+                None => resolved_val.clone(),
+            };
+            length.call1((arg?, value, upstream_map_indexes))
+        })
         .collect::<PyResult<Vec<_>>>()?;
     if values.iter().any(Bound::is_none) {
         return Ok(py.None().into_bound(py));

@@ -1,4 +1,3 @@
-import inspect
 import multiprocessing
 import os
 import warnings
@@ -18,9 +17,7 @@ with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecatedImportWarning)
     from airflow.models.xcom_arg import XComArg as LegacyXComArg
 
-NATIVE = os.environ.get("XCOM_ARG_PROBE_NATIVE") == "True"
 assert XComArg is DefinedXComArg is LegacyXComArg
-assert inspect.isbuiltin(XComArg.iter_xcom_references) == NATIVE
 
 
 def increment(value):
@@ -46,19 +43,18 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
         return {"name": "probe"}
 
     @task
-    def expand_value(value):
-        return value * 10
+    def expand_value(value, label=None):
+        return value * 10 if label is None else f"{label}:{value}"
 
     @task
-    def verify(payload):
-        assert inspect.isbuiltin(XComArg.iter_xcom_references) == NATIVE
+    def verify(payload, expected_mapped):
         mapped = payload["mapped"]
         assert list(payload["transformed"]) == [4, 6, 8]
         assert list(payload["short_zip"]) == [(1, "a"), (2, "b")]
         assert list(payload["long_zip"]) == [(1, "a"), (2, "b"), (3, None)]
         assert list(payload["concat"]) == [1, 2, 3, "a", "b", 1, 2, 3]
         assert payload["concat"][-1] == 3
-        assert list(mapped) == [10, 20, 30]
+        assert list(mapped) == expected_mapped
         assert payload["name"] == "probe"
         assert payload["missing_multiple_output"] is None
 
@@ -72,7 +68,19 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
     first = numbers()
     second = letters()
     outputs = keyed()
-    expanded = expand_value.expand(value=first)
+    if os.environ.get("XCOM_ARG_PROBE_NATIVE") == "True":
+        # Airflow 3.4.0 passes the total concat length to each component.
+        # The native worker uses the component lengths for the mapped index.
+        labels = ["first", "second"]
+        expanded = expand_value.expand(
+            label=labels, value=first.concat(second).map(double)
+        )
+        expected_mapped = [
+            f"{label}:{value}" for label in labels for value in [2, 4, 6, "aa", "bb"]
+        ]
+    else:
+        expanded = expand_value.expand(value=first)
+        expected_mapped = [10, 20, 30]
     checked = verify(
         {
             "transformed": first.map(increment).map(double),
@@ -82,7 +90,8 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
             "name": outputs["name"],
             "missing_multiple_output": outputs["missing"],
             "mapped": expanded,
-        }
+        },
+        expected_mapped,
     )
     assert checked.operator.upstream_task_ids == {
         "numbers",

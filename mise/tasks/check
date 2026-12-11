@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# prek 설정 검사 → 포맷/린트 → 테스트 → 문서 빌드 순서로 실행한다.
-# prek 훅이 이 태스크를 호출하므로 여기서는 prek run --all-files를 다시 실행하지 않는다.
-uv run prek validate-config prek.toml
+# 포맷·린트가 통과하기 전에는 PyO3 확장 모듈을 빌드하지 않는다.
+# format-check가 확장 모듈을 제외한 개발 의존성을 동기화한다.
 mise run format-check
-uv run ruff check .
+uv run --no-sync prek validate-config prek.toml
+uv run --no-sync ruff check .
 PYO3_PYTHON="$(uv python find)" cargo clippy --locked --all-targets
-uv run pytest -q --durations=0
-mise run test-rust
-mise run test-differential
-uv run zensical build
+
+# 전체 테스트를 한 세션에서 실행하여 수집 및 세션 fixture를 공유한다.
+uv sync --locked
+uv run --no-sync pytest -q --durations=0 -o addopts=""
+uv run --no-sync zensical build

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use crate::HEALTH_BODY;
 use crate::asset;
+use crate::base_auth_manager;
 use crate::base_executor;
 use crate::base_secrets;
 use crate::chain_mapper;
@@ -285,6 +286,12 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Preserve the class identities already held by DAGs and serializers.
     if !loaded_modules.contains(param::MODULE_PATH)? {
         modules.set_item(param::MODULE_PATH, param::module(py)?)?;
+    }
+    if !loaded_modules.contains(base_auth_manager::MODULE_PATH)? {
+        modules.set_item(
+            base_auth_manager::MODULE_PATH,
+            base_auth_manager::module(py)?,
+        )?;
     }
     Ok(modules)
 }

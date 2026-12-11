@@ -30,6 +30,7 @@ use crate::policies;
 use crate::retry_policy;
 use crate::sdk_exceptions;
 use crate::sdk_types;
+use crate::skipmixin;
 use crate::state;
 use crate::timetable;
 use crate::triggers;
@@ -269,6 +270,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // DAGs, serializers, and providers can already hold the original classes.
     if !loaded_modules.contains(asset::MODULE_PATH)? {
         modules.set_item(asset::MODULE_PATH, asset::module(py)?)?;
+    }
+    // An already-loaded branching operator can hold the upstream mixin as a base.
+    if !loaded_modules.contains(skipmixin::MODULE_PATH)? {
+        modules.set_item(skipmixin::MODULE_PATH, skipmixin::module(py)?)?;
     }
     // Preserve types already bound by SDK consumers and the core exception aliases.
     if !loaded_modules.contains(sdk_exceptions::MODULE_PATH)? {

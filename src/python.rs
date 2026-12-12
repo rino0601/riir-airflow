@@ -13,6 +13,7 @@ use crate::context;
 use crate::core_exceptions;
 use crate::core_lineage;
 use crate::deadline;
+use crate::decorator;
 use crate::edges;
 use crate::execution_context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
@@ -307,6 +308,9 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Already imported SDK consumers may hold the upstream XComArg types.
     if !loaded_modules.contains(xcom_arg::MODULE_PATH)? {
         modules.set_item(xcom_arg::MODULE_PATH, xcom_arg::module(py)?)?;
+    }
+    if !loaded_modules.contains(decorator::MODULE_PATH)? {
+        modules.set_item(decorator::MODULE_PATH, decorator::module(py)?)?;
     }
     Ok(modules)
 }

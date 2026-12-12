@@ -130,7 +130,10 @@ fn command() -> Command {
                 .about("Inspect local DAG files")
                 .subcommand_required(true)
                 .subcommand(dag_command("list", "List local DAGs"))
-                .subcommand(dag_command("list-import-errors", "List local DAG import errors")),
+                .subcommand(dag_command(
+                    "list-import-errors",
+                    "List local DAG import errors",
+                )),
         )
         .subcommand(
             Command::new("scheduler-status")

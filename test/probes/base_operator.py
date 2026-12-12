@@ -75,8 +75,6 @@ with DAG(
             task_id="mapped", python_callable=increment
         ).expand(op_args=[[1], [2]])
         assert dag.get_task("group.mapped") is mapped
-        assert mapped.unmap({"op_args": [1]}).retries == 3
-        assert dag.get_task("group.mapped") is mapped
 
     nodes = [Add(task_id=f"n{i}") for i in range(7)]
     chain(nodes[0], nodes[1:3], nodes[3:5])

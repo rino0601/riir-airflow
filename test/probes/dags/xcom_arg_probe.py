@@ -8,7 +8,8 @@ if os.environ.get("XCOM_ARG_PROBE_NATIVE") == "True":
     import riir_airflow.scheduler  # noqa: F401
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import DAG, XComArg, get_current_context, task
+from airflow.providers.standard.operators.python import PythonOperator
+from airflow.sdk import DAG, TaskGroup, XComArg, get_current_context, task
 from airflow.sdk.definitions.xcom_arg import XComArg as DefinedXComArg
 from airflow.sdk.exceptions import XComNotFound
 from airflow.utils.deprecation_tools import DeprecatedImportWarning
@@ -28,7 +29,16 @@ def double(value):
     return 2 * value
 
 
+def mapped_options(value):
+    operator = get_current_context()["task"]
+    return [value, operator.retries, operator.owner]
+
+
 with DAG("xcom_arg_probe", schedule=None) as dag:
+    with TaskGroup("group", default_args={"retries": 3, "owner": "team"}):
+        options = PythonOperator.partial(
+            task_id="options", python_callable=mapped_options
+        ).expand(op_args=[[1], [2]])
 
     @task
     def numbers():
@@ -55,6 +65,7 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
         assert list(payload["concat"]) == [1, 2, 3, "a", "b", 1, 2, 3]
         assert payload["concat"][-1] == 3
         assert list(mapped) == expected_mapped
+        assert list(payload["options"]) == [[1, 3, "team"], [2, 3, "team"]]
         assert payload["name"] == "probe"
         assert payload["missing_multiple_output"] is None
 
@@ -90,6 +101,7 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
             "name": outputs["name"],
             "missing_multiple_output": outputs["missing"],
             "mapped": expanded,
+            "options": options.output,
         },
         expected_mapped,
     )
@@ -98,6 +110,7 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
         "letters",
         "keyed",
         "expand_value",
+        "group.options",
     }
     assert first == XComArg(first.operator)
     assert str(outputs["name"]) == (

@@ -34,6 +34,7 @@ mod retry_policy;
 mod scheduler;
 mod sdk_exceptions;
 mod sdk_types;
+mod sensor;
 mod skipmixin;
 mod state;
 mod timetable;

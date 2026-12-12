@@ -22,6 +22,7 @@ mod lineage;
 mod listener;
 mod local_executor;
 mod notifier;
+mod operator;
 mod operatorlink;
 mod param;
 mod partition_mapper;

@@ -24,6 +24,7 @@ use crate::lineage;
 use crate::listener;
 use crate::local_executor::drain_local_commands;
 use crate::notifier;
+use crate::operator;
 use crate::operatorlink;
 use crate::param;
 use crate::partition_mapper;
@@ -308,6 +309,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Already imported SDK consumers may hold the upstream XComArg types.
     if !loaded_modules.contains(xcom_arg::MODULE_PATH)? {
         modules.set_item(xcom_arg::MODULE_PATH, xcom_arg::module(py)?)?;
+    }
+    // Providers may already inherit the original class. Keep that hierarchy intact.
+    if !loaded_modules.contains(operator::MODULE_PATH)? {
+        modules.set_item(operator::MODULE_PATH, operator::module(py)?)?;
     }
     if !loaded_modules.contains(decorator::MODULE_PATH)? {
         modules.set_item(decorator::MODULE_PATH, decorator::module(py)?)?;

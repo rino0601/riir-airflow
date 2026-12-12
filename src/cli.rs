@@ -3,7 +3,7 @@ use std::ffi::{OsStr, OsString};
 
 use clap::builder::OsStringValueParser;
 use clap::error::ErrorKind;
-use clap::{Arg, Command};
+use clap::{Arg, ArgAction, Command};
 use serde_json::Value;
 
 pub enum ServeMode {
@@ -37,6 +37,7 @@ pub enum Subcommand {
     Show,
     Serve { port: Option<u16> },
     SchedulerStatus { database: OsString },
+    Dags { import_errors: bool, output: String },
 }
 
 #[derive(Debug)]
@@ -79,6 +80,24 @@ pub fn settings_mode() -> OsString {
     Environment::read().mode.unwrap_or_else(|| "dev".into())
 }
 
+fn dag_command(name: &'static str, about: &'static str) -> Command {
+    Command::new(name)
+        .about(about)
+        .arg(
+            Arg::new("local")
+                .long("local")
+                .action(ArgAction::SetTrue)
+                .help("Parse local DAG files (the default)"),
+        )
+        .arg(
+            Arg::new("output")
+                .short('o')
+                .long("output")
+                .value_parser(["table", "json"])
+                .default_value("table"),
+        )
+}
+
 fn command() -> Command {
     Command::new("riir-airflow")
         .about("riir-airflow CLI")
@@ -106,6 +125,13 @@ fn command() -> Command {
                 .args_override_self(true),
         )
         .subcommand(Command::new("show").about("Print the current mode"))
+        .subcommand(
+            Command::new("dags")
+                .about("Inspect local DAG files")
+                .subcommand_required(true)
+                .subcommand(dag_command("list", "List local DAGs"))
+                .subcommand(dag_command("list-import-errors", "List local DAG import errors")),
+        )
         .subcommand(
             Command::new("scheduler-status")
                 .about("Read scheduler state counts from an Airflow SQLite database")
@@ -167,6 +193,13 @@ pub fn parse(args: Vec<OsString>, program: &str) -> Result<Config, CliExit> {
         Some((name, mut args)) if name == "scheduler-status" => Subcommand::SchedulerStatus {
             database: args.remove_one::<OsString>("database").unwrap(),
         },
+        Some((name, mut args)) if name == "dags" => {
+            let (name, mut args) = args.remove_subcommand().unwrap();
+            Subcommand::Dags {
+                import_errors: name == "list-import-errors",
+                output: args.remove_one::<String>("output").unwrap(),
+            }
+        }
         Some((_, args)) => resolve_serve(args, environment.serve.as_deref())?,
         None => {
             let help = parser.render_help();

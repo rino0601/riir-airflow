@@ -30,6 +30,10 @@ At RIIR startup, ported [Airflow 3.4.0 Python public APIs](https://airflow.apach
 
 See [architecture](./docs/explanation/architecture.md#airflow-python-api) for the target design.
 
+## Examples
+
+Run `mise run examples:basic` to compare the installed Apache Airflow example DAGs with RIIR using the local DAG CLI. See [basic](examples/basic/README.md).
+
 ## Serve
 
 Install `riir-airflow` and run `riir-airflow serve`. The Rust Axum listener

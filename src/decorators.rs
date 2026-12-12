@@ -1,0 +1,131 @@
+use pyo3::{
+    exceptions::{PyAttributeError, PyTypeError},
+    prelude::*,
+    types::{PyDict, PyList, PyTuple},
+};
+
+pub const MODULE_PATH: &str = "airflow.sdk.definitions.decorators";
+
+#[pyclass(dict, subclass, module = "airflow.sdk.definitions.decorators")]
+struct TaskDecoratorCollection;
+
+#[pymethods]
+impl TaskDecoratorCollection {
+    #[new]
+    fn new() -> Self {
+        Self
+    }
+
+    fn __getattr__<'py>(slf: &Bound<'py, Self>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+        let py = slf.py();
+        if name.starts_with("__") {
+            let class = slf.get_type().name()?;
+            return Err(PyAttributeError::new_err(format!(
+                "{class} has no attribute {}",
+                name.into_pyobject(py)?.repr()?
+            )));
+        }
+        let decorators = py
+            .import(MODULE_PATH)?
+            .getattr("ProvidersManagerTaskRuntime")?
+            .call0()?
+            .getattr("taskflow_decorators")?;
+        if !decorators.contains(name)? {
+            return Err(PyAttributeError::new_err(format!(
+                "task decorator {} not found",
+                name.into_pyobject(py)?.repr()?
+            )));
+        }
+        decorators.get_item(name)
+    }
+
+    #[pyo3(signature = (*args, **kwargs))]
+    fn __call__<'py>(
+        slf: &Bound<'py, Self>,
+        args: &Bound<'py, PyTuple>,
+        kwargs: Option<&Bound<'py, PyDict>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        Self::__getattr__(slf, "python")?.call(args, kwargs)
+    }
+}
+
+#[pyfunction]
+fn result(t: Bound<'_, PyAny>) -> PyResult<Bound<'_, PyAny>> {
+    if !t
+        .py()
+        .import(crate::decorator::MODULE_PATH)?
+        .call_method1("is_decorated_task", (&t,))?
+        .is_truthy()?
+    {
+        return Err(PyTypeError::new_err(
+            "@result must be used on top of a @task-decorated function",
+        ));
+    }
+    t.setattr("returns_dag_result", true)?;
+    Ok(t)
+}
+
+#[pyfunction]
+fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let base = py.import(crate::decorator::MODULE_PATH)?;
+    for name in ["TaskDecorator", "is_decorated_task"] {
+        m.add(name, base.getattr(name)?)?;
+    }
+    m.add(
+        "dag",
+        py.import("airflow.sdk.definitions.dag")?.getattr("dag")?,
+    )?;
+    let condition = py.import("airflow.sdk.definitions.decorators.condition")?;
+    let setup = py.import("airflow.sdk.definitions.decorators.setup_teardown")?;
+    for (name, alias) in [("setup_task", "setup"), ("teardown_task", "teardown")] {
+        let function = setup.getattr(name)?;
+        m.add(name, &function)?;
+        m.add(alias, function)?;
+    }
+    m.add(
+        "task_group",
+        py.import("airflow.sdk.definitions.decorators.task_group")?
+            .getattr("task_group")?,
+    )?;
+    m.add(
+        "ProvidersManagerTaskRuntime",
+        py.import("airflow.sdk.providers_manager_runtime")?
+            .getattr("ProvidersManagerTaskRuntime")?,
+    )?;
+    let class = py.get_type::<TaskDecoratorCollection>();
+    for name in ["run_if", "skip_if"] {
+        let function = condition.getattr(name)?;
+        m.add(name, &function)?;
+        class.setattr(
+            name,
+            py.import("builtins")?
+                .call_method1("staticmethod", (function,))?,
+        )?;
+    }
+    m.add_class::<TaskDecoratorCollection>()?;
+    m.add("task", class.call0()?)?;
+    m.add_function(wrap_pyfunction!(result, m)?)?;
+    m.setattr(
+        "__all__",
+        PyList::new(
+            py,
+            [
+                "TaskDecorator",
+                "TaskDecoratorCollection",
+                "dag",
+                "result",
+                "task",
+                "task_group",
+                "setup",
+                "teardown",
+            ],
+        )?,
+    )
+}
+
+pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let m = PyModule::new(py, MODULE_PATH)?;
+    m.add("_riir_exec_module", wrap_pyfunction!(initialize, &m)?)?;
+    Ok(m)
+}

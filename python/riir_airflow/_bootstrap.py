@@ -82,6 +82,10 @@ def _install(path: str, module: ModuleType, loader: _ReplacementLoader) -> None:
         raise ValueError(f"not a nested Airflow module path: {path}")
     parent = importlib.import_module(parent_name)
     original = sys.modules.get(path)
+    # The parent may have imported this child and then exported a callable
+    # under the same name. Preserve the completed package initialization.
+    if original is module and module.__loader__ is loader:
+        return
     if original is None and any(
         initializer in vars(module)
         for initializer in ("_riir_exec_module", "_riir_exec_module_with_upstream")

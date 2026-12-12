@@ -110,6 +110,41 @@ with DAG("decorator_probe", schedule=None):
 
     assert grouped(2).operator.task_id == "grouped.add"
 
+    @task_group(group_id="batch", tooltip="explicit")
+    def batch(x, y=1):
+        """literal.md"""
+        add(x, y)
+
+    first = batch(2)
+    assert first.group_id == "batch"
+    assert first.tooltip == "explicit" and first.doc_md == "literal.md"
+    assert batch(3).group_id == "batch__1"
+    assert (
+        batch.override(group_id="other").partial(y=2).expand(x=[1, 2]).group_id
+        == "other"
+    )
+    assert batch.expand_kwargs([{"x": 2}]).group_id == "batch__2"
+    assert grouped.expand(x=[1]).operator.task_id == "grouped__1.add"
+    assert grouped.expand_kwargs([{"x": 1}]).operator.task_id == "grouped__2.add"
+    with pytest.raises(TypeError, match="no arguments"):
+        grouped.expand()
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        grouped.partial(other=1)
+    with pytest.raises(ValueError, match="unexpected type"):
+        grouped.expand(x=1)
+    with pytest.raises(TypeError, match="expected XComArg"):
+        grouped.expand_kwargs([1])
+
+    @task_group
+    def variadic(*args):
+        raise RuntimeError("body failed")
+
+    with pytest.raises(TypeError, match="not supported"):
+        variadic.expand_kwargs([{}])
+    with pytest.raises(RuntimeError, match="body failed"):
+        variadic()
+    assert add.override(task_id="outside")(1, 2).operator.task_id == "outside"
+
     @task.bash
     def echo(message):
         return f"echo {message}"

@@ -1,0 +1,102 @@
+import sys
+from datetime import timedelta
+
+import pytest
+
+if sys.argv[1] == "provider-first":
+    from airflow.providers.standard.operators.python import PythonOperator as Preloaded
+    from airflow.sdk import BaseOperator as Original
+
+if sys.argv[1] != "airflow":
+    import riir_airflow.scheduler  # noqa: F401
+
+from airflow import sdk
+from airflow.providers.standard.operators.python import PythonOperator
+from airflow.sdk import DAG, BaseAsyncOperator, BaseOperator, TaskGroup, task
+from airflow.sdk.bases import operator
+from airflow.sdk.bases.operator import chain, chain_linear, cross_downstream
+
+assert operator.BaseOperator is BaseOperator
+assert operator.BaseAsyncOperator is BaseAsyncOperator
+assert sdk.chain is chain
+assert sdk.chain_linear is chain_linear
+assert sdk.cross_downstream is cross_downstream
+assert issubclass(PythonOperator, BaseOperator)
+if sys.argv[1] == "provider-first":
+    assert Original is BaseOperator and Preloaded is PythonOperator
+
+
+class Add(BaseAsyncOperator):
+    async def aexecute(self, context):
+        return context["value"] + 1
+
+
+@task
+def identity(value):
+    return value
+
+
+def increment(number):
+    return number + 1
+
+
+with DAG(
+    "options",
+    schedule=None,
+    params={"level": "dag", "unchanged": 2},
+    default_args={"owner": "root", "retries": 2, "retry_delay": 30},
+) as dag:
+    source = identity(3)
+    with TaskGroup("group", default_args={"owner": "team", "retries": 3}):
+        op = PythonOperator(
+            task_id="add",
+            python_callable=increment,
+            op_args=[source],
+            default_args={"retries": 4, "params": {"level": "defaults"}},
+            params={"level": "task"},
+        )
+        assert dag.get_task("group.add") is op
+        assert op.owner == "team" and op.retries == 4
+        assert op.retry_delay == timedelta(seconds=30)
+        assert op.params["level"] == "defaults" and op.params["unchanged"] == 2
+        assert dag.params["level"] == "dag"
+        assert op.upstream_task_ids == {"identity"}
+        second = identity.override(retries=5)(op.output).operator
+        assert second.retries == 5 and second.owner == "team"
+        assert second.upstream_task_ids == {"group.add"}
+        extra = identity(8)
+        op.op_args = [extra]
+        assert extra.operator.task_id in op.upstream_task_ids
+        run = op.prepare_for_execution()
+        run.op_args = [4]
+        assert run.execute(context={}) == 5
+        assert op.op_args == [extra]
+        mapped = PythonOperator.partial(
+            task_id="mapped", python_callable=increment
+        ).expand(op_args=[[1], [2]])
+        assert dag.get_task("group.mapped") is mapped
+
+    nodes = [Add(task_id=f"n{i}") for i in range(7)]
+    chain(nodes[0], nodes[1:3], nodes[3:5])
+    assert nodes[1].downstream_task_ids == {"n3"}
+    cross_downstream(nodes[3:5], nodes[5:])
+    assert nodes[3].downstream_task_ids == {"n5", "n6"}
+    chain_linear(nodes[1:3], nodes[3:5])
+    assert nodes[1].downstream_task_ids == {"n3", "n4"}
+    with pytest.raises(ValueError, match="different length"):
+        chain(nodes[:2], nodes[2:5])
+    with pytest.raises(TypeError, match="python_callable"):
+        PythonOperator(task_id="missing")
+    with pytest.raises(ValueError, match="pool slots"):
+        Add(task_id="invalid", pool_slots=0)
+
+assert nodes[0].prepare_for_execution().execute(context={"value": 4}) == 5
+with pytest.raises(ValueError, match="can not be changed"):
+    op.dag = DAG("other", schedule=None)
+
+with pytest.raises(sdk.exceptions.TaskDeferred) as deferred:
+    op.defer(trigger=None, method_name="complete", kwargs={"value": 7}, timeout=10)
+assert deferred.value.method_name == "complete"
+assert deferred.value.timeout == 10
+with pytest.raises(sdk.exceptions.TaskDeferralTimeout):
+    op.resume_execution("__fail__", {"error": "Trigger timeout"}, {})

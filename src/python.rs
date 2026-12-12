@@ -32,6 +32,7 @@ use crate::policies;
 use crate::retry_policy;
 use crate::sdk_exceptions;
 use crate::sdk_types;
+use crate::sensor;
 use crate::skipmixin;
 use crate::state;
 use crate::timetable;
@@ -274,6 +275,9 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         modules.set_item(asset::MODULE_PATH, asset::module(py)?)?;
     }
     // An already-loaded branching operator can hold the upstream mixin as a base.
+    if !loaded_modules.contains(sensor::MODULE_PATH)? {
+        modules.set_item(sensor::MODULE_PATH, sensor::module(py)?)?;
+    }
     if !loaded_modules.contains(skipmixin::MODULE_PATH)? {
         modules.set_item(skipmixin::MODULE_PATH, skipmixin::module(py)?)?;
     }

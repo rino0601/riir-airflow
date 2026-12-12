@@ -12,9 +12,15 @@ if sys.argv[1] != "airflow":
 
 from airflow import sdk
 from airflow.providers.standard.operators.python import PythonOperator
+from airflow.providers.standard.sensors.python import PythonSensor
 from airflow.sdk import DAG, BaseAsyncOperator, BaseOperator, TaskGroup, task
-from airflow.sdk.bases import operator
+from airflow.sdk.bases import operator, sensor
 from airflow.sdk.bases.operator import chain, chain_linear, cross_downstream
+from airflow.sdk.exceptions import (
+    AirflowRescheduleException,
+    AirflowSensorTimeout,
+    AirflowSkipException,
+)
 
 assert operator.BaseOperator is BaseOperator
 assert operator.BaseAsyncOperator is BaseAsyncOperator
@@ -100,3 +106,82 @@ assert deferred.value.method_name == "complete"
 assert deferred.value.timeout == 10
 with pytest.raises(sdk.exceptions.TaskDeferralTimeout):
     op.resume_execution("__fail__", {"error": "Trigger timeout"}, {})
+
+
+assert sdk.BaseSensorOperator is sensor.BaseSensorOperator
+assert sdk.PokeReturnValue is sensor.PokeReturnValue
+assert issubclass(PythonSensor, sdk.BaseSensorOperator)
+assert issubclass(sdk.BaseSensorOperator, BaseOperator)
+assert {"reschedule", "_is_sensor"} <= PythonSensor.get_serialized_fields()
+payload = {"answer": 42}
+results = iter(
+    [sdk.PokeReturnValue(False, "pending"), sdk.PokeReturnValue(True, payload)]
+)
+wait = PythonSensor(
+    task_id="wait", python_callable=lambda: next(results), poke_interval=0
+)
+assert wait.execute({}) is payload
+
+
+class Attempt:
+    def __init__(self, start=None):
+        self.start = start
+
+    def get_first_reschedule_date(self, context):
+        return self.start
+
+
+before = sdk.timezone.utcnow()
+retry = PythonSensor(
+    task_id="retry",
+    python_callable=lambda: False,
+    mode="reschedule",
+    poke_interval=timedelta(seconds=60),
+    exponential_backoff=True,
+    max_wait=5,
+    timeout=120,
+)
+with pytest.raises(AirflowRescheduleException) as scheduled:
+    retry.execute({"ti": Attempt()})
+assert (
+    before + timedelta(seconds=5)
+    <= scheduled.value.reschedule_date
+    <= sdk.timezone.utcnow() + timedelta(seconds=5)
+)
+expired = Attempt(before - timedelta(minutes=3))
+with pytest.raises(AirflowSensorTimeout):
+    retry.execute({"ti": expired})
+retry.soft_fail = True
+with pytest.raises(AirflowSkipException):
+    retry.execute({"ti": expired})
+
+
+@sensor.poke_mode_only
+class LocalSensor(PythonSensor):
+    pass
+
+
+with pytest.raises(ValueError, match="Only 'poke'"):
+    LocalSensor(task_id="local", mode="reschedule", python_callable=lambda: True)
+
+
+def fail():
+    raise ValueError("broken callback")
+
+
+skippable = PythonSensor(task_id="skip", python_callable=fail, never_fail=True)
+with pytest.raises(AirflowSkipException) as skipped:
+    skippable.execute({})
+assert isinstance(skipped.value.__cause__, ValueError)
+with pytest.raises(AirflowSensorTimeout):
+    wait.resume_execution(
+        operator.TRIGGER_FAIL_REPR,
+        {"error": operator.TriggerFailureReason.TRIGGER_TIMEOUT},
+        {},
+    )
+with pytest.raises(AirflowSkipException):
+    skippable.resume_execution(
+        operator.TRIGGER_FAIL_REPR,
+        {"error": operator.TriggerFailureReason.TRIGGER_TIMEOUT},
+        {},
+    )

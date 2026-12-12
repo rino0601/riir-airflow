@@ -1,3 +1,4 @@
+pub mod task_group;
 use pyo3::{
     exceptions::{PyAttributeError, PyTypeError},
     prelude::*,
@@ -85,8 +86,7 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     m.add(
         "task_group",
-        py.import("airflow.sdk.definitions.decorators.task_group")?
-            .getattr("task_group")?,
+        py.import(task_group::MODULE_PATH)?.getattr("task_group")?,
     )?;
     m.add(
         "ProvidersManagerTaskRuntime",

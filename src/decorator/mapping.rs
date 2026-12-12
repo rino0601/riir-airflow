@@ -137,9 +137,8 @@ pub(super) fn expand<'p>(s: Obj<'p>, map_kwargs: Option<Dict<'p>>) -> PyResult<O
     )
 }
 
-#[pyfunction(signature=(s,kwargs,*,strict=true))]
-pub(super) fn expand_kwargs<'p>(s: Obj<'p>, kwargs: Obj<'p>, strict: bool) -> PyResult<Obj<'p>> {
-    let py = s.py();
+pub(crate) fn validate_expand_kwargs(kwargs: &Obj<'_>) -> PyResult<()> {
+    let py = kwargs.py();
     let xcom = sym(py, XCOM, "XComArg")?;
     let type_name = kwargs.get_type().name()?;
     let invalid =
@@ -157,6 +156,13 @@ pub(super) fn expand_kwargs<'p>(s: Obj<'p>, kwargs: Obj<'p>, strict: bool) -> Py
             }
         }
     }
+    Ok(())
+}
+
+#[pyfunction(signature=(s,kwargs,*,strict=true))]
+pub(super) fn expand_kwargs<'p>(s: Obj<'p>, kwargs: Obj<'p>, strict: bool) -> PyResult<Obj<'p>> {
+    let py = s.py();
+    validate_expand_kwargs(&kwargs)?;
     check_trigger(&s, &kwargs, "expand_kwargs")?;
     mapped(
         &s,

@@ -252,7 +252,8 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
     modules.set_item(retry_policy::MODULE_PATH, retry_policy::module(py)?)?;
     // An already-imported DAG captures DeadlineAlert in its attrs validator.
-    if !loaded_modules.contains("airflow.sdk.definitions.dag")? {
+    if !loaded_modules.contains(crate::dag::MODULE_PATH)? {
+        modules.set_item(crate::dag::MODULE_PATH, crate::dag::module(py)?)?;
         modules.set_item(deadline::MODULE_PATH, deadline::module(py)?)?;
     }
     // BaseOperator and the legacy Label alias bind these objects at import time.
@@ -412,6 +413,8 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(hello, m)?)?;
     m.add_function(wrap_pyfunction!(drain_local_commands, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::dag_test::_run_test_tasks, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::dag_test::_queue_inline_task, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(airflow_mount_path, m)?)?;
     m.add_function(wrap_pyfunction!(health_response, m)?)?;

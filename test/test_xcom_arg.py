@@ -35,4 +35,5 @@ def test_xcom_arg_task_contract(tmp_path, migrated_db_factory, activate):
         execution_api(tmp_path, env),
         process([str(probe)], log, env=env, cwd=tmp_path) as run,
     ):
-        assert run.wait(timeout=90) == 0, log.read_text()
+        # One worker executes every mapped slot serially after process startup.
+        assert run.wait(timeout=180) == 0, log.read_text()

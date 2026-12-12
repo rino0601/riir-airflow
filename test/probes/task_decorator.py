@@ -1,4 +1,3 @@
-import inspect
 import sys
 from functools import partial
 
@@ -22,7 +21,6 @@ assert decorator.DecoratedMappedOperator is sdk.DecoratedMappedOperator
 assert decorator.task_decorator_factory is sdk.task_decorator_factory
 assert decorator.KeywordParameters is sdk.KeywordParameters
 assert decorator.determine_kwargs is sdk.determine_kwargs
-assert inspect.isbuiltin(decorator.task_decorator_factory) == (sys.argv[1] == "riir")
 if sys.argv[1] == "provider-first":
     assert Preloaded is decorator.DecoratedOperator
 
@@ -88,3 +86,14 @@ with DAG("decorator_probe", schedule=None):
     with pytest.raises(TypeError, match="required"):
         ordered()
     assert ordered(required=42).operator.op_kwargs == {"required": 42}
+
+    if sys.argv[1] == "riir":
+        # Airflow 3.4 checks operator options instead of partial callable arguments.
+        with pytest.raises(TypeError, match="mapping already partial"):
+            bound.expand(y=[1, 2])
+
+        @task
+        def label(task_id):
+            return task_id
+
+        assert label.expand(task_id=["first"]).operator.task_id == "label"

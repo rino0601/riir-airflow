@@ -127,7 +127,9 @@ pub(super) fn expand<'p>(s: Obj<'p>, map_kwargs: Option<Dict<'p>>) -> PyResult<O
     check_trigger(&s, &kw, "expand")?;
     validate(s.clone(), "expand", kw.clone())?;
     let opts = options(&s)?;
-    distinct(&opts, &kw, "mapping already partial")?;
+    if let Some(bound) = opts.get_item("op_kwargs")? {
+        distinct(&bound, &kw, "mapping already partial")?;
+    }
     teardown(&s, &opts)?;
     mapped(
         &s,

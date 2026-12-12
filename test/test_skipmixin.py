@@ -41,6 +41,9 @@ def test_skipmixin_task_contract(tmp_path, migrated_db_factory, activate):
         assert run.wait(timeout=90) == 0, log.read_text()
 
     with closing(sqlite3.connect(tmp_path / "airflow.db")) as database:
+        assert database.execute(
+            "SELECT state FROM dag_run WHERE dag_id = 'skipmixin_probe'"
+        ).fetchall() == [("success",)]
         states = database.execute(
             "SELECT task_id, region_index, state FROM task_instance "
             "WHERE dag_id = 'skipmixin_probe' AND working_set IS TRUE"

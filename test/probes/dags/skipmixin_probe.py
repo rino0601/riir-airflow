@@ -52,7 +52,19 @@ class InvalidBranch(BaseOperator, SkipMixin):
                 raise AssertionError("Invalid branch was accepted")
 
 
-with DAG("skipmixin_probe", schedule=None) as dag:
+if os.environ["SKIPMIXIN_PROBE_NATIVE"] == "True":
+
+    class ProbeDAG(DAG):
+        def test(self, *, use_executor):
+            from riir_airflow._dag_test import _run_executor_test
+
+            assert use_executor
+            return _run_executor_test(self)
+else:
+    ProbeDAG = DAG
+
+
+with ProbeDAG("skipmixin_probe", schedule=None) as dag:
     branch = ChooseGroup(task_id="branch")
     with TaskGroup("selected") as selected:
         root = EmptyOperator(task_id="root")

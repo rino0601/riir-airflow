@@ -14,6 +14,7 @@ use crate::core_exceptions;
 use crate::core_lineage;
 use crate::deadline;
 use crate::decorator;
+use crate::decorators;
 use crate::edges;
 use crate::execution_context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
@@ -320,6 +321,9 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     }
     if !loaded_modules.contains(decorator::MODULE_PATH)? {
         modules.set_item(decorator::MODULE_PATH, decorator::module(py)?)?;
+    }
+    if !loaded_modules.contains(decorators::MODULE_PATH)? {
+        modules.set_item(decorators::MODULE_PATH, decorators::module(py)?)?;
     }
     Ok(modules)
 }

@@ -11,9 +11,46 @@ if sys.argv[1] != "airflow":
 
 from airflow.providers.common.compat import sdk
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import DAG, TriggerRule, task, task_group, teardown
+from airflow.sdk import DAG, TriggerRule, dag, result, setup, task, task_group, teardown
 from airflow.sdk.bases import decorator
-from airflow.sdk.definitions.decorators import TaskDecorator
+from airflow.sdk.definitions import decorators
+from airflow.sdk.definitions.decorators import TaskDecorator, TaskDecoratorCollection
+from airflow.sdk.definitions.decorators.condition import run_if, skip_if
+from airflow.sdk.definitions.decorators.setup_teardown import setup_task, teardown_task
+from airflow.sdk.definitions.decorators.task_group import task_group as group
+from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
+
+assert decorators.dag is dag
+assert decorators.task_group is task_group is group
+assert decorators.setup is setup is setup_task
+assert decorators.teardown is teardown is teardown_task
+assert decorators.task is task and isinstance(task, TaskDecoratorCollection)
+assert decorators.result is result
+assert task.run_if is TaskDecoratorCollection.run_if is run_if
+assert task.skip_if is TaskDecoratorCollection.skip_if is skip_if
+registered = ProvidersManagerTaskRuntime().taskflow_decorators
+assert task.python is registered["python"]
+assert TaskDecoratorCollection().bash is registered["bash"]
+with pytest.raises(
+    AttributeError, match="TaskDecoratorCollection has no attribute '__missing__'"
+):
+    _ = task.__missing__
+with pytest.raises(AttributeError, match="task decorator 'missing' not found"):
+    _ = task.missing
+with pytest.raises(TypeError, match="@result must be used on top"):
+    result(lambda: None)
+
+
+@task(task_id="output")
+def emit():
+    return 1
+
+
+assert result(t=emit) is emit
+with DAG("result_probe", schedule=None):
+    output = emit().operator
+    assert output.task_id == "output"
+    assert output.returns_dag_result
 
 assert decorator.TaskDecorator is TaskDecorator is sdk.TaskDecorator
 assert decorator.DecoratedOperator is sdk.DecoratedOperator

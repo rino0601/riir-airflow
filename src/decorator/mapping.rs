@@ -106,13 +106,12 @@ fn check_trigger(s: &Obj<'_>, values: &Obj<'_>, method: &str) -> PyResult<()> {
     {
         return Ok(());
     }
-    let xcom = sym(s.py(), XCOM, "XComArg")?;
-    for v in values.call_method0("values")?.try_iter()? {
-        if v?.is_instance(&xcom)? {
-            return Err(PyValueError::new_err(format!(
-                "Task-generated mapping within a task using '{method}' is not allowed with trigger rule 'always'."
-            )));
-        }
+    let references =
+        sym(s.py(), XCOM, "XComArg")?.call_method1("iter_xcom_references", (values,))?;
+    if references.try_iter()?.next().transpose()?.is_some() {
+        return Err(PyValueError::new_err(format!(
+            "Task-generated mapping within a task using '{method}' is not allowed with trigger rule 'always'."
+        )));
     }
     Ok(())
 }
@@ -130,7 +129,6 @@ pub(super) fn expand<'p>(s: Obj<'p>, map_kwargs: Option<Dict<'p>>) -> PyResult<O
     if let Some(bound) = opts.get_item("op_kwargs")? {
         distinct(&bound, &kw, "mapping already partial")?;
     }
-    teardown(&s, &opts)?;
     mapped(
         &s,
         opts,
@@ -156,10 +154,10 @@ pub(super) fn expand_kwargs<'p>(s: Obj<'p>, kwargs: Obj<'p>, strict: bool) -> Py
                 if !row.is_instance(&sym(py, "collections.abc", "Mapping")?)? {
                     return Err(invalid());
                 }
-                check_trigger(&s, &row, "expand_kwargs")?;
             }
         }
     }
+    check_trigger(&s, &kwargs, "expand_kwargs")?;
     mapped(
         &s,
         options(&s)?,
@@ -173,6 +171,7 @@ fn pop<'p>(d: &Dict<'p>, key: &str) -> PyResult<Obj<'p>> {
 }
 
 fn mapped<'p>(s: &Obj<'p>, opts: Dict<'p>, input: Obj<'p>, strict: bool) -> PyResult<Obj<'p>> {
+    teardown(s, &opts)?;
     let py = s.py();
     sym(py, MAP, "ensure_xcomarg_return_value")?.call1((input.getattr("value")?,))?;
     let mut dag = pop(&opts, "dag")?;

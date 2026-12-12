@@ -11,7 +11,7 @@ if sys.argv[1] != "airflow":
 
 from airflow.providers.common.compat import sdk
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import DAG, task, task_group
+from airflow.sdk import DAG, TriggerRule, task, task_group, teardown
 from airflow.sdk.bases import decorator
 from airflow.sdk.definitions.decorators import TaskDecorator
 
@@ -97,3 +97,26 @@ with DAG("decorator_probe", schedule=None):
             return task_id
 
         assert label.expand(task_id=["first"]).operator.task_id == "label"
+
+        @teardown
+        def cleanup(x):
+            return x
+
+        cleanup_op = cleanup.expand_kwargs([{"x": 1}]).operator
+        assert cleanup_op.is_teardown
+        assert cleanup_op.trigger_rule == TriggerRule.ALL_DONE_SETUP_SUCCESS
+        with pytest.raises(ValueError, match="Trigger rule not configurable"):
+            cleanup.override(trigger_rule=TriggerRule.ALL_SUCCESS).expand_kwargs(
+                [{"x": 1}]
+            )
+
+        @task
+        def rows():
+            return [{"x": 1, "y": 2}]
+
+        upstream = rows()
+        always = add.override(trigger_rule=TriggerRule.ALWAYS)
+        with pytest.raises(ValueError, match="always"):
+            always.expand_kwargs(upstream)
+        with pytest.raises(ValueError, match="always"):
+            always.expand(x=upstream)

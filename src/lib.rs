@@ -34,6 +34,7 @@ mod plugins_manager;
 mod policies;
 mod python;
 mod python_await;
+mod resumablejobmixin;
 mod retry_policy;
 mod scheduler;
 mod sdk_exceptions;

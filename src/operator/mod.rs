@@ -294,3 +294,9 @@ fn chain_linear(elements: &Bound<'_, PyTuple>) -> PyResult<()> {
     }
     Ok(())
 }
+
+// A provider may already have loaded the SDK metaclass, whose decorator
+// requires Python function globals that native constructors do not have.
+pub(crate) fn native_constructor(func: Obj<'_>) -> PyResult<Obj<'_>> {
+    Ok(Bound::new(func.py(), apply_defaults(func)?)?.into_any())
+}

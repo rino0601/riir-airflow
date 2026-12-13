@@ -11,10 +11,11 @@ if sys.argv[1] != "airflow":
     import riir_airflow.scheduler  # noqa: F401
 
 from airflow import sdk
+from airflow.providers.common.compat.sdk import ResumableJobMixin
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.sensors.python import PythonSensor
 from airflow.sdk import DAG, BaseAsyncOperator, BaseOperator, TaskGroup, task
-from airflow.sdk.bases import operator, sensor
+from airflow.sdk.bases import operator, resumablejobmixin, sensor
 from airflow.sdk.bases.operator import chain, chain_linear, cross_downstream
 from airflow.sdk.exceptions import (
     AirflowRescheduleException,
@@ -185,3 +186,66 @@ with pytest.raises(AirflowSkipException):
         {"error": operator.TriggerFailureReason.TRIGGER_TIMEOUT},
         {},
     )
+
+
+assert sdk.ResumableJobMixin is resumablejobmixin.ResumableJobMixin is ResumableJobMixin
+with pytest.raises(TypeError):
+    ResumableJobMixin()
+
+
+class State(dict):
+    def set(self, key, value):
+        self[key] = value
+
+
+class RemoteJob(ResumableJobMixin, BaseOperator):
+    external_id_key = "driver"
+
+    def execute(self, context):
+        return self.execute_resumable(context=context)
+
+    def submit_job(self, context):
+        context["jobs"].append({"id": len(context["jobs"])})
+        return context["jobs"][-1]
+
+    def get_job_status(self, external_id, context):
+        return context["statuses"][external_id["id"]]
+
+    def is_job_active(self, status):
+        return status == "running"
+
+    def is_job_succeeded(self, status):
+        return status == "done"
+
+    def poll_until_complete(self, external_id, context):
+        if context.get("interrupt"):
+            raise InterruptedError
+        context["polled"].append(external_id)
+        return "polled"
+
+    def get_job_result(self, external_id, context):
+        return external_id
+
+
+store = State()
+ctx = dict(task_state_store=store, jobs=[], polled=[], interrupt=True)
+remote = RemoteJob(task_id="remote")
+with pytest.raises(InterruptedError):
+    remote.execute(ctx)
+first = {"id": 0}
+assert store == {"driver": first}
+ctx.update(interrupt=False, statuses=["running"])
+assert remote.execute(ctx) == "polled"
+ctx.update(statuses=["done"])
+assert remote.execute(ctx) == first
+assert ctx["jobs"] == ctx["polled"] == [first]
+ctx.update(statuses=["failed"])
+assert remote.execute(ctx) == {"id": 1}
+assert store == {"driver": {"id": 1}}
+with DAG("non_durable", default_args={"durable": False}, schedule=None):
+    temporary = RemoteJob(task_id="temporary")
+assert temporary.execute(ctx) == {"id": 2}
+assert store == {"driver": {"id": 1}}
+del ctx["task_state_store"]
+assert remote.execute(ctx) == {"id": 3}
+assert ctx["jobs"] == ctx["polled"]

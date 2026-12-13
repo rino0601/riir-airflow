@@ -31,6 +31,7 @@ use crate::operatorlink;
 use crate::param;
 use crate::partition_mapper;
 use crate::policies;
+use crate::resumablejobmixin;
 use crate::retry_policy;
 use crate::sdk_exceptions;
 use crate::sdk_types;
@@ -349,6 +350,12 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         modules.set_item(asset::MODULE_PATH, asset::module(py)?)?;
     }
     // An already-loaded branching operator can hold the upstream mixin as a base.
+    if !loaded_modules.contains(resumablejobmixin::MODULE_PATH)? {
+        modules.set_item(
+            resumablejobmixin::MODULE_PATH,
+            resumablejobmixin::module(py)?,
+        )?;
+    }
     if !loaded_modules.contains(branch::MODULE_PATH)? {
         modules.set_item(branch::MODULE_PATH, branch::module(py)?)?;
     }

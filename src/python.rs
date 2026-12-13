@@ -6,6 +6,7 @@ use crate::asset;
 use crate::base_auth_manager;
 use crate::base_executor;
 use crate::base_secrets;
+use crate::branch;
 use crate::chain_mapper;
 use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::connection;
@@ -348,6 +349,9 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         modules.set_item(asset::MODULE_PATH, asset::module(py)?)?;
     }
     // An already-loaded branching operator can hold the upstream mixin as a base.
+    if !loaded_modules.contains(branch::MODULE_PATH)? {
+        modules.set_item(branch::MODULE_PATH, branch::module(py)?)?;
+    }
     if !loaded_modules.contains(sensor::MODULE_PATH)? {
         modules.set_item(sensor::MODULE_PATH, sensor::module(py)?)?;
     }

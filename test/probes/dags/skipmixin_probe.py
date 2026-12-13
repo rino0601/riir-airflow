@@ -4,11 +4,31 @@ import os
 if os.environ["SKIPMIXIN_PROBE_NATIVE"] == "True":
     import riir_airflow.scheduler  # noqa: F401
 
+from airflow import sdk
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG, BaseOperator, TaskGroup, task_group
-from airflow.sdk.bases.branch import BaseBranchOperator
+from airflow.sdk.bases.branch import BaseBranchOperator, BranchMixIn
 from airflow.sdk.bases.skipmixin import SkipMixin
 from airflow.sdk.exceptions import AirflowException, DownstreamTasksSkipped
+
+assert sdk.BaseBranchOperator is BaseBranchOperator
+assert sdk.BranchMixIn is BranchMixIn
+
+
+class ChooseMixed(BaseBranchOperator):
+    def choose_branch(self, context):
+        assert context["ti"].task_id == self.task_id
+        return ["multiple", "standalone"]
+
+    def execute(self, context):
+        result = super().execute(context=context)
+        assert result == ["multiple", "standalone"]
+        return result
+
+
+class ChooseNone(BaseBranchOperator):
+    def choose_branch(self, context):
+        return None
 
 
 class ChooseGroup(BaseBranchOperator):
@@ -62,6 +82,13 @@ with DAG("skipmixin_probe", schedule=None) as dag:
     rejected = EmptyOperator(task_id="rejected")
     branch >> [selected, join, rejected]
     leaf >> join
+
+    mixed = ChooseMixed(task_id="mixed")
+    with TaskGroup("multiple") as multiple:
+        EmptyOperator(task_id="one")
+        EmptyOperator(task_id="two")
+    mixed >> [multiple, EmptyOperator(task_id="standalone")]
+    ChooseNone(task_id="none") >> EmptyOperator(task_id="unselected")
 
     gate = Gate(task_id="gate", allow=False)
     gate >> EmptyOperator(task_id="blocked")

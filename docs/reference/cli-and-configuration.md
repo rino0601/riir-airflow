@@ -8,6 +8,8 @@
 | `riir-airflow --version` | Rust CLI 파서 | 설치된 버전을 출력합니다. |
 | `riir-airflow show` | Rust CLI (`Subcommand::Show`) | 해석된 `RIIR_MODE` 값을 출력합니다. |
 | `riir-airflow serve` | Rust Axum 서버 | `127.0.0.1`에서 단일 HTTP 리스너를 열고 `/health`는 Rust가 처리합니다. 다른 경로는 같은 프로세스의 호환 ASGI 앱으로 전달합니다. 기본 포트는 `dev`에서 8080, `prod`에서 80입니다. |
+| `riir-airflow dags list [--local] [-o json]` | Rust CLI / Airflow DagBag | 현재 설정으로 로컬 DAG를 파싱하여 ID와 파일 경로를 출력합니다. |
+| `riir-airflow dags list-import-errors [--local] [-o json]` | Rust CLI / Airflow DagBag | 로컬 DAG 파싱 오류와 파일 경로를 출력합니다. |
 | `riir-airflow scheduler-status --database PATH` | Rust SQLite 조회 | 기존 Airflow 3.4 SQLite 메타데이터의 스케줄링 상태별 건수를 JSON으로 출력합니다. |
 
 `scheduler-status`는 단일 호스트의 SQLite 파일 경로를 받아 읽기 전용으로 엽니다.
@@ -15,6 +17,9 @@
 `task_instances`에는 `scheduled`, `queued`, `running`, `up_for_retry`, `restarting`,
 `up_for_reschedule`, `deferred`, `awaiting_input` 건수가 포함됩니다.
 상태가 SQL `NULL`인 태스크 인스턴스는 `no_state`로 집계합니다. 각 상태에 해당하는 행이 없으면 건수는 `0`입니다.
+
+두 DAG 명령은 현재 로컬 파싱만 지원하며 기본 출력은 table, JSON 출력은 `-o json`입니다.
+파싱 오류가 한 건이라도 있으면 종료 코드는 1입니다. DAG는 실행하지 않으며 메타데이터 DB에서 목록을 조회하지 않습니다.
 
 최상위 `--mode` 옵션은 `dev`/`prod` 배포 프로필만 선택하며, 실행 경로는 바꾸지 않습니다.
 없으면 `RIIR_MODE`(기본값 `dev`)를 사용합니다.
@@ -73,6 +78,7 @@ Rust에서 출력과 서버 실행에 직접 사용합니다.
 | `mise run lint` | `ruff check` |
 | `mise run lint-fix` | `ruff check --fix` |
 | `mise run test` | `pytest` |
+| `mise run examples:basic` | Airflow 공식 예제 DAG 목록 및 import 오류를 비교 (CI의 독립 Step) |
 | `mise run docs` | `zensical serve` |
 | `mise run docs-check` | `zensical build` |
 | `mise run run` | 애플리케이션 실행 |

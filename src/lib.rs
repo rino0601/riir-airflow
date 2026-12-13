@@ -3,6 +3,7 @@ mod asset;
 mod base_auth_manager;
 mod base_executor;
 mod base_secrets;
+mod branch;
 mod chain_mapper;
 mod cli;
 mod connection;

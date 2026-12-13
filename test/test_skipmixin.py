@@ -59,6 +59,12 @@ def test_skipmixin_task_contract(tmp_path, migrated_db_factory, activate):
         }
 
     assert set(states) == {
+        ("mixed", -1, "success"),
+        ("multiple.one", -1, "success"),
+        ("multiple.two", -1, "success"),
+        ("standalone", -1, "success"),
+        ("none", -1, "success"),
+        ("unselected", -1, "skipped"),
         ("branch", -1, "success"),
         ("selected.root", -1, "success"),
         ("selected.leaf", -1, "success"),
@@ -73,7 +79,13 @@ def test_skipmixin_task_contract(tmp_path, migrated_db_factory, activate):
         ("invalid_branch", -1, "success"),
     }
     assert set(decisions.pop(("branch", -1))["followed"]) == {"selected.root", "join"}
+    assert set(decisions.pop(("mixed", -1))["followed"]) == {
+        "multiple.one",
+        "multiple.two",
+        "standalone",
+    }
     assert decisions == {
+        ("none", -1): {"followed": []},
         ("gate", -1): {"skipped": ["blocked"]},
         ("mapped.gate", 0): {"skipped": ["mapped.target"]},
     }

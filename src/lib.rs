@@ -38,6 +38,7 @@ mod sdk_types;
 mod sensor;
 mod skipmixin;
 mod state;
+mod taskgroup;
 mod timetable;
 mod triggers;
 mod variable;

@@ -10,14 +10,26 @@ if sys.argv[1] != "airflow":
     import riir_airflow.scheduler  # noqa: F401
 
 from airflow.providers.common.compat import sdk
+from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import DAG, TriggerRule, dag, result, setup, task, task_group, teardown
+from airflow.sdk import (
+    DAG,
+    TaskGroup,
+    TriggerRule,
+    dag,
+    result,
+    setup,
+    task,
+    task_group,
+    teardown,
+)
 from airflow.sdk.bases import decorator
-from airflow.sdk.definitions import decorators
+from airflow.sdk.definitions import decorators, taskgroup
 from airflow.sdk.definitions.decorators import TaskDecorator, TaskDecoratorCollection
 from airflow.sdk.definitions.decorators.condition import run_if, skip_if
 from airflow.sdk.definitions.decorators.setup_teardown import setup_task, teardown_task
 from airflow.sdk.definitions.decorators.task_group import task_group as group
+from airflow.sdk.exceptions import DuplicateTaskIdFound, NodeNotFound
 from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
 
 assert decorators.dag is dag
@@ -192,3 +204,46 @@ with DAG("decorator_probe", schedule=None):
             always.expand_kwargs(upstream)
         with pytest.raises(ValueError, match="always"):
             always.expand(x=upstream)
+
+assert TaskGroup is taskgroup.TaskGroup is sdk.TaskGroup
+with DAG("group_boundaries", schedule=None) as graph:
+    finish = EmptyOperator(task_id="finish")
+    with TaskGroup("outer", default_args={"retries": 3}) as outer:
+        with TaskGroup("nested", group_display_name="Inner") as nested:
+            left = EmptyOperator(task_id="left")
+            right = EmptyOperator(task_id="right")
+            join = EmptyOperator(task_id="join")
+            [left, right] >> join
+        assert outer["nested"] is nested and nested["join"] is join
+        assert nested.label == "Inner" and join.retries == 3
+        with pytest.raises(NodeNotFound):
+            _ = nested["missing"]
+    with pytest.raises(DuplicateTaskIdFound):
+        TaskGroup("outer")
+    start = EmptyOperator(task_id="start")
+    start >> outer >> finish
+    assert outer.roots == [left, right] and outer.leaves == [join]
+    assert start.downstream_task_ids == {"outer.nested.left", "outer.nested.right"}
+    assert finish.upstream_task_ids == {"outer.nested.join"}
+    assert graph.task_group.topological_sort() == [start, outer, finish]
+    assert graph.task_group.has_task(join)
+    with TaskGroup("plain", prefix_group_id=False) as plain:
+        raw = EmptyOperator(task_id="raw")
+    assert plain["raw"] is raw and raw.task_id == "raw"
+    with TaskGroup("empty") as empty:
+        pass
+    raw >> empty >> finish
+    assert "raw" in finish.upstream_task_ids
+    with pytest.raises(DuplicateTaskIdFound):
+        EmptyOperator(task_id=outer.upstream_join_id)
+
+
+@task_group
+def literal_group(value):
+    EmptyOperator(task_id="always", trigger_rule=TriggerRule.ALWAYS)
+
+
+with DAG("literal_group_cycle_check", schedule=None) as literal_dag:
+    literal_group.expand(value=[1, 2])
+
+literal_dag.check_cycle()

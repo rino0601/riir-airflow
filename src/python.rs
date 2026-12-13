@@ -36,6 +36,7 @@ use crate::sdk_types;
 use crate::sensor;
 use crate::skipmixin;
 use crate::state;
+use crate::taskgroup;
 use crate::timetable;
 use crate::triggers;
 use crate::variable;
@@ -391,6 +392,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     }
     if !loaded_modules.contains(decorator::MODULE_PATH)? {
         modules.set_item(decorator::MODULE_PATH, decorator::module(py)?)?;
+    }
+    // Keep any group classes already captured by DAGs and provider factories.
+    if !loaded_modules.contains(taskgroup::MODULE_PATH)? {
+        modules.set_item(taskgroup::MODULE_PATH, taskgroup::module(py)?)?;
     }
     if !loaded_modules.contains(decorators::MODULE_PATH)? {
         modules.set_item(

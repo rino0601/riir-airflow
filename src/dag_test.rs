@@ -15,7 +15,7 @@ struct Task {
     parents: HashSet<String>,
     rule: String,
     setup: bool,
-    leaf: bool,
+    counts_for_run: bool,
     mapped: bool,
     group: Option<String>,
 }
@@ -430,7 +430,8 @@ pub(crate) fn _run_test_tasks(
                 rule: task.getattr("trigger_rule")?.extract()?,
                 setup: task.getattr("is_setup")?.is_truthy()?,
                 parents: task.getattr("upstream_task_ids")?.extract()?,
-                leaf: task.getattr("downstream_task_ids")?.is_empty()?,
+                counts_for_run: !task.getattr("is_teardown")?.is_truthy()?
+                    || task.getattr("on_failure_fail_dagrun")?.is_truthy()?,
                 group: if group.is_none() {
                     None
                 } else {
@@ -439,6 +440,18 @@ pub(crate) fn _run_test_tasks(
                 mapped: task.call_method0("get_needs_expansion")?.is_truthy()?,
             },
         );
+    }
+    // Ordinary teardowns neither decide the outcome nor mask upstream failures.
+    // Airflow falls back to physical leaves for a teardown-only DAG.
+    let teardown_only = graph.values().all(|task| !task.counts_for_run);
+    let candidates = graph
+        .iter()
+        .filter(|(_, task)| teardown_only || task.counts_for_run);
+    let mut leaves: HashSet<_> = candidates.clone().map(|(id, _)| id).collect();
+    for (_, task) in candidates {
+        for parent in &task.parents {
+            leaves.remove(parent);
+        }
     }
     let mut db = open_database(database)?;
     let mut pending = HashSet::new();
@@ -460,7 +473,7 @@ pub(crate) fn _run_test_tasks(
                 .get(&slot.task)
                 .ok_or_else(|| PyRuntimeError::new_err("unknown task"))?;
             match slot.state.as_deref() {
-                Some("failed" | "upstream_failed") => failed |= task.leaf,
+                Some("failed" | "upstream_failed") => failed |= leaves.contains(&slot.task),
                 Some("skipped" | "success") => (),
                 Some("queued" | "running") => done = false,
                 None | Some("up_for_retry") => {

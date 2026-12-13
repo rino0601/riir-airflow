@@ -1,3 +1,4 @@
+pub mod decorators;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -554,7 +555,7 @@ fn register_class<'py>(
     attrs_options: Option<&[(&str, bool)]>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = module.py();
-    namespace.set_item("__module__", MODULE_PATH)?;
+    namespace.set_item("__module__", module.name()?)?;
     namespace.set_item("__doc__", doc)?;
     if !annotations.is_empty() {
         namespace.set_item("__annotations__", annotations.into_py_dict(py)?)?;

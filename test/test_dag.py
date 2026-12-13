@@ -18,10 +18,11 @@ def test_dag_contract(tmp_path, mode):
 
 @pytest.mark.differential
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
-def test_manual_run_options(tmp_path, migrated_db_factory, mode):
+@pytest.mark.parametrize("filename", ["dag_test_probe.py", "asset_decorator_probe.py"])
+def test_manual_run_options(tmp_path, migrated_db_factory, mode, filename):
     dags = tmp_path / "dags"
     dags.mkdir()
-    source = Path(__file__).parent / "probes" / "dags" / "dag_test_probe.py"
+    source = Path(__file__).parent / "probes" / "dags" / filename
     probe = dags / source.name
     probe.write_bytes(source.read_bytes())
     env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}

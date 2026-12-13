@@ -349,6 +349,12 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     if !loaded_modules.contains(asset::MODULE_PATH)? {
         modules.set_item(asset::MODULE_PATH, asset::module(py)?)?;
     }
+    if !loaded_modules.contains(asset::decorators::MODULE_PATH)? {
+        modules.set_item(
+            asset::decorators::MODULE_PATH,
+            asset::decorators::module(py)?,
+        )?;
+    }
     // An already-loaded branching operator can hold the upstream mixin as a base.
     if !loaded_modules.contains(resumablejobmixin::MODULE_PATH)? {
         modules.set_item(

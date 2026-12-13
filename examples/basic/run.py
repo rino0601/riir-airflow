@@ -4,14 +4,17 @@ import json
 import os
 import subprocess
 import sys
+from importlib.metadata import distribution
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+# Airflow 3.x no longer copies example DAGs into the DAGs folder; point the
+# local DAG scan at the installed package instead of copying or modifying them.
+EXAMPLE_DAGS = Path(distribution("apache-airflow").locate_file("airflow/example_dags"))
 
 
 def environment(home: Path) -> dict[str, str]:
     home.mkdir()
-    dags = home / "dags"
-    dags.mkdir()
     env = {
         key: value
         for key, value in os.environ.items()
@@ -21,8 +24,7 @@ def environment(home: Path) -> dict[str, str]:
     }
     env.update(
         AIRFLOW_HOME=str(home),
-        AIRFLOW__CORE__DAGS_FOLDER=str(dags),
-        AIRFLOW__CORE__LOAD_EXAMPLES="True",
+        AIRFLOW__CORE__DAGS_FOLDER=str(EXAMPLE_DAGS),
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{home / 'airflow.db'}",
         AIRFLOW__LOGGING__LOGGING_LEVEL="CRITICAL",
         NO_COLOR="1",

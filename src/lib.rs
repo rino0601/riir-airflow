@@ -9,6 +9,8 @@ mod connection;
 mod context;
 mod core_exceptions;
 mod core_lineage;
+mod dag;
+mod dag_test;
 mod deadline;
 mod decorator;
 mod decorators;

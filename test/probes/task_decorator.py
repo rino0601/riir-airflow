@@ -10,10 +10,59 @@ if sys.argv[1] != "airflow":
     import riir_airflow.scheduler  # noqa: F401
 
 from airflow.providers.common.compat import sdk
+from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import DAG, TriggerRule, task, task_group, teardown
+from airflow.sdk import (
+    DAG,
+    TaskGroup,
+    TriggerRule,
+    dag,
+    result,
+    setup,
+    task,
+    task_group,
+    teardown,
+)
 from airflow.sdk.bases import decorator
-from airflow.sdk.definitions.decorators import TaskDecorator
+from airflow.sdk.definitions import decorators, taskgroup
+from airflow.sdk.definitions.decorators import TaskDecorator, TaskDecoratorCollection
+from airflow.sdk.definitions.decorators.condition import run_if, skip_if
+from airflow.sdk.definitions.decorators.setup_teardown import setup_task, teardown_task
+from airflow.sdk.definitions.decorators.task_group import task_group as group
+from airflow.sdk.exceptions import DuplicateTaskIdFound, NodeNotFound
+from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
+
+assert decorators.dag is dag
+assert decorators.task_group is task_group is group
+assert decorators.setup is setup is setup_task
+assert decorators.teardown is teardown is teardown_task
+assert decorators.task is task and isinstance(task, TaskDecoratorCollection)
+assert decorators.result is result
+assert task.run_if is TaskDecoratorCollection.run_if is run_if
+assert task.skip_if is TaskDecoratorCollection.skip_if is skip_if
+registered = ProvidersManagerTaskRuntime().taskflow_decorators
+assert task.python is registered["python"]
+assert TaskDecoratorCollection().bash is registered["bash"]
+with pytest.raises(
+    AttributeError, match="TaskDecoratorCollection has no attribute '__missing__'"
+):
+    _ = task.__missing__
+with pytest.raises(AttributeError, match="task decorator 'missing' not found"):
+    _ = task.missing
+with pytest.raises(TypeError, match="@result must be used on top"):
+    result(lambda: None)
+
+
+@task(task_id="output")
+def emit():
+    return 1
+
+
+assert result(t=emit) is emit
+with DAG("result_probe", schedule=None):
+    output = emit().operator
+    assert output.task_id == "output"
+    assert output.returns_dag_result
 
 assert decorator.TaskDecorator is TaskDecorator is sdk.TaskDecorator
 assert decorator.DecoratedOperator is sdk.DecoratedOperator
@@ -73,6 +122,41 @@ with DAG("decorator_probe", schedule=None):
 
     assert grouped(2).operator.task_id == "grouped.add"
 
+    @task_group(group_id="batch", tooltip="explicit")
+    def batch(x, y=1):
+        """literal.md"""
+        add(x, y)
+
+    first = batch(2)
+    assert first.group_id == "batch"
+    assert first.tooltip == "explicit" and first.doc_md == "literal.md"
+    assert batch(3).group_id == "batch__1"
+    assert (
+        batch.override(group_id="other").partial(y=2).expand(x=[1, 2]).group_id
+        == "other"
+    )
+    assert batch.expand_kwargs([{"x": 2}]).group_id == "batch__2"
+    assert grouped.expand(x=[1]).operator.task_id == "grouped__1.add"
+    assert grouped.expand_kwargs([{"x": 1}]).operator.task_id == "grouped__2.add"
+    with pytest.raises(TypeError, match="no arguments"):
+        grouped.expand()
+    with pytest.raises(TypeError, match="unexpected keyword"):
+        grouped.partial(other=1)
+    with pytest.raises(ValueError, match="unexpected type"):
+        grouped.expand(x=1)
+    with pytest.raises(TypeError, match="expected XComArg"):
+        grouped.expand_kwargs([1])
+
+    @task_group
+    def variadic(*args):
+        raise RuntimeError("body failed")
+
+    with pytest.raises(TypeError, match="not supported"):
+        variadic.expand_kwargs([{}])
+    with pytest.raises(RuntimeError, match="body failed"):
+        variadic()
+    assert add.override(task_id="outside")(1, 2).operator.task_id == "outside"
+
     @task.bash
     def echo(message):
         return f"echo {message}"
@@ -120,3 +204,46 @@ with DAG("decorator_probe", schedule=None):
             always.expand_kwargs(upstream)
         with pytest.raises(ValueError, match="always"):
             always.expand(x=upstream)
+
+assert TaskGroup is taskgroup.TaskGroup is sdk.TaskGroup
+with DAG("group_boundaries", schedule=None) as graph:
+    finish = EmptyOperator(task_id="finish")
+    with TaskGroup("outer", default_args={"retries": 3}) as outer:
+        with TaskGroup("nested", group_display_name="Inner") as nested:
+            left = EmptyOperator(task_id="left")
+            right = EmptyOperator(task_id="right")
+            join = EmptyOperator(task_id="join")
+            [left, right] >> join
+        assert outer["nested"] is nested and nested["join"] is join
+        assert nested.label == "Inner" and join.retries == 3
+        with pytest.raises(NodeNotFound):
+            _ = nested["missing"]
+    with pytest.raises(DuplicateTaskIdFound):
+        TaskGroup("outer")
+    start = EmptyOperator(task_id="start")
+    start >> outer >> finish
+    assert outer.roots == [left, right] and outer.leaves == [join]
+    assert start.downstream_task_ids == {"outer.nested.left", "outer.nested.right"}
+    assert finish.upstream_task_ids == {"outer.nested.join"}
+    assert graph.task_group.topological_sort() == [start, outer, finish]
+    assert graph.task_group.has_task(join)
+    with TaskGroup("plain", prefix_group_id=False) as plain:
+        raw = EmptyOperator(task_id="raw")
+    assert plain["raw"] is raw and raw.task_id == "raw"
+    with TaskGroup("empty") as empty:
+        pass
+    raw >> empty >> finish
+    assert "raw" in finish.upstream_task_ids
+    with pytest.raises(DuplicateTaskIdFound):
+        EmptyOperator(task_id=outer.upstream_join_id)
+
+
+@task_group
+def literal_group(value):
+    EmptyOperator(task_id="always", trigger_rule=TriggerRule.ALWAYS)
+
+
+with DAG("literal_group_cycle_check", schedule=None) as literal_dag:
+    literal_group.expand(value=[1, 2])
+
+literal_dag.check_cycle()

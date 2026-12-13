@@ -6,6 +6,7 @@ use pyo3::{
 };
 mod mapping;
 mod operator;
+pub(crate) use mapping::validate_expand_kwargs;
 use mapping::*;
 use operator::*;
 pub const MODULE_PATH: &str = "airflow.sdk.bases.decorator";

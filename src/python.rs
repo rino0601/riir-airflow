@@ -14,6 +14,7 @@ use crate::core_exceptions;
 use crate::core_lineage;
 use crate::deadline;
 use crate::decorator;
+use crate::decorators;
 use crate::edges;
 use crate::execution_context;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
@@ -35,6 +36,7 @@ use crate::sdk_types;
 use crate::sensor;
 use crate::skipmixin;
 use crate::state;
+use crate::taskgroup;
 use crate::timetable;
 use crate::triggers;
 use crate::variable;
@@ -47,7 +49,7 @@ use crate::{plugins_manager, scheduler};
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyOSError, PySystemExit};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
 const INVALID_MODE: &str = "Invalid parameter. Use 'prod' or 'dev'.";
 
@@ -136,6 +138,72 @@ fn run_scheduler_status(py: Python<'_>, database: OsString) -> PyResult<()> {
     }
 }
 
+fn collect_local_dags(py: Python<'_>) -> PyResult<(Bound<'_, PyDict>, Bound<'_, PyDict>)> {
+    py.import("airflow.providers_manager")?
+        .getattr("ProvidersManager")?
+        .call0()?
+        .call_method0("initialize_providers_configuration")?;
+    let bag = py
+        .import("airflow.dag_processing.dagbag")?
+        .getattr("DagBag")?
+        .call0()?;
+    Ok((
+        bag.getattr("dags")?.cast_into::<PyDict>()?,
+        bag.getattr("import_errors")?.cast_into::<PyDict>()?,
+    ))
+}
+
+fn run_dags(py: Python<'_>, import_errors: bool, output: &str) -> PyResult<()> {
+    // DAG code can print during import. Keep those messages off the data stream.
+    let sys = py.import("sys")?;
+    let out = stdout(py)?;
+    sys.setattr("stdout", stderr(py)?)?;
+    let result = collect_local_dags(py);
+    sys.setattr("stdout", &out)?;
+    let (dags, errors) = result?;
+
+    let mut rows = Vec::new();
+    let source = if import_errors { &errors } else { &dags };
+    for (key, value) in source.iter() {
+        let key = key.extract::<String>()?;
+        let detail = if import_errors {
+            value.extract::<String>()?
+        } else {
+            value.getattr("fileloc")?.extract::<String>()?
+        };
+        rows.push((key, detail));
+    }
+    rows.sort_unstable();
+
+    let data = PyList::empty(py);
+    for (key, detail) in rows {
+        let row = PyDict::new(py);
+        if import_errors {
+            row.set_item("filepath", key)?;
+            row.set_item("error", detail)?;
+        } else {
+            row.set_item("dag_id", key)?;
+            row.set_item("fileloc", detail)?;
+        }
+        data.append(row)?;
+    }
+    py.import("airflow.cli.simple_table")?
+        .getattr("AirflowConsole")?
+        .call0()?
+        .call_method1("print_as", (data, output))?;
+
+    if !errors.is_empty() {
+        if !import_errors {
+            write_line(
+                &stderr(py)?,
+                "Failed to load all files. Run `riir-airflow dags list-import-errors` for details.",
+            )?;
+        }
+        return Err(PySystemExit::new_err(1));
+    }
+    Ok(())
+}
+
 /// Parse and execute the installed CLI in Rust.
 #[pyfunction]
 fn cli_entry(py: Python<'_>, args: Vec<OsString>, program: &str) -> PyResult<()> {
@@ -155,6 +223,10 @@ fn cli_entry(py: Python<'_>, args: Vec<OsString>, program: &str) -> PyResult<()>
         Subcommand::Show => write_line(&stdout(py)?, &format_show_mode(py, &mode)?),
         Subcommand::Serve { port } => run_serve(py, &mode, port),
         Subcommand::SchedulerStatus { database } => run_scheduler_status(py, database),
+        Subcommand::Dags {
+            import_errors,
+            output,
+        } => run_dags(py, import_errors, &output),
     }
 }
 
@@ -320,6 +392,17 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     }
     if !loaded_modules.contains(decorator::MODULE_PATH)? {
         modules.set_item(decorator::MODULE_PATH, decorator::module(py)?)?;
+    }
+    // Keep any group classes already captured by DAGs and provider factories.
+    if !loaded_modules.contains(taskgroup::MODULE_PATH)? {
+        modules.set_item(taskgroup::MODULE_PATH, taskgroup::module(py)?)?;
+    }
+    if !loaded_modules.contains(decorators::MODULE_PATH)? {
+        modules.set_item(
+            decorators::task_group::MODULE_PATH,
+            decorators::task_group::module(py)?,
+        )?;
+        modules.set_item(decorators::MODULE_PATH, decorators::module(py)?)?;
     }
     Ok(modules)
 }

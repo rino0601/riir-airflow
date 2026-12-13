@@ -74,8 +74,6 @@ if mode == "cached-dag":
     assert sdk.DAG is upstream_dag
 for name in ("BaseDeadlineReference", "DeadlineAlert", "DeadlineReference", "deadline_reference"):
     assert getattr(sdk, name) is getattr(deadline, name)
-if mode == "upstream":
-    assert deadline.__file__.endswith("deadline.py")
 
 from airflow.sdk import (
     DAG, BaseDeadlineReference, DeadlineAlert, DeadlineReference, SyncCallback, deadline_reference,

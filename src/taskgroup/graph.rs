@@ -228,10 +228,17 @@ fn projection(
     }
     let mut result = vec![];
     for (i, node) in nodes.iter().enumerate() {
-        let mut ids = node
-            .getattr("_topological_upstream_ids")?
-            .extract::<HashSet<String>>()?;
-        if all_edges && is_group(node)? {
+        let ids = if all_edges && is_group(node)? {
+            // Traversing mapped roots would enforce trigger rules during cycle checks.
+            let mut ids = node
+                .getattr("upstream_task_ids")?
+                .extract::<HashSet<String>>()?;
+            ids.extend(
+                node.getattr("upstream_group_ids")?
+                    .extract::<HashSet<Option<String>>>()?
+                    .into_iter()
+                    .flatten(),
+            );
             for task in node.call_method0("iter_tasks")?.try_iter()? {
                 ids.extend(
                     task?
@@ -239,7 +246,11 @@ fn projection(
                         .extract::<HashSet<String>>()?,
                 );
             }
-        }
+            ids
+        } else {
+            node.getattr("_topological_upstream_ids")?
+                .extract::<HashSet<String>>()?
+        };
         let mut deps = HashSet::new();
         for id in ids {
             if let Some(j) = indices.get(&id) {

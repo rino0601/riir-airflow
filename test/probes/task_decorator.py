@@ -236,3 +236,14 @@ with DAG("group_boundaries", schedule=None) as graph:
     assert "raw" in finish.upstream_task_ids
     with pytest.raises(DuplicateTaskIdFound):
         EmptyOperator(task_id=outer.upstream_join_id)
+
+
+@task_group
+def literal_group(value):
+    EmptyOperator(task_id="always", trigger_rule=TriggerRule.ALWAYS)
+
+
+with DAG("literal_group_cycle_check", schedule=None) as literal_dag:
+    literal_group.expand(value=[1, 2])
+
+literal_dag.check_cycle()

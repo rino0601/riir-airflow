@@ -25,6 +25,7 @@ mod io_path;
 mod lineage;
 mod listener;
 mod local_executor;
+mod mappedoperator;
 mod notifier;
 mod operator;
 mod operatorlink;

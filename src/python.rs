@@ -25,6 +25,7 @@ use crate::io_path;
 use crate::lineage;
 use crate::listener;
 use crate::local_executor::drain_local_commands;
+use crate::mappedoperator;
 use crate::notifier;
 use crate::operator;
 use crate::operatorlink;
@@ -407,6 +408,9 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     // Providers may already inherit the original class. Keep that hierarchy intact.
     if !loaded_modules.contains(operator::MODULE_PATH)? {
         modules.set_item(operator::MODULE_PATH, operator::module(py)?)?;
+    }
+    if !loaded_modules.contains(mappedoperator::MODULE_PATH)? {
+        modules.set_item(mappedoperator::MODULE_PATH, mappedoperator::module(py)?)?;
     }
     if !loaded_modules.contains(decorator::MODULE_PATH)? {
         modules.set_item(decorator::MODULE_PATH, decorator::module(py)?)?;

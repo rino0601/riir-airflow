@@ -1,5 +1,6 @@
 import sys
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,7 @@ from airflow.providers.standard.sensors.python import PythonSensor
 from airflow.sdk import DAG, BaseAsyncOperator, BaseOperator, TaskGroup, task
 from airflow.sdk.bases import operator, resumablejobmixin, sensor
 from airflow.sdk.bases.operator import chain, chain_linear, cross_downstream
+from airflow.sdk.definitions.mappedoperator import MappedOperator, OperatorPartial
 from airflow.sdk.exceptions import (
     AirflowRescheduleException,
     AirflowSensorTimeout,
@@ -251,3 +253,57 @@ assert store == {"driver": {"id": 1}}
 del ctx["task_state_store"]
 assert remote.execute(ctx) == {"id": 3}
 assert ctx["jobs"] == ctx["polled"]
+
+
+def render_index(mapped_task, index):
+    ti = SimpleNamespace(map_index=index, task=mapped_task)
+    context = dict(dag=dag, dag_run=SimpleNamespace(conf={}), ti=ti, task=mapped_task)
+    mapped_task.render_template_fields(context)
+    assert context["task"] is ti.task
+    assert dag.get_task(mapped_task.task_id) is mapped_task
+    return ti.task
+
+
+with dag:
+    partial = PythonOperator.partial(task_id="validated", python_callable=increment)
+    assert isinstance(partial, OperatorPartial)
+    with pytest.raises(TypeError, match="no arguments"):
+        partial.expand()
+    with pytest.raises(TypeError, match="unexpected keyword argument"):
+        partial.expand(unknown=[1])
+    with pytest.raises(ValueError, match="unexpected type"):
+        partial.expand(op_args=1)
+    with pytest.raises(TypeError, match="already specified"):
+        partial.expand(python_callable=[increment])
+    with pytest.raises(TypeError, match="expected XComArg"):
+        partial.expand_kwargs([1])
+    assert isinstance(partial.expand(op_args=[[5]]), MappedOperator)
+    rows = PythonOperator.partial(
+        task_id="rows", python_callable=increment, op_args=[0], params={"keep": 1}
+    ).expand_kwargs([{"op_args": [4], "params": {"extra": 2}}], strict=False)
+    strict = PythonOperator.partial(
+        task_id="strict", python_callable=increment, op_args=[0]
+    ).expand_kwargs([{"op_args": [4]}])
+    decorated = identity.expand(value=["first", "second"]).operator
+    dependent = PythonOperator.partial(
+        task_id="dependent", python_callable=increment
+    ).expand(op_args=decorated.output)
+    with pytest.raises(ValueError, match="custom key"):
+        PythonOperator.partial(task_id="invalid_key", python_callable=increment).expand(
+            op_args=[source["custom"]]
+        )
+
+assert list(dependent.iter_mapped_dependencies()) == [decorated]
+assert dependent.upstream_task_ids == {decorated.task_id}
+assert render_index(mapped, 1).execute(context={}) == 3
+assert render_index(mapped, 0).execute(context={}) == 2
+assert render_index(mapped, 1).op_args == [2]
+assert render_index(mapped, 0).op_args == [1]
+assert render_index(decorated, 1).op_kwargs == {"value": "second"}
+assert render_index(decorated, 1).execute(context={"dag": dag}) == "second"
+row = render_index(rows, 0)
+assert row.op_args == [4]
+assert row.execute(context={}) == 5
+assert row.params["keep"] == 1 and row.params["extra"] == 2
+with pytest.raises(TypeError, match="already specified argument: op_args"):
+    render_index(strict, 0)

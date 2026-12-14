@@ -27,7 +27,9 @@ import sys
 import warnings
 
 if sys.argv[1] == "True":
-    import riir_airflow.scheduler
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.api_fastapi.auth.managers import base_auth_manager
 from airflow.api_fastapi.auth.managers.base_auth_manager import (

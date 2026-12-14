@@ -2,7 +2,9 @@ import multiprocessing
 import os
 
 if os.environ["SKIPMIXIN_PROBE_NATIVE"] == "True":
-    import riir_airflow.scheduler  # noqa: F401
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow import sdk
 from airflow.providers.standard.operators.empty import EmptyOperator

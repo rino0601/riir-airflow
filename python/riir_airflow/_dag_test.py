@@ -4,10 +4,13 @@ import json
 import os
 import re
 from contextlib import ExitStack
+from datetime import datetime
+from datetime import timezone as dt_timezone
 from multiprocessing.connection import wait
 from pathlib import Path
 from unittest.mock import patch
 
+from airflow.configuration import conf
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.dag_processing.dagbag import BundleDagBag, sync_bag_to_db
 from airflow.executors.base_executor import ExecutorLoader
@@ -20,9 +23,28 @@ from airflow.serialization.encoders import coerce_to_core_timetable
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.utils.session import create_session
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
+from sqlalchemy.engine import make_url
 
 from riir_airflow import _lowlevel
-from riir_airflow.scheduler import _database_path
+
+
+def _datetime(value: str | None):
+    if not value:
+        return None
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt_timezone.utc)
+
+
+def _database_path() -> Path:
+    url = make_url(conf.get("database", "sql_alchemy_conn"))
+    if (
+        url.get_backend_name() != "sqlite"
+        or not url.database
+        or url.database == ":memory:"
+        or str(url.query.get("uri", "")).lower() in {"true", "yes", "on", "1"}
+    ):
+        raise ValueError("native DAG.test requires a file-backed SQLite database")
+    return Path(url.database)
 
 
 def _create_run(dag, session, run_after, logical_date, run_conf):

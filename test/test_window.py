@@ -8,8 +8,9 @@ import pytest
     "startup",
     [
         "",
-        "import riir_airflow.scheduler",
-        "from airflow.sdk import DayWindow, SegmentWindow\nimport riir_airflow.scheduler",
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()",
+        "from airflow.sdk import DayWindow, SegmentWindow\n"
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()",
     ],
     ids=["upstream", "riir", "cached-sdk"],
 )

@@ -7,7 +7,9 @@ if sys.argv[1] == "provider-first":
     from airflow.providers.common.compat.sdk import DecoratedOperator as Preloaded
 
 if sys.argv[1] != "airflow":
-    import riir_airflow.scheduler  # noqa: F401
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.providers.common.compat import sdk
 from airflow.providers.standard.operators.empty import EmptyOperator

@@ -4,7 +4,9 @@ from copy import deepcopy
 import pytest
 
 if sys.argv[1] == "riir":
-    import riir_airflow.scheduler  # noqa: F401
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 import airflow
 from airflow.decorators import dag as legacy_dag

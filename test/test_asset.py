@@ -54,7 +54,9 @@ def test_asset_declaration_and_schedule(tmp_path, mode):
                     from airflow.providers.common.compat.assets import Asset as PreloadedAsset
 
                 if mode != "airflow":
-                    import riir_airflow.scheduler
+                    from riir_airflow import _bootstrap
+
+                    _bootstrap.activate()
 
                 from airflow.providers.common.compat.assets import Asset as ProviderAsset
                 from airflow.exceptions import AirflowTimetableInvalid

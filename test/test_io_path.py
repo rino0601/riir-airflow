@@ -19,7 +19,9 @@ def test_object_storage_path_contract():
         import tempfile
         from pathlib import Path
 
-        import riir_airflow.scheduler
+        from riir_airflow import _bootstrap
+
+        _bootstrap.activate()
         from airflow.sdk import ObjectStoragePath as sdk_path
         from airflow.sdk.io.path import ObjectStoragePath as module_path
 
@@ -66,7 +68,9 @@ def test_object_storage_path_preloaded_identity():
         """
         from airflow.sdk.io.path import ObjectStoragePath as before
 
-        import riir_airflow.scheduler
+        from riir_airflow import _bootstrap
+
+        _bootstrap.activate()
         from airflow.sdk import ObjectStoragePath as sdk_path
         from airflow.sdk.io.path import ObjectStoragePath as after
 

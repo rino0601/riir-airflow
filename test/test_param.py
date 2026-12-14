@@ -24,7 +24,9 @@ def test_parameter_contract(tmp_path, mode):
                 if mode == "dag-first":
                     from airflow.sdk import DAG, Param as OriginalParam
                 if mode != "airflow":
-                    import riir_airflow.scheduler
+                    from riir_airflow import _bootstrap
+
+                    _bootstrap.activate()
 
                 from airflow.sdk import DAG, Param, task
                 from airflow.sdk.definitions.param import DagParam, ParamsDict, process_params

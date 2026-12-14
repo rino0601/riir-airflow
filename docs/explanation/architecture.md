@@ -68,9 +68,9 @@ for path, module in _lowlevel.airflow_module_replacements().items():
 
 실제 등록은 위 순서와 캐시 정리를 함께 처리하는 `activate()`가 담당한다. 같은 공개 심볼을 여러 경로에서 제공하면 동일한 객체를 연결한다. 미포팅 모듈은 upstream 구현을 그대로 사용한다. `airflow` 루트 패키지를 일괄 덮어쓰거나 Mock으로 기능을 대신하지 않는다. 일반 Apache Airflow 실행에는 영향을 주지 않으며 별도 호환 모드를 만들지 않는다.
 
-명시적 활성화 경계는 네 가지다. `riir_airflow.__main__.cli_app`은 CLI 명령보다 먼저, `riir_airflow._core.compat_app.create_app`은 Airflow 앱 마운트보다 먼저 호출한다. `riir_airflow.scheduler`는 모듈 상단의 Airflow import보다 먼저 호출한다. `src/executor.rs`의 `SUPERVISOR_ENTRYPOINT`는 Rust가 새 Python 인터프리터를 `-c`로 시작할 때 `_task_runtime` import보다 먼저 호출하며, `_task_runtime` 자체도 직접 import되는 경로를 위해 같은 함수를 호출한다. 반복 호출은 무효화된다.
+명시적 활성화 경계는 세 가지다. `riir_airflow.__main__.cli_app`은 CLI 명령보다 먼저, `riir_airflow._core.compat_app.create_app`은 Airflow 앱 마운트보다 먼저 호출한다. `src/executor.rs`의 `SUPERVISOR_ENTRYPOINT`는 Rust가 새 Python 인터프리터를 `-c`로 시작할 때 `_task_runtime` import보다 먼저 호출하며, `_task_runtime` 자체도 직접 import되는 경로를 위해 같은 함수를 호출한다. 반복 호출은 무효화된다.
 
-RIIR 태스크 감독 프로세스가 Linux에서 `fork`로 시작하는 upstream 태스크 프로세스는 등록 상태를 상속한다. RIIR가 직접 새 인터프리터를 시작하는 경로는 위 `-c` 경계로 덮는다. Airflow 감독 프로세스가 `posix_spawn`으로 시작하는 자식은 macOS에서만 사용하고, 현재 네이티브 스케줄러는 `sys.platform != "linux"`이면 upstream 구현으로 위임하므로 지원 범위가 아니다.
+RIIR 태스크 감독 프로세스가 Linux에서 `fork`로 시작하는 upstream 태스크 프로세스는 등록 상태를 상속한다. RIIR가 직접 새 인터프리터를 시작하는 경로는 위 `-c` 경계로 덮는다.
 
 공개 API의 호환성을 위해 필요한 Python 객체는 PyO3의 안전한 API로 생성한다. 상속이나 객체 생명주기처럼 Python 런타임이 이미 담당하는 책임을 Rust에서 다시 구현하지 않는다. 이는 기존 DAG와 Provider의 상속 구조를 유지하면서 메모리 관리의 복잡성을 줄이기 위한 선택이다. 완성되지 않은 모듈은 upstream 구현으로 남긴다.
 
@@ -121,7 +121,7 @@ Starlette의 마운트는 일치한 `/airflow` 접두사를 ASGI `root_path`에 
 Airflow는 자체 UI와 API, 그리고 `/execution` 하위 앱의 라우팅을 담당합니다.
 인증이나 URL 생성에 사용하는 설정도 Airflow 앱이 관리합니다.
 
-이 서버 시작 경로는 Airflow 웹 앱을 초기화합니다. 스케줄러 프로세스는 따로 시작해야 하며,
+이 서버 시작 경로는 Airflow 웹 앱을 초기화합니다. RIIR 전용 스케줄러 시작 CLI는 아직 제공하지 않습니다.
 저장소의 개발 설정에 지정된 Python `AsgiExecutor`는 Airflow가 선택할 수 있는
 실행기입니다. 태스크 명령을 큐에 담고 처리할 때 서브프로세스로 순차 실행합니다.
 

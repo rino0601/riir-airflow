@@ -22,7 +22,9 @@ def test_airflow_state_contract():
 import json
 import warnings
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.utils import state
 from airflow.utils.state import State, TaskInstanceState
 from pydantic import TypeAdapter
@@ -189,7 +191,9 @@ def test_airflow_timetable_contract():
 import inspect
 import json
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.sdk.bases.timetable import BaseTimetable
 from airflow.sdk.definitions.asset import Asset
 from airflow.sdk.definitions.dag import DAG
@@ -262,7 +266,9 @@ import typing
 import jinja2
 import jinja2.nativetypes
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 import airflow.sdk.definitions.context as context
 from airflow.providers.common.compat.sdk import context_merge as provider_merge
 from airflow.sdk import DAG, Context, get_current_context, get_parsing_context
@@ -379,7 +385,9 @@ import json
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.sdk import NEVER_EXPIRE, Asset, get_current_context
 from airflow.sdk.execution_time import context as execution_context
 from airflow.sdk.execution_time.context import set_current_context
@@ -515,7 +523,11 @@ print(
 
 @pytest.mark.parametrize("activate", [False, True], ids=["airflow", "riir"])
 def test_core_timetable_contract(activate):
-    activation = "import riir_airflow.scheduler\n" if activate else ""
+    activation = (
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()\n"
+        if activate
+        else ""
+    )
     report = _child(
         activation
         + """
@@ -675,7 +687,9 @@ import warnings
 
 original = importlib.import_module(preload) if preload else None
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.hooks import base
 from airflow.hooks.base import DiscoverableHook
 from airflow.providers.standard.hooks.filesystem import FSHook
@@ -834,7 +848,9 @@ import pendulum
 from dateutil.relativedelta import relativedelta
 
 os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] = "true"
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 import airflow.sdk as sdk
 from airflow.sdk.bases.timetable import BaseTimetable
 from airflow.sdk.definitions.timetables import interval
@@ -915,7 +931,9 @@ def test_preloaded_sdk_interval_timetable_serialization(preload):
         """
 import json
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.sdk import DAG, CronDataIntervalTimetable
 from airflow.serialization.serialized_objects import DagSerialization
 
@@ -929,7 +947,11 @@ print(json.dumps({}))
 
 @pytest.mark.parametrize("activate", [False, True], ids=("stock", "native"))
 def test_sdk_trigger_timetable_contract(activate):
-    activation = "import riir_airflow.scheduler\n" if activate else ""
+    activation = (
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()\n"
+        if activate
+        else ""
+    )
     _child(
         activation
         + """
@@ -1030,7 +1052,9 @@ def test_preloaded_sdk_trigger_timetable_serialization(preload):
 import json
 
 from airflow.sdk import CronTriggerTimetable as PreloadedCron
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.sdk import DAG, CronTriggerTimetable
 from airflow.serialization.serialized_objects import DagSerialization
 
@@ -1047,11 +1071,11 @@ print(json.dumps({}))
 def test_sdk_asset_timetable_contract(activation):
     prelude = {
         "stock": "",
-        "native": "import riir_airflow.scheduler\n",
+        "native": "from riir_airflow import _bootstrap\n_bootstrap.activate()\n",
         "preloaded": (
             "from airflow.serialization.serialized_objects import DagSerialization\n"
             "from airflow.sdk import AssetOrTimeSchedule as PreloadedSchedule\n"
-            "import riir_airflow.scheduler\n"
+            "from riir_airflow import _bootstrap\n_bootstrap.activate()\n"
             "from airflow.sdk import AssetOrTimeSchedule\n"
             "assert AssetOrTimeSchedule is PreloadedSchedule\n"
         ),
@@ -1192,7 +1216,9 @@ import sys
 import warnings
 
 if activate:
-    import riir_airflow.scheduler
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.providers.common.compat.sdk import Connection as ProviderConnection
 from airflow.sdk import Connection
@@ -1394,7 +1420,9 @@ if preload:
     from airflow.sdk import BaseOperator, Label as preloaded_label
     from airflow.utils.edgemodifier import Label as preloaded_legacy_label
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.providers.common.compat import sdk as provider_sdk
 from airflow.sdk import EdgeModifier, Label, definitions
 from airflow.sdk.definitions import edges

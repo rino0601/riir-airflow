@@ -5,7 +5,11 @@ import pytest
 
 
 @pytest.mark.parametrize(
-    "startup", ["import airflow.sdk", "import riir_airflow.scheduler"]
+    "startup",
+    [
+        "import airflow.sdk",
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()",
+    ],
 )
 def test_wait_policy_contract(startup):
     result = subprocess.run(

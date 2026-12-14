@@ -3,7 +3,9 @@ import os
 import pytest
 
 if os.environ["DAG_TEST_NATIVE"] == "True":
-    import riir_airflow.scheduler  # noqa: F401
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.dag_processing.dagbag import DagBag
 from airflow.sdk import Asset, asset, task

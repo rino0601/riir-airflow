@@ -127,7 +127,9 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         provider_info = provider_metadata:provider_info
         """)
     )
-    activation = "import riir_airflow.scheduler\n" if native else ""
+    activation = (
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()\n" if native else ""
+    )
     code = dedent("""
         import sys
         import typing

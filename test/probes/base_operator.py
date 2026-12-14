@@ -8,7 +8,9 @@ if sys.argv[1] == "provider-first":
     from airflow.sdk import BaseOperator as Original
 
 if sys.argv[1] != "airflow":
-    import riir_airflow.scheduler  # noqa: F401
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow import sdk
 from airflow.providers.common.compat.sdk import ResumableJobMixin

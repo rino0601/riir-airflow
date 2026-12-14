@@ -23,8 +23,9 @@ from airflow.serialization.encoders import coerce_to_core_timetable
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.utils.session import create_session
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
-from riir_airflow import _lowlevel
 from sqlalchemy.engine import make_url
+
+from riir_airflow import _lowlevel
 
 
 def _datetime(value: str | None):

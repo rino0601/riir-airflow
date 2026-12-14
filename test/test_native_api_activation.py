@@ -524,7 +524,9 @@ print(
 @pytest.mark.parametrize("activate", [False, True], ids=["airflow", "riir"])
 def test_core_timetable_contract(activate):
     activation = (
-        "from riir_airflow import _bootstrap\n_bootstrap.activate()\n" if activate else ""
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()\n"
+        if activate
+        else ""
     )
     report = _child(
         activation
@@ -946,7 +948,9 @@ print(json.dumps({}))
 @pytest.mark.parametrize("activate", [False, True], ids=("stock", "native"))
 def test_sdk_trigger_timetable_contract(activate):
     activation = (
-        "from riir_airflow import _bootstrap\n_bootstrap.activate()\n" if activate else ""
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()\n"
+        if activate
+        else ""
     )
     _child(
         activation

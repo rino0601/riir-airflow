@@ -29,7 +29,9 @@ def test_sdk_types_through_public_imports(tmp_path, mode):
                     from airflow.sdk import TaskInstance as PreloadedTI
 
                 if mode != "airflow":
-                    import riir_airflow.scheduler
+                    from riir_airflow import _bootstrap
+
+                    _bootstrap.activate()
 
                 from airflow import sdk
                 from airflow.providers.common.compat.sdk import TaskInstanceKey as ProviderKey

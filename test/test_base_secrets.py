@@ -9,8 +9,9 @@ import pytest
     "startup",
     [
         "",
-        "import riir_airflow.scheduler",
-        "import airflow\nimport riir_airflow.scheduler",
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()",
+        "import airflow\n"
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()",
     ],
     ids=["airflow", "riir", "airflow-preloaded"],
 )

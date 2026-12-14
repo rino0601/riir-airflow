@@ -30,7 +30,9 @@ def test_sdk_exception_contract(mode):
                     from airflow.sdk import exceptions as preloaded
 
                 if mode != "airflow":
-                    import riir_airflow.scheduler
+                    from riir_airflow import _bootstrap
+
+                    _bootstrap.activate()
                 from airflow import exceptions as core
                 from airflow.providers.standard.operators.empty import EmptyOperator
                 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator

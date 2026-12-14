@@ -28,7 +28,9 @@ if startup == "base_preloaded":
     from airflow.sdk.definitions.partition_mappers.base import PartitionMapper as ExistingPartitionMapper
 
 if startup != "upstream":
-    import riir_airflow.scheduler
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.sdk import (
     DAG,

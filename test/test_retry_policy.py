@@ -8,12 +8,14 @@ import pytest
     "startup",
     [
         "",
-        "import riir_airflow.scheduler",
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()",
         """
 from airflow.sdk import RetryAction as upstream_action
 from airflow.sdk.definitions import retry_policy as upstream_module
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 
 from airflow.sdk import RetryAction
 from airflow.sdk.definitions import retry_policy

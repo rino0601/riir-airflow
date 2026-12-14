@@ -28,7 +28,9 @@ if startup == "provider-first":
     from airflow.providers.standard.triggers.temporal import DateTimeTrigger
     from airflow.triggers import base as original
 if startup != "airflow":
-    import riir_airflow.scheduler
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger
 from airflow.triggers import base, shared_stream

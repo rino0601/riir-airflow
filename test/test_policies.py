@@ -78,7 +78,11 @@ with DAG("policy_{task_id}"):
     EmptyOperator(task_id="{task_id}")
 """
         )
-    startup = "import riir_airflow.scheduler" if activate else "import airflow"
+    startup = (
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()"
+        if activate
+        else "import airflow"
+    )
     result = subprocess.run(
         [
             sys.executable,
@@ -159,7 +163,9 @@ if sys.argv[1] == "preloaded":
 else:
     upstream = None
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 import airflow
 from airflow import policies
 

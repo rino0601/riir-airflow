@@ -7,7 +7,9 @@ import pickle
 import pytest
 
 if os.environ.get("VARIABLE_PROBE_NATIVE") == "True":
-    import riir_airflow.scheduler  # noqa: F401
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.providers.common.compat.sdk import Variable as ProviderVariable
 from airflow.sdk import (

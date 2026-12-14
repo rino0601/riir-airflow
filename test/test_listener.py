@@ -30,7 +30,9 @@ def test_listener_manager_contract(tmp_path, native):
         import sys
 
         if sys.argv[1] == "riir":
-            import riir_airflow.scheduler
+            from riir_airflow import _bootstrap
+
+            _bootstrap.activate()
 
         import pluggy
         from airflow.listeners import hookimpl, listener
@@ -125,7 +127,9 @@ def test_activation_preserves_preloaded_listener_manager(tmp_path):
         original = get_listener_manager()
         original.add_listener(Listener())
 
-        import riir_airflow.scheduler
+        from riir_airflow import _bootstrap
+
+        _bootstrap.activate()
         from airflow.listeners import listener as active
 
         assert active is listener

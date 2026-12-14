@@ -29,7 +29,9 @@ def test_notifier_callbacks_and_templating(tmp_path, mode):
         import sys
 
         if sys.argv[1] == "riir":
-            import riir_airflow.scheduler
+            from riir_airflow import _bootstrap
+
+            _bootstrap.activate()
 
         from airflow import sdk
         from airflow.providers.smtp.notifications.smtp import SmtpNotifier
@@ -179,7 +181,9 @@ def test_notifier_preserves_preloaded_provider_base(tmp_path):
             def notify(self, context):
                 context["sent"] = True
 
-        import riir_airflow.scheduler
+        from riir_airflow import _bootstrap
+
+        _bootstrap.activate()
         from airflow.sdk import BaseNotifier as ActiveBase
         from airflow.sdk.bases import notifier as active
 

@@ -26,7 +26,9 @@ def test_core_exception_contract(mode):
                     from airflow import exceptions as preloaded
                     from airflow.exceptions import AirflowBadRequest as PreloadedBadRequest
                 if mode != "airflow":
-                    import riir_airflow.scheduler
+                    from riir_airflow import _bootstrap
+
+                    _bootstrap.activate()
 
                 from airflow import DeprecatedImportWarning, exceptions as core
                 from airflow._shared.configuration.exceptions import AirflowConfigException

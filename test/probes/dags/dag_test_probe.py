@@ -2,7 +2,9 @@ import os
 from datetime import UTC, datetime
 
 if os.environ["DAG_TEST_NATIVE"] == "True":
-    import riir_airflow.scheduler  # noqa: F401
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.sdk import DAG, get_current_context, task
 

@@ -5,7 +5,9 @@ import warnings
 import pytest
 
 if os.environ.get("XCOM_ARG_PROBE_NATIVE") == "True":
-    import riir_airflow.scheduler  # noqa: F401
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator

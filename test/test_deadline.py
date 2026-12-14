@@ -58,7 +58,9 @@ if mode in ("cached-sdk", "cached-dag"):
 if mode == "cached-dag":
     from airflow.sdk import DAG as upstream_dag
 if mode != "upstream":
-    import riir_airflow.scheduler
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 import airflow.sdk as sdk
 from airflow.sdk.definitions import deadline

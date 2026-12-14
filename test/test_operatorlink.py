@@ -25,7 +25,9 @@ if startup == "cached-sdk":
     from airflow.sdk import BaseOperatorLink
 
 if startup != "upstream":
-    import riir_airflow.scheduler
+    from riir_airflow import _bootstrap
+
+    _bootstrap.activate()
 
 from airflow.sdk import BaseOperator, BaseOperatorLink
 from airflow.sdk.bases import operator as operator_module, operatorlink

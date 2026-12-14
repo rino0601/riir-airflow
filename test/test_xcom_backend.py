@@ -44,7 +44,9 @@ from types import SimpleNamespace
 
 try:
     if activate:
-        import riir_airflow.scheduler
+        from riir_airflow import _bootstrap
+
+        _bootstrap.activate()
     from airflow.sdk.execution_time import xcom
 except TypeError as error:
     assert backend == "backend.InvalidBackend"
@@ -105,7 +107,9 @@ from airflow.providers.common.compat.sdk import XCom as PreloadedXCom
 from airflow.sdk.bases.xcom import BaseXCom as PreloadedBase
 from airflow.sdk.execution_time import xcom as preloaded
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 
 from airflow.providers.common.compat.sdk import XCom
 from airflow.sdk.bases.xcom import BaseXCom
@@ -136,7 +140,9 @@ def test_native_xcom_coordinate_path():
 import inspect
 from uuid import UUID
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.sdk.bases.xcom import XComCoordinate
 
 coordinate = XComCoordinate("dag", "run", "task", UUID(int=1))
@@ -175,7 +181,9 @@ import inspect
 from contextvars import ContextVar
 from types import SimpleNamespace, coroutine
 
-import riir_airflow.scheduler
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
 from airflow.sdk.bases.xcom import BaseXCom
 
 expected_signature = "(*, ti_key, key)"

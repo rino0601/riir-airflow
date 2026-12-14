@@ -1,35 +1,12 @@
 import os
 import signal
 import socket
-import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 
 import httpx
-
-
-def trigger_run(run_id, *, dag_id="admission_probe"):
-    run_command(
-        [sys.executable, "-m", "airflow", "dags", "trigger", "--run-id", run_id, dag_id]
-    )
-
-
-def query(sql):
-    with closing(sqlite3.connect("airflow.db")) as connection:
-        return connection.execute(sql).fetchall()
-
-
-def run_command(command):
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
 
 _EXECUTION_API = """\
 import sys

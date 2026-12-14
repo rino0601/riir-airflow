@@ -295,7 +295,7 @@ fn remaining_delay(db: &Connection, dag: &Bound<'_, PyAny>, slot: &Slot) -> PyRe
                 .ceil()
                 .clamp(1., cap) as u64;
             let date = py
-                .import("riir_airflow.scheduler")?
+                .import("riir_airflow._dag_test")?
                 .call_method1("_datetime", (logical,))?;
             let seed = format!("{}#{}#{date}#{attempt}", dag.getattr("dag_id")?, slot.task);
             let digest = py

@@ -45,7 +45,9 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
                 if mode == "legacy-first":
                     from airflow.lineage.hook import HookLineage as original_type
                 if mode != "airflow":
-                    import riir_airflow.scheduler
+                    from riir_airflow import _bootstrap
+
+                    _bootstrap.activate()
 
                 from airflow.providers.common.compat import sdk as provider
                 from airflow.providers.common.compat.lineage.hook import (

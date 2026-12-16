@@ -36,7 +36,10 @@ def test_sdk_types_through_public_imports(tmp_path, mode):
                 from airflow import sdk
                 from airflow.providers.common.compat.sdk import TaskInstanceKey as ProviderKey
                 from airflow.sdk import DAG, TaskInstance, types
-                from airflow.sdk.api.datamodels._generated import WeightRule
+                if mode in {"riir", "sdk-first"}:
+                    from riir_airflow.datamodels import WeightRule
+                else:
+                    from airflow.sdk.api.datamodels._generated import WeightRule
                 from airflow.sdk.bases.xcom import BaseXCom
                 from airflow.sdk.definitions._internal.types import NOTSET
                 from airflow.sdk.types import TaskInstanceKey

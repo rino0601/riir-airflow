@@ -38,3 +38,20 @@ def test_manual_run_options(tmp_path, migrated_db_factory, mode, filename):
     subprocess.run(
         [sys.executable, str(probe)], env=env, cwd=tmp_path, check=True, timeout=90
     )
+
+
+def test_execution_enums(tmp_path):
+    probe = Path(__file__).parent / "probes" / "datamodels.py"
+    for mode in ("airflow", "riir"):
+        home = tmp_path / mode
+        home.mkdir()
+        subprocess.run(
+            [sys.executable, str(probe), mode, str(home / "result.json")],
+            env={**os.environ, "AIRFLOW_HOME": str(home)},
+            cwd=home,
+            check=True,
+            timeout=120,
+        )
+    assert (tmp_path / "airflow/result.json").read_text() == (
+        tmp_path / "riir/result.json"
+    ).read_text()

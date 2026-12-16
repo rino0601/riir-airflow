@@ -433,6 +433,7 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 /// A Python module implemented in Rust.
 #[pymodule]
 fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    crate::datamodels::install(m)?;
     m.add_function(wrap_pyfunction!(hello, m)?)?;
     m.add_function(wrap_pyfunction!(drain_local_commands, m)?)?;
     m.add_function(wrap_pyfunction!(crate::dag_test::_run_test_tasks, m)?)?;

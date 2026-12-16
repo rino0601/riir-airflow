@@ -588,9 +588,7 @@ fn getitem<'p>(s: Obj<'p>, label: Obj<'p>) -> PyResult<Obj<'p>> {
 fn serialize(s: Obj<'_>) -> PyResult<(Obj<'_>, Obj<'_>)> {
     let py = s.py();
     Ok((
-        py.import("airflow.sdk.api.datamodels._generated")?
-            .getattr("DagAttributeTypes")?
-            .getattr("TASK_GROUP")?,
+        crate::datamodels::class(py, "DagAttributeTypes")?.getattr("TASK_GROUP")?,
         py.import("airflow.serialization.serialized_objects")?
             .getattr("TaskGroupSerialization")?
             .call_method1("serialize_task_group", (s,))?,

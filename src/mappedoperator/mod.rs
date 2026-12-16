@@ -42,12 +42,7 @@ fn prepare(s: Obj<'_>) -> Obj<'_> {
 #[pyfunction]
 fn serialize(s: Obj<'_>) -> PyResult<(Obj<'_>, Obj<'_>)> {
     Ok((
-        sym(
-            s.py(),
-            "airflow.sdk.api.datamodels._generated",
-            "DagAttributeTypes",
-        )?
-        .getattr("OP")?,
+        crate::datamodels::class(s.py(), "DagAttributeTypes")?.getattr("OP")?,
         s.getattr("task_id")?,
     ))
 }

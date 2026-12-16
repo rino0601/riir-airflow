@@ -7,9 +7,10 @@ import pytest
 
 
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
-def test_dag_contract(tmp_path, mode):
+@pytest.mark.parametrize("probe", ["dag.py", "importers.py"])
+def test_dag_contract(tmp_path, mode, probe):
     subprocess.run(
-        [sys.executable, str(Path(__file__).parent / "probes" / "dag.py"), mode],
+        [sys.executable, str(Path(__file__).parent / "probes" / probe), mode],
         env={**os.environ, "AIRFLOW_HOME": str(tmp_path)},
         check=True,
         timeout=90,

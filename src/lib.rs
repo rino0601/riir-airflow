@@ -12,6 +12,7 @@ mod core_exceptions;
 mod core_lineage;
 mod dag;
 mod dag_test;
+mod datamodels;
 mod deadline;
 mod decorator;
 mod decorators;

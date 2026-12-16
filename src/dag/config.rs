@@ -297,7 +297,7 @@ fn convert<'p>(name: &str, v: Obj<'p>) -> PyResult<Obj<'p>> {
             }
         }
         "allowed_run_types" => {
-            let ty = attr(py, "airflow.sdk.api.datamodels._generated", "DagRunType")?;
+            let ty = crate::datamodels::class(py, "DagRunType")?;
             let mut values = vec![];
             if v.is_instance(&attr(py, "enum", "Enum")?)? {
                 values.push(ty.call1((v,))?)
@@ -503,9 +503,7 @@ fn validate_field(dag: Obj<'_>, field: Obj<'_>, v: Obj<'_>) -> PyResult<()> {
             } else {
                 ("MANUAL", "has no schedule defined (schedule=None)")
             };
-            if !v.contains(
-                attr(py, "airflow.sdk.api.datamodels._generated", "DagRunType")?.getattr(kind)?,
-            )? {
+            if !v.contains(crate::datamodels::class(py, "DagRunType")?.getattr(kind)?)? {
                 return Err(PyValueError::new_err(format!(
                     "allowed_run_types must include {kind} when the Dag {reason}"
                 )));

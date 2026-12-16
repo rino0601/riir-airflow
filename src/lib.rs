@@ -21,6 +21,7 @@ mod executor;
 mod hooks;
 mod http;
 mod identity_mapper;
+mod importers;
 mod io_path;
 mod lineage;
 mod listener;

@@ -11,6 +11,8 @@ if sys.argv[1] != "airflow":
 
     _bootstrap.activate()
 
+import airflow.decorators as legacy
+import airflow.decorators.base as legacy_base
 from airflow.providers.common.compat import sdk
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -33,6 +35,18 @@ from airflow.sdk.definitions.decorators.setup_teardown import setup_task, teardo
 from airflow.sdk.definitions.decorators.task_group import task_group as group
 from airflow.sdk.exceptions import DuplicateTaskIdFound, NodeNotFound
 from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
+
+assert legacy.dag is dag
+assert legacy.setup is setup
+assert legacy.task is task
+assert legacy.task_group is task_group
+assert legacy.teardown is teardown
+assert legacy_base.TaskDecoratorCollection is TaskDecoratorCollection
+assert legacy_base.TaskDecorator is TaskDecorator
+assert legacy_base.DecoratedMappedOperator is decorator.DecoratedMappedOperator
+assert legacy_base.DecoratedOperator is decorator.DecoratedOperator
+assert legacy_base.get_unique_task_id is decorator.get_unique_task_id
+assert legacy_base.task_decorator_factory is decorator.task_decorator_factory
 
 assert decorators.dag is dag
 assert decorators.task_group is task_group is group

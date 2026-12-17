@@ -1,6 +1,7 @@
 import os
 import py_compile
 import sys
+from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
 from zipfile import ZipFile
@@ -17,9 +18,30 @@ from airflow.sdk import importers
 from airflow.sdk.exceptions import AirflowConfigException
 from airflow.sdk.importers import base, python_importer, zip_importer
 
-assert importers.AbstractDagImporter is base.AbstractDagImporter
-assert importers.PythonDagImporter is python_importer.PythonDagImporter
-assert importers.ZipImporter is zip_importer.ZipImporter
+assert import_module("airflow.sdk.importers") is importers
+for child in (base, python_importer, zip_importer):
+    assert import_module(child.__name__) is child
+exports = {
+    "AbstractDagImporter": base,
+    "DagDefinition": base,
+    "DagImportError": base,
+    "DagImportResult": base,
+    "DagImportWarning": base,
+    "DagImporterRegistry": base,
+    "DagSourceCode": base,
+    "FileDagDefinition": base,
+    "FilesystemDagDefinition": base,
+    "PythonDagImporter": python_importer,
+    "ZipImporter": zip_importer,
+    "ZipMemberDagDefinition": zip_importer,
+    "find_file_dag_definitions": base,
+    "get_file_suffix": base,
+    "get_importer_registry": base,
+    "reset_importer_registry": base,
+}
+assert importers.__all__ == list(exports)
+for name, child in exports.items():
+    assert getattr(importers, name) is getattr(child, name)
 with pytest.raises(TypeError):
     importers.AbstractDagImporter()
 
@@ -47,6 +69,9 @@ with ZipFile(archive, "w") as z:
 registry = importers.get_importer_registry()
 assert registry is importers.get_importer_registry()
 assert isinstance(registry.get_importer("DAG.PY"), importers.PythonDagImporter)
+assert isinstance(
+    registry.get_importer(root / "example.pyc"), importers.PythonDagImporter
+)
 assert isinstance(registry.get_importer(archive), importers.ZipImporter)
 seen = set()
 for loader, item in registry.list_dag_definitions(bundle):

@@ -39,6 +39,8 @@ class _ReplacementLoader:
 
     def find_spec(self, fullname, path=None, target=None):
         if fullname in self.modules:
+            if "__path__" in vars(self.modules[fullname]):
+                return importlib.util.spec_from_loader(fullname, self, is_package=True)
             spec = importlib.util.spec_from_loader(fullname, self)
             # Retain the package's child imports without executing its initializer.
             upstream = importlib.machinery.PathFinder.find_spec(fullname, path)

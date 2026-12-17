@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from importlib.metadata import distribution
 
 import pytest
 
@@ -90,6 +91,7 @@ with DAG("policy_{task_id}"):
             startup
             + """
 
+import inspect
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -98,8 +100,25 @@ from airflow import policies, settings
 from airflow.dag_processing.dagbag import DagBag
 from airflow.policies import hookimpl
 
+assert policies.__all__ == ["hookimpl"]
+assert policies.local_settings_hookspec.project_name == "airflow.policy"
 assert hookimpl is policies.hookimpl
 assert hookimpl.project_name == "airflow.policy"
+
+for name, arguments in {
+    "task_policy": ("task",),
+    "dag_policy": ("dag",),
+    "task_instance_mutation_hook": ("task_instance", "dag_run"),
+    "pod_mutation_hook": ("pod",),
+    "get_airflow_context_vars": ("context",),
+    "get_dagbag_import_timeout": ("dag_file_path",),
+}.items():
+    spec = getattr(policies, name)
+    assert tuple(inspect.signature(spec).parameters) == arguments
+    assert spec(**dict.fromkeys(arguments)) is None
+
+assert policies.DefaultPolicy.get_airflow_context_vars(context={}) == {}
+assert policies.DefaultPolicy.get_dagbag_import_timeout(dag_file_path="test.py") == 23.0
 
 directory = Path(sys.argv[1])
 bag = DagBag(dag_folder=directory, collect_dags=False)
@@ -147,12 +166,26 @@ assert settings.get_dagbag_import_timeout("default.py") == 23.0
 
 @pytest.mark.parametrize("preload", [False, True], ids=["fresh", "preloaded"])
 def test_native_policy_module_supports_a_public_plugin_manager(tmp_path, preload):
+    if not preload:
+        source = distribution("apache-airflow-core").locate_file("airflow")
+        # Airflow extends its namespace across sys.path, so expose the other
+        # installed packages through the same isolated directory.
+        for package in source.parent.iterdir():
+            if package.name not in ("airflow", "__pycache__"):
+                (tmp_path / package.name).symlink_to(package)
+        target = tmp_path / "airflow"
+        target.mkdir()
+        for child in source.iterdir():
+            if child.name not in ("policies.py", "__pycache__"):
+                (target / child.name).symlink_to(child)
+
     result = subprocess.run(
         [
             sys.executable,
             "-c",
             """
 import importlib
+import importlib.machinery
 import sys
 from types import SimpleNamespace
 
@@ -161,6 +194,7 @@ import pluggy
 if sys.argv[1] == "preloaded":
     from airflow import policies as upstream
 else:
+    sys.path.remove(sys.argv[2])
     upstream = None
 
 from riir_airflow import _bootstrap
@@ -173,6 +207,8 @@ assert policies is airflow.policies
 assert policies is sys.modules["airflow.policies"]
 assert policies is importlib.import_module("airflow.policies")
 assert policies is not upstream
+if upstream is None:
+    assert importlib.machinery.PathFinder.find_spec("airflow.policies", airflow.__path__) is None
 
 pm = pluggy.PluginManager("airflow.policy")
 pm.add_hookspecs(policies)
@@ -220,9 +256,11 @@ if upstream is not None:
     assert original_pm.hook.get_dagbag_import_timeout(dag_file_path="local.py") == 23.0
 """,
             "preloaded" if preload else "fresh",
+            str(distribution("apache-airflow-core").locate_file("")),
         ],
         env={
             **os.environ,
+            "PYTHONPATH": str(tmp_path),
             "AIRFLOW_HOME": str(tmp_path),
             "AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT": "23",
         },

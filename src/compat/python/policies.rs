@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySet, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
 
 pub const MODULE_PATH: &str = "airflow.policies";
 static POLICIES_MODULE: OnceLock<Py<PyModule>> = OnceLock::new();
@@ -11,39 +11,52 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         return Ok(module.bind(py).clone());
     }
     let module = PyModule::new(py, MODULE_PATH)?;
-    module.add_function(wrap_pyfunction!(_riir_exec_module_with_upstream, &module)?)?;
-    Ok(POLICIES_MODULE
-        .get_or_init(|| module.unbind())
-        .bind(py)
-        .clone())
-}
-
-#[pyfunction]
-fn _riir_exec_module_with_upstream(
-    module: &Bound<'_, PyModule>,
-    upstream: &Bound<'_, PyModule>,
-) -> PyResult<()> {
-    let py = module.py();
-    // Pluggy derives argument names from Python functions' code objects.
-    // Reuse Airflow's declarations, including their firstresult markers.
-    for name in [
-        "__all__",
-        "local_settings_hookspec",
-        "hookimpl",
-        "task_policy",
-        "dag_policy",
-        "task_instance_mutation_hook",
-        "pod_mutation_hook",
-        "get_airflow_context_vars",
-        "get_dagbag_import_timeout",
-    ] {
-        module.add(name, upstream.getattr(name)?)?;
-    }
-    module.add_function(wrap_pyfunction!(make_plugin_from_local_settings, module)?)?;
+    let pluggy = py.import("pluggy")?;
+    let hookspec = pluggy
+        .getattr("HookspecMarker")?
+        .call1(("airflow.policy",))?;
+    let hookimpl = pluggy
+        .getattr("HookimplMarker")?
+        .call1(("airflow.policy",))?;
+    module.add("local_settings_hookspec", &hookspec)?;
+    module.add("hookimpl", &hookimpl)?;
+    module.add_function(wrap_pyfunction!(make_plugin_from_local_settings, &module)?)?;
 
     let builtins = py.import("builtins")?;
     let staticmethod = builtins.getattr("staticmethod")?;
-    let hookimpl = module.getattr("hookimpl")?;
+    let first = PyDict::new(py);
+    first.set_item("firstresult", true)?;
+    let first_result = hookspec.call((), Some(&first))?;
+    for (name, args, result, marker) in [
+        ("task_policy", &[("task", "")][..], "None", &hookspec),
+        ("dag_policy", &[("dag", "")], "None", &hookspec),
+        (
+            "task_instance_mutation_hook",
+            &[
+                ("task_instance", "TaskInstance"),
+                ("dag_run", "DagRun | None"),
+            ],
+            "None",
+            &hookspec,
+        ),
+        ("pod_mutation_hook", &[("pod", "")], "None", &hookspec),
+        (
+            "get_airflow_context_vars",
+            &[("context", "")],
+            "dict[str, str]",
+            &first_result,
+        ),
+        (
+            "get_dagbag_import_timeout",
+            &[("dag_file_path", "str")],
+            "int | float",
+            &first_result,
+        ),
+    ] {
+        let spec = policy_spec(py, name, args, result)?;
+        module.add(name, marker.call1((staticmethod.call1((spec,))?,))?)?;
+    }
+
     let signature = py.import("inspect")?.getattr("signature")?;
     let wrapper = py.import("wrapt")?.getattr("FunctionWrapper")?;
     let defaults = PyDict::new(py);
@@ -51,11 +64,11 @@ fn _riir_exec_module_with_upstream(
     for (name, target) in [
         (
             "get_airflow_context_vars",
-            wrap_pyfunction!(_default_context_vars, module)?,
+            wrap_pyfunction!(_default_context_vars, &module)?,
         ),
         (
             "get_dagbag_import_timeout",
-            wrap_pyfunction!(_default_import_timeout, module)?,
+            wrap_pyfunction!(_default_import_timeout, &module)?,
         ),
     ] {
         let spec = module.getattr(name)?;
@@ -72,7 +85,70 @@ fn _riir_exec_module_with_upstream(
         builtins
             .getattr("type")?
             .call1(("DefaultPolicy", PyTuple::empty(py), defaults))?;
-    module.add("DefaultPolicy", plugin)
+    module.add("DefaultPolicy", plugin)?;
+    module.setattr("__all__", PyList::new(py, ["hookimpl"])?)?;
+    Ok(POLICIES_MODULE
+        .get_or_init(|| module.unbind())
+        .bind(py)
+        .clone())
+}
+
+// Pluggy 1.7 discovers staticmethod descriptors and reads positional names
+// from the unwrapped callable's code metadata, ignoring __signature__.
+// Derive both views from one declaration without generating Python bytecode.
+fn policy_spec<'py>(
+    py: Python<'py>,
+    name: &str,
+    args: &[(&str, &str)],
+    result: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let inspect = py.import("inspect")?;
+    let parameter = inspect.getattr("Parameter")?;
+    let kind = parameter.getattr("POSITIONAL_OR_KEYWORD")?;
+    let parameters = PyList::empty(py);
+    let annotations = PyDict::new(py);
+    for &(arg, annotation) in args {
+        let options = PyDict::new(py);
+        if !annotation.is_empty() {
+            options.set_item("annotation", annotation)?;
+            annotations.set_item(arg, annotation)?;
+        }
+        parameters.append(parameter.call((arg, &kind), Some(&options))?)?;
+    }
+    annotations.set_item("return", result)?;
+    let options = PyDict::new(py);
+    options.set_item("return_annotation", result)?;
+    let signature = inspect
+        .getattr("Signature")?
+        .call((parameters,), Some(&options))?;
+    let spec = py
+        .import("functools")?
+        .getattr("partial")?
+        .call1((wrap_pyfunction!(bind_policy, py)?, &signature))?;
+    let code = py.import("types")?.getattr("SimpleNamespace")?.call0()?;
+    code.setattr("co_argcount", args.len())?;
+    code.setattr(
+        "co_varnames",
+        PyTuple::new(py, args.iter().map(|arg| arg.0))?,
+    )?;
+    spec.setattr("__code__", code)?;
+    spec.setattr("__defaults__", py.None())?;
+    spec.setattr("__signature__", signature)?;
+    spec.setattr("__annotations__", annotations)?;
+    spec.setattr("__name__", name)?;
+    spec.setattr("__qualname__", name)?;
+    spec.setattr("__module__", MODULE_PATH)?;
+    Ok(spec)
+}
+
+#[pyfunction(signature = (signature, /, *args, **kwargs))]
+fn bind_policy(
+    signature: &Bound<'_, PyAny>,
+    args: &Bound<'_, PyTuple>,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
+    signature.call_method("bind", args, kwargs)?;
+    Ok(())
 }
 
 #[pyfunction]

@@ -366,4 +366,6 @@ with DAG("conditions", schedule=None) as conditions:
 
 
 if __name__ == "__main__" and sys.argv[1] != "provider-first":
-    assert conditions.test(run_conf={"allowed": True}).state == "success"
+    subset = conditions.partial_subset(list(conditions.task_ids))
+    assert set(subset.task_ids) == set(conditions.task_ids)
+    assert subset.test(run_conf={"allowed": True}).state == "success"

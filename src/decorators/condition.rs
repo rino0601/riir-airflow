@@ -52,6 +52,11 @@ struct PreExecute {
 
 #[pymethods]
 impl PreExecute {
+    // DAG subsets share the hook and its captured callables, like Python functions.
+    fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyAny>) -> Py<Self> {
+        slf
+    }
+
     fn __call__(&self, context: &Bound<'_, PyAny>) -> PyResult<()> {
         let py = context.py();
         let previous = self.previous.bind(py);

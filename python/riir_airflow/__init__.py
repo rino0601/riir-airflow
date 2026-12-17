@@ -1,5 +1,5 @@
-from riir_airflow._lowlevel import datamodels, hello, version
+from riir_airflow._lowlevel import datamodels, version
 
-__all__ = ["datamodels", "hello", "version", "__version__"]
+__all__ = ["datamodels", "version", "__version__"]
 
 __version__ = version()

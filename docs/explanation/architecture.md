@@ -1,17 +1,13 @@
 # 현재 아키텍처
 
-riir-airflow의 Python CLI는 하나의 HTTP 실행 경로를 제공합니다.
-`riir-airflow serve`는 PyO3를 통해 Rust Axum 리스너를 시작하고, Rust 라우트가
-처리하지 않는 요청은 같은 프로세스의 호환 ASGI 앱으로 전달합니다. 호환 앱에서
-Apache Airflow는 별도의 웹 애플리케이션으로 마운트되며 DAG, 메타데이터, 인증,
-UI와 Airflow API를 관리합니다.
+`riir-airflow serve`는 PyO3를 통해 Rust Axum 리스너를 시작합니다. Axum은
+`prod` 모드에서 `/airflow`와 그 하위 경로만 같은 프로세스의 ASGI 앱에 전달합니다.
+Apache Airflow가 UI, API, 인증과 API 문서를 관리합니다.
 
 ```text
 riir-airflow serve → PyO3 → Axum
                              ├─ /health, 메서드 오류, 리디렉션 → Rust
-                             └─ 미매칭 HTTP 경로 → PyO3 → 호환 ASGI 앱
-                                                    ├─ /openapi.json, /docs, /redoc
-                                                    └─ /airflow/* → Airflow 앱의 라우터
+                             └─ /airflow (prod) → PyO3 → ASGI 브리지 → Airflow
 ```
 
 ## CLI에서 서버 시작까지
@@ -28,7 +24,7 @@ riir-airflow serve → PyO3 → Axum
 - `scheduler-status`는 기존 Airflow SQLite 메타데이터를 Rust에서 읽어 상태
   건수를 JSON으로 출력합니다.
 
-| 모드 | 기본 포트 | ASGI 앱에서 같은 모드를 읽었을 때 |
+| 모드 | 기본 포트 | HTTP 라우팅 |
 | --- | --- | --- |
 | `dev` | 8080 | riir 라우트만 등록 |
 | `prod` | 80 | riir 라우트와 `/airflow` 마운트 등록 |
@@ -87,11 +83,10 @@ Axum은 루프백 주소에서 HTTP/1 요청을 받습니다. Maturin이 빌드�
 | 경로 | 처리 |
 | --- | --- |
 | `GET /health` | Rust가 JSON 본문 `{"status":"healthy"}`, 상태 코드 200, 미디어 타입을 반환합니다. Airflow나 DB 상태를 조회하지 않습니다. |
-| `/openapi.json`, `/docs`, `/docs/oauth2-redirect`, `/redoc` | 호환 앱이 패키지에 들어 있는 스키마와 API 문서 HTML을 제공합니다. 스키마와 UI 페이지는 ASGI `root_path`를 반영합니다. |
+| `/airflow/docs`, `/airflow/openapi.json` | `prod`에서 Airflow가 API 문서와 스키마를 제공합니다. |
 
 Rust 라우터가 먼저 실행되므로 `/health`의 메서드 불일치(405), 핸들러 오류,
-슬래시 리디렉션은 Rust 응답으로 끝납니다. 나머지 경로는 호환 앱으로 전달되며,
-호환 앱에서 경로를 찾지 못하면 그 앱의 404를 반환합니다.
+슬래시 리디렉션은 Rust 응답으로 끝납니다. Airflow 마운트 밖에서 일치하는 경로가 없으면 Axum이 404를 반환합니다.
 
 호환 앱은 같은 프로세스의 장수명 Python asyncio 루프에서 실행됩니다. Axum이
 단일 HTTP 리스너를 소유하고 HTTP/1 요청·응답 스트리밍과 연결 종료를 처리합니다.
@@ -105,15 +100,13 @@ Axum에 해당 경로와 메서드를 등록합니다. 새 Rust 라우트가 먼
 
 ## Airflow 초기화와 하위 라우팅
 
-호환 앱을 만들 때 Rust의 `airflow_mount_path`가 마운트 경로를 결정합니다.
+Rust HTTP 서버가 마운트 경로를 결정합니다.
 CLI의 `dev` 모드는 마운트를 생략하고 `prod` 모드는 `/airflow`를 사용합니다.
 이 초기화 경로에서는 `AIRFLOW_HOME/standalone_admin_password.txt`의 존재를 확인합니다.
 파일이 없으면 Airflow DB를 초기화합니다. FAB 인증 관리자를 쓰는 환경에서는
 FAB 관리자도 생성합니다. 이후 `cached_app()`으로 Airflow 앱을 얻습니다.
 
-Airflow 3의 FastAPI 앱은 Starlette 기반이므로 그대로 마운트합니다. 초기화 코드에는
-이전 Airflow의 Flask 앱을 불러오는 경로도 있으며, 이 WSGI 앱은
-`a2wsgi.WSGIMiddleware`로 감싸 ASGI로 연결합니다.
+Starlette는 Airflow 3의 FastAPI 앱을 마운트하고 서버의 시작과 종료에 맞춰 하위 앱의 lifespan을 실행합니다.
 
 Starlette의 마운트는 일치한 `/airflow` 접두사를 ASGI `root_path`에 더해 하위 앱으로
 요청을 전달합니다. 하위 라우터는 마운트 기준 경로를 처리합니다. 예를 들어
@@ -122,8 +115,8 @@ Airflow는 자체 UI와 API, 그리고 `/execution` 하위 앱의 라우팅을 �
 인증이나 URL 생성에 사용하는 설정도 Airflow 앱이 관리합니다.
 
 이 서버 시작 경로는 Airflow 웹 앱을 초기화합니다. RIIR 전용 스케줄러 시작 CLI는 아직 제공하지 않습니다.
-저장소의 개발 설정에 지정된 Python `AsgiExecutor`는 Airflow가 선택할 수 있는
-실행기입니다. 태스크 명령을 큐에 담고 처리할 때 서브프로세스로 순차 실행합니다.
+개발 설정의 `AsgiExecutor`는 Airflow의 `LocalExecutor`를 단일 워커로 제한합니다.
+태스크 실행과 결과 수집은 Airflow의 워크로드 처리 경로를 사용합니다.
 
 ## 실제 Airflow HTTP 차분 검증
 

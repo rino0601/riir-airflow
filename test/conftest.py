@@ -7,8 +7,6 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from riir_airflow.asgi import app
-from starlette.testclient import TestClient
 
 # `uv run pytest`로 바로 실행해도 mise run configure와 같은 Airflow 설정을 사용한다.
 _project_root = Path(__file__).resolve().parents[1]
@@ -92,8 +90,3 @@ class MigratedDatabaseFactory:
 @pytest.fixture(scope="session")
 def migrated_db_factory(tmp_path_factory):
     return MigratedDatabaseFactory(tmp_path_factory.mktemp("airflow-migrated"))
-
-
-@pytest.fixture
-def client():
-    yield TestClient(app)

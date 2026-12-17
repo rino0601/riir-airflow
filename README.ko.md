@@ -7,12 +7,9 @@ apache-airflow 를 Rust 로 재작성하여, airflow 운영을 단순화 합니�
 ## HTTP 서버 실행
 
 `pip install riir-airflow` 후 `riir-airflow serve`를 실행하면 Rust Axum이
-루프백에서 `/health`를 처리하고, 그 외 HTTP 경로는 같은 프로세스의 호환
-ASGI 앱으로 전달합니다. 기본 휠에 실행에 필요한 의존성이 포함되어 있으므로
-별도 extra는 없습니다.
-
-호환 앱은 두 모드에서 riir API 문서를 제공하고 `prod` 모드에서 Airflow
-UI·API·인증을 `/airflow`에 마운트합니다. 단일 HTTP/1 포트를 사용하며
+루프백에서 `/health`를 처리합니다. 기본 휠에 실행에 필요한 의존성이 포함됩니다.
+`prod` 모드에서는 같은 프로세스의 Airflow 앱이 `/airflow` 아래에서 UI, API, 인증과
+API 문서(`/airflow/docs`)를 제공합니다. 단일 HTTP/1 포트를 사용하며
 자동 리로드는 지원하지 않습니다. 포트는 `serve --port PORT`로 지정합니다.
 
 [아키텍처와 fallback 라우팅](./docs/explanation/architecture.md)

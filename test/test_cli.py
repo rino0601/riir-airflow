@@ -2,24 +2,8 @@ import sys
 
 import pytest
 from riir_airflow.__main__ import cli_app
-from riir_airflow.configuration import Settings
 
 INVALID_MODE = "Invalid parameter. Use 'prod' or 'dev'."
-
-
-def test_settings_default_mode(monkeypatch):
-    monkeypatch.delenv("RIIR_MODE", raising=False)
-    assert Settings().mode == "dev"
-
-
-def test_settings_prod_mode(monkeypatch):
-    monkeypatch.setenv("RIIR_MODE", "prod")
-    assert Settings().mode == "prod"
-
-
-def test_settings_explicit_mode_wins(monkeypatch):
-    monkeypatch.setenv("RIIR_MODE", "prod")
-    assert Settings(mode="dev").model_dump() == {"mode": "dev"}
 
 
 def test_cli_mode_show(monkeypatch, capsys):

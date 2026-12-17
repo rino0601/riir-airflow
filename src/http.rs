@@ -14,6 +14,7 @@ use tokio::net::TcpListener;
 
 use crate::HEALTH_BODY;
 use crate::asgi_bridge::{AsgiBridge, ConnectionInfo};
+use crate::cli::ServeMode;
 
 const ASGI_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -83,7 +84,10 @@ async fn missing(
             .into_response();
     }
 
-    if let Some(bridge) = &state.bridge {
+    if let Some(bridge) = &state.bridge
+        && let Some(rest) = path.strip_prefix(AIRFLOW_MOUNT)
+        && (rest.is_empty() || rest.starts_with('/'))
+    {
         let connection = ConnectionInfo {
             scheme: "http".into(),
             root_path: String::new(),
@@ -125,7 +129,12 @@ pub(crate) async fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
     })
 }
 
-fn start_bridge(mode: &str) -> PyResult<Option<AsgiBridge>> {
+const AIRFLOW_MOUNT: &str = "/airflow";
+
+fn start_bridge(mode: ServeMode) -> PyResult<Option<AsgiBridge>> {
+    if matches!(mode, ServeMode::Dev) {
+        return Ok(None);
+    }
     Python::attach(|py| {
         let airflow = py
             .import("importlib.util")?
@@ -135,7 +144,7 @@ fn start_bridge(mode: &str) -> PyResult<Option<AsgiBridge>> {
         }
         let runtime = py
             .import("riir_airflow._core.compat_app")?
-            .call_method1("start_compat_runtime", (mode,))?;
+            .call_method1("start_compat_runtime", (AIRFLOW_MOUNT,))?;
         Ok(Some(AsgiBridge::new(
             runtime.unbind(),
             ASGI_BODY_LIMIT,
@@ -144,7 +153,7 @@ fn start_bridge(mode: &str) -> PyResult<Option<AsgiBridge>> {
     })
 }
 
-async fn run(port: u16, mode: &str) -> PyResult<()> {
+async fn run(port: u16, mode: ServeMode) -> PyResult<()> {
     let endpoint = (Ipv4Addr::LOCALHOST, port);
     let listener = TcpListener::bind(endpoint).await.map_err(|error| {
         io::Error::new(
@@ -188,7 +197,7 @@ fn router(state: Arc<ServerState>) -> Router {
         .with_state(state)
 }
 
-pub fn serve(port: u16, mode: &str) -> PyResult<()> {
+pub fn serve(port: u16, mode: ServeMode) -> PyResult<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

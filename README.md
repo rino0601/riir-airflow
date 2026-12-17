@@ -37,10 +37,9 @@ Run `mise run examples:basic` to compare the installed Apache Airflow example DA
 ## Serve
 
 Install `riir-airflow` and run `riir-airflow serve`. The Rust Axum listener
-serves `/health` on loopback and delegates every other HTTP path to the
-compatibility ASGI app in the same process. The compatibility app serves riir
-API docs in both modes and mounts Airflow UI, API, and authentication at
-`/airflow` in prod. The default wheel includes the runtime dependencies, so
+serves `/health` on loopback. In `prod`, it forwards `/airflow` and its subpaths
+to Airflow in the same process for the UI, API, authentication, and API docs
+(`/airflow/docs`). The default wheel includes the runtime dependencies, so
 no extra is needed.
 
 The listener accepts `serve --port PORT`. It uses one HTTP/1 port; WebSockets,

@@ -423,6 +423,10 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     decorators::legacy::register(&modules)?;
     if !loaded_modules.contains(decorators::MODULE_PATH)? {
         modules.set_item(
+            decorators::setup_teardown::MODULE_PATH,
+            decorators::setup_teardown::module(py)?,
+        )?;
+        modules.set_item(
             decorators::task_group::MODULE_PATH,
             decorators::task_group::module(py)?,
         )?;

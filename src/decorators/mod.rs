@@ -1,4 +1,5 @@
 pub mod legacy;
+pub mod setup_teardown;
 pub mod task_group;
 use pyo3::{
     exceptions::{PyAttributeError, PyTypeError},
@@ -79,7 +80,7 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py.import("airflow.sdk.definitions.dag")?.getattr("dag")?,
     )?;
     let condition = py.import("airflow.sdk.definitions.decorators.condition")?;
-    let setup = py.import("airflow.sdk.definitions.decorators.setup_teardown")?;
+    let setup = py.import(setup_teardown::MODULE_PATH)?;
     for (name, alias) in [("setup_task", "setup"), ("teardown_task", "teardown")] {
         let function = setup.getattr(name)?;
         m.add(name, &function)?;

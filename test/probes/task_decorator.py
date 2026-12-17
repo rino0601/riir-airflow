@@ -31,10 +31,65 @@ from airflow.sdk.bases import decorator
 from airflow.sdk.definitions import decorators, taskgroup
 from airflow.sdk.definitions.decorators import TaskDecorator, TaskDecoratorCollection
 from airflow.sdk.definitions.decorators.condition import run_if, skip_if
-from airflow.sdk.definitions.decorators.setup_teardown import setup_task, teardown_task
+from airflow.sdk.definitions.decorators.setup_teardown import (
+    ContextWrapper,
+    context_wrapper,
+    setup_task,
+    teardown_task,
+)
 from airflow.sdk.definitions.decorators.task_group import task_group as group
-from airflow.sdk.exceptions import DuplicateTaskIdFound, NodeNotFound
+from airflow.sdk.exceptions import AirflowException, DuplicateTaskIdFound, NodeNotFound
 from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
+
+assert context_wrapper is ContextWrapper
+
+
+@setup
+def provision():
+    pass
+
+
+@task
+def work():
+    pass
+
+
+@task
+def release():
+    pass
+
+
+assert teardown(on_failure_fail_dagrun=True)(release) is release
+with DAG("lifecycle", schedule=None) as lifecycle:
+    start = provision()
+    end = release()
+    start >> end
+    tasks = [start]
+    wrapper = context_wrapper(tasks=tasks)
+    assert isinstance(wrapper, list) and wrapper == tasks and wrapper.tasks is tasks
+    with wrapper:
+        first = work()
+        second = work()
+        first >> second
+    assert set(lifecycle.task_ids) == {"provision", "work", "work__1", "release"}
+    assert start.operator.is_setup
+    assert end.operator.is_teardown and end.operator.on_failure_fail_dagrun
+    assert end.operator.trigger_rule == TriggerRule.ALL_DONE_SETUP_SUCCESS
+    assert first.operator.upstream_task_ids == {"provision"}
+    assert second.operator.downstream_task_ids == {"release"}
+    with context_wrapper([end.operator]):
+        third = work()
+    assert third.operator.upstream_task_ids == {"provision"}
+    assert third.operator.downstream_task_ids == {"release"}
+    with (
+        pytest.raises(AirflowException, match="Only setup/teardown"),
+        context_wrapper([first]),
+    ):
+        pass
+
+for mark in (setup, teardown):
+    with pytest.raises(AirflowException, match="Task groups cannot"):
+        mark(task_group(lambda: None))
 
 assert legacy.dag is dag
 assert legacy.setup is setup

@@ -1,3 +1,4 @@
+pub mod condition;
 pub mod legacy;
 pub mod setup_teardown;
 pub mod task_group;
@@ -79,7 +80,7 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "dag",
         py.import("airflow.sdk.definitions.dag")?.getattr("dag")?,
     )?;
-    let condition = py.import("airflow.sdk.definitions.decorators.condition")?;
+    let condition = py.import(condition::MODULE_PATH)?;
     let setup = py.import(setup_teardown::MODULE_PATH)?;
     for (name, alias) in [("setup_task", "setup"), ("teardown_task", "teardown")] {
         let function = setup.getattr(name)?;

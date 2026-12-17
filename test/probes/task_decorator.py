@@ -277,7 +277,7 @@ with DAG("decorator_probe", schedule=None):
             always.expand(x=upstream)
 
 assert TaskGroup is taskgroup.TaskGroup is sdk.TaskGroup
-with DAG("group_boundaries", schedule=None) as graph:
+with DAG("group_boundaries", schedule=None, auto_register=False) as graph:
     finish = EmptyOperator(task_id="finish")
     with TaskGroup("outer", default_args={"retries": 3}) as outer:
         with TaskGroup("nested", group_display_name="Inner") as nested:
@@ -309,6 +309,10 @@ with DAG("group_boundaries", schedule=None) as graph:
         EmptyOperator(task_id=outer.upstream_join_id)
 
 
+# Exclude this parse-only graph from DAG.test() serialization.
+del graph
+
+
 @task_group
 def literal_group(value):
     EmptyOperator(task_id="always", trigger_rule=TriggerRule.ALWAYS)
@@ -318,3 +322,48 @@ with DAG("literal_group_cycle_check", schedule=None) as literal_dag:
     literal_group.expand(value=[1, 2])
 
 literal_dag.check_cycle()
+
+assert decorators.run_if is run_if
+assert decorators.skip_if is skip_if
+for factory in (run_if, skip_if):
+    with pytest.raises(
+        TypeError, match=f"{factory.__name__} can only be used with task"
+    ):
+        factory(lambda context: True)(lambda: None)
+
+
+class Policy:
+    def allowed(self, context):
+        assert context["prepared"] == context["task"].task_id
+        return context["dag_run"].conf["allowed"]
+
+
+def prepare(context):
+    context["prepared"] = context["task"].task_id
+
+
+with DAG("conditions", schedule=None) as conditions:
+
+    @task(pre_execute=prepare)
+    def allowed():
+        return "ran"
+
+    assert task.run_if(condition=Policy().allowed)(allowed) is allowed
+    skip_if(lambda context: False)(allowed)
+    allowed()
+
+    @task
+    def forbidden():
+        raise AssertionError("skipped body ran")
+
+    run_if(lambda context: False)(forbidden.override(task_id="default_message"))()
+    task.skip_if(lambda context: (True, None), "configured reason")(
+        forbidden.override(task_id="configured")
+    )()
+    skip_if(lambda context: (True, "dynamic reason"), skip_message="unused")(
+        forbidden.override(task_id="dynamic")
+    )()
+
+
+if __name__ == "__main__" and sys.argv[1] != "provider-first":
+    assert conditions.test(run_conf={"allowed": True}).state == "success"

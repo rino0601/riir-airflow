@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 unsafe_code = "forbid"
 
 [lints.clippy]
+self_named_module_files = "forbid"
 disallowed_methods = "forbid"
 disallowed_macros = "forbid"
 

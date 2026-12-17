@@ -1,3 +1,4 @@
+pub mod legacy;
 pub mod task_group;
 use pyo3::{
     exceptions::{PyAttributeError, PyTypeError},

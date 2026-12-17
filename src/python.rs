@@ -420,6 +420,7 @@ fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     if !loaded_modules.contains(taskgroup::MODULE_PATH)? {
         modules.set_item(taskgroup::MODULE_PATH, taskgroup::module(py)?)?;
     }
+    decorators::legacy::register(&modules)?;
     if !loaded_modules.contains(decorators::MODULE_PATH)? {
         modules.set_item(
             decorators::task_group::MODULE_PATH,

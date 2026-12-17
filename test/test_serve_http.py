@@ -226,6 +226,8 @@ def test_real_airflow_fallback_through_default_server(tmp_path, isolated_airflow
         assert results[0][2] == {"dags": [], "total_entries": 0}
         assert "not an integer" in str(results[2][2])
         assert b"/airflow/openapi.json" in results[3][2]
+        assert b"<html" in fetch(("/airflow/", auth, 200))[2].lower()
+        assert fetch(("/airflow/openapi.json", {}, 200))[2]["paths"]
         assert results[4][1]["location"] == [
             "http://test.example:8080/airflow/?keep=%2F&keep=%2B"
         ]

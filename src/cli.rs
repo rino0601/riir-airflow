@@ -76,10 +76,6 @@ impl Environment {
     }
 }
 
-pub fn settings_mode() -> OsString {
-    Environment::read().mode.unwrap_or_else(|| "dev".into())
-}
-
 fn dag_command(name: &'static str, about: &'static str) -> Command {
     Command::new(name)
         .about(about)

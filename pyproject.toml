@@ -7,11 +7,9 @@ name = "riir-airflow"
 version = "0.1.0"
 description = "Add your description here"
 dependencies = [
-    "a2wsgi>=1.10.10",
     "apache-airflow>=3.4",
     "pluggy>=1.7,<2",
     "starlette>=1.10.0",
-    "uvicorn[standard]>=0.54.0",
     "wrapt>=1.16,<3",
 ]
 readme = "README.md"
@@ -27,6 +25,7 @@ features = ["pyo3/extension-module"]
 
 [dependency-groups]
 dev = [
+    "uvicorn[standard]>=0.54.0",
     "apache-airflow==3.4.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",

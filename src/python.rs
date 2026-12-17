@@ -1,24 +1,16 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::HEALTH_BODY;
 use crate::cli::{self, Config, ServeMode, Subcommand};
 use crate::compat::python::airflow_module_replacements;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
-use crate::local_executor::drain_local_commands;
 use crate::scheduler;
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyOSError, PySystemExit};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use pyo3::types::{PyDict, PyList, PyString};
 
 const INVALID_MODE: &str = "Invalid parameter. Use 'prod' or 'dev'.";
-
-/// Prints a message.
-#[pyfunction]
-fn hello() -> PyResult<String> {
-    Ok("Hello from riir-airflow!".into())
-}
 
 #[pyfunction]
 fn version() -> PyResult<String> {
@@ -47,33 +39,16 @@ fn format_show_mode(py: Python<'_>, mode: &OsString) -> PyResult<String> {
     Ok(format!("show \"settings.mode={}\"", os_repr(py, mode)?))
 }
 
-/// Resolve the Airflow mount path for the ASGI application.
-#[pyfunction]
-fn airflow_mount_path(mode: &Bound<'_, PyAny>) -> PyResult<Option<&'static str>> {
-    Ok(mode.ne("dev")?.then_some("/airflow"))
-}
-
-/// Build the HTTP response for a successful health check.
-#[pyfunction]
-fn health_response(py: Python<'_>) -> (Bound<'_, PyBytes>, u16, &'static str) {
-    (
-        PyBytes::new(py, HEALTH_BODY.as_bytes()),
-        200,
-        "application/json",
-    )
-}
-
 fn run_serve(py: Python<'_>, mode: &OsString, port: Option<u16>) -> PyResult<()> {
     let Some(serve_mode) = ServeMode::from_mode(mode) else {
         write_line(&stdout(py)?, INVALID_MODE)?;
         return Ok(());
     };
     let port = port.unwrap_or_else(|| serve_mode.default_port());
-    let mode = match serve_mode {
-        ServeMode::Prod => "prod",
-        ServeMode::Dev => "dev",
-    };
-    match py.detach(move || crate::http::serve(port, mode)) {
+    // Tokio and Python both receive SIGINT. Consume the pending Python signal
+    // here even when there is no ASGI shutdown to re-enter the interpreter.
+    let served = py.detach(move || crate::http::serve(port, serve_mode));
+    match served.and_then(|()| py.check_signals()) {
         Ok(()) => Ok(()),
         Err(error) if error.is_instance_of::<PyKeyboardInterrupt>(py) => Ok(()),
         Err(error) if error.is_instance_of::<PyOSError>(py) => {
@@ -191,28 +166,18 @@ fn cli_entry(py: Python<'_>, args: Vec<OsString>, program: &str) -> PyResult<()>
     }
 }
 
-#[pyfunction]
-fn settings_mode() -> OsString {
-    cli::settings_mode()
-}
-
 /// A Python module implemented in Rust.
 #[pymodule]
 fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::datamodels::install(m)?;
-    m.add_function(wrap_pyfunction!(hello, m)?)?;
-    m.add_function(wrap_pyfunction!(drain_local_commands, m)?)?;
     m.add_function(wrap_pyfunction!(crate::dag_test::_run_test_tasks, m)?)?;
     m.add_function(wrap_pyfunction!(crate::dag_test::_queue_inline_task, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
-    m.add_function(wrap_pyfunction!(airflow_mount_path, m)?)?;
-    m.add_function(wrap_pyfunction!(health_response, m)?)?;
     m.add_function(wrap_pyfunction!(cli_entry, m)?)?;
     m.add_class::<scheduler::NativeScheduler>()?;
     m.add_function(wrap_pyfunction!(register_attempt, m)?)?;
     m.add_function(wrap_pyfunction!(register_task_group, m)?)?;
     m.add_function(wrap_pyfunction!(report_outcome, m)?)?;
-    m.add_function(wrap_pyfunction!(settings_mode, m)?)?;
     m.add_function(wrap_pyfunction!(airflow_module_replacements, m)?)?;
     Ok(())
 }

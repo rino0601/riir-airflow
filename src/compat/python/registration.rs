@@ -54,6 +54,7 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
     let modules = PyDict::new(py);
     let loaded_modules = py.import("sys")?.getattr("modules")?;
     importers::register_group(&modules, &loaded_modules)?;
+    super::providers_discovery::register(&modules, &loaded_modules)?;
     // Already-loaded providers may inherit the upstream executor base class.
     if !loaded_modules.contains(base_executor::MODULE_PATH)? {
         modules.set_item(base_executor::MODULE_PATH, base_executor::module(py)?)?;

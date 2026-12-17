@@ -116,6 +116,8 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
     dist.mkdir()
     (dist / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: example-provider\nVersion: 1.0\n"
+        "Project-URL: Home, https://example.org\n"
+        "Project-URL: Documentation, https://example.org/docs,1\n"
     )
     (dist / "entry_points.txt").write_text(
         dedent("""
@@ -160,6 +162,14 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         own = info["directory_plugin"]
         assert {"directory_plugin", "entrypoint_plugin"} <= info.keys()
         assert ("provider_plugin" in info) == eager
+        from airflow.providers_manager import ProvidersManager
+        from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
+
+        for registry in (ProvidersManager(), ProvidersManagerTaskRuntime()):
+            provider = registry.providers["example-provider"]
+            assert provider.version == "1.0"
+            assert provider.data["documentation-url"] == "https://example.org/docs,1"
+
         from directory_plugin import DirectoryPlugin
 
         assert issubclass(DirectoryPlugin, AirflowPlugin)

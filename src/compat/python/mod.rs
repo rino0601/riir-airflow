@@ -7,6 +7,7 @@ pub(crate) mod lineage;
 pub(crate) mod listeners;
 pub(crate) mod plugins_manager;
 pub(crate) mod policies;
+pub(crate) mod providers_discovery;
 mod registration;
 pub(crate) mod sdk;
 pub(crate) mod secrets;

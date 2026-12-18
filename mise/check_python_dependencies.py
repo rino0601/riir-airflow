@@ -11,10 +11,10 @@ from pathlib import Path
 # keeping quoted strings atomic (including raw strings). This is a source check,
 # not a full Rust compiler or a resolver for user-provided module paths.
 RUST_TOKEN = re.compile(
-    r'(?P<comment>//[^\n]*|/\*.*?\*/)'
+    r"(?P<comment>//[^\n]*|/\*.*?\*/)"
     r'|(?P<raw>r(?P<hash>\#*)".*?"(?P=hash))'
     r'|(?P<string>"(?:\\.|[^"\\])*")'
-    r'|(?P<ident>[a-zA-Z_]\w*)|::|[^\s]',
+    r"|(?P<ident>[a-zA-Z_]\w*)|::|[^\s]",
     re.DOTALL,
 )
 MODULE_NAME = re.compile(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*")

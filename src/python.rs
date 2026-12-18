@@ -39,11 +39,20 @@ fn format_show_mode(py: Python<'_>, mode: &OsString) -> PyResult<String> {
     Ok(format!("show \"settings.mode={}\"", os_repr(py, mode)?))
 }
 
+fn activate_compat(py: Python<'_>) -> PyResult<()> {
+    py.import("riir_airflow._bootstrap")?
+        .call_method0("activate")?;
+    Ok(())
+}
+
 fn run_serve(py: Python<'_>, mode: &OsString, port: Option<u16>) -> PyResult<()> {
     let Some(serve_mode) = ServeMode::from_mode(mode) else {
         write_line(&stdout(py)?, INVALID_MODE)?;
         return Ok(());
     };
+    if matches!(serve_mode, ServeMode::Prod) {
+        activate_compat(py)?;
+    }
     let port = port.unwrap_or_else(|| serve_mode.default_port());
     // Tokio and Python both receive SIGINT. Consume the pending Python signal
     // here even when there is no ASGI shutdown to re-enter the interpreter.
@@ -162,7 +171,10 @@ fn cli_entry(py: Python<'_>, args: Vec<OsString>, program: &str) -> PyResult<()>
         Subcommand::Dags {
             import_errors,
             output,
-        } => run_dags(py, import_errors, &output),
+        } => {
+            activate_compat(py)?;
+            run_dags(py, import_errors, &output)
+        }
     }
 }
 

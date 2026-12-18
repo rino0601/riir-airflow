@@ -32,7 +32,7 @@ jobs:
     - name: Check
       run: mise run check
     - name: Example - Basic
-      run: mise run examples:basic
+      run: mise run examples:basic -- --no-sync
     - name: Configure Pages
       if: github.event_name == 'push' && github.ref == 'refs/heads/main'
       uses: actions/configure-pages@v6

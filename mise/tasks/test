@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Python 테스트를 실행한다.
-uv run pytest -q --durations=0
+# Build once and use the same artifact in the dev and dependency-free environments.
+uv sync --locked --no-install-project
+wheel_dir="$(mktemp -d)"
+trap 'rm -rf "$wheel_dir"' EXIT
+uv build --wheel --out-dir "$wheel_dir"
+wheel=("$wheel_dir"/riir_airflow-*.whl)
+uv pip install --reinstall --no-deps "${wheel[0]}"
+extension="$(uv run --no-sync python -c 'import pathlib, riir_airflow, sysconfig; print(pathlib.Path(riir_airflow.__file__).parent / ("_lowlevel" + sysconfig.get_config_var("EXT_SUFFIX")))')"
+cp "$extension" python/riir_airflow/
+RIIR_TEST_WHEEL="${wheel[0]}" uv run --no-sync pytest -q --durations=0 "$@"

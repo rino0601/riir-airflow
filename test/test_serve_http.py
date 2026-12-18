@@ -18,8 +18,8 @@ pytestmark = pytest.mark.skipif(os.name != "posix", reason="Uses Unix process si
 STARTUP_TIMEOUT = 60
 
 
-def cli(port, mode="dev"):
-    executable = Path(sys.executable).with_name("riir-airflow")
+def cli(port, mode="dev", executable=None):
+    executable = executable or Path(sys.executable).with_name("riir-airflow")
     return [str(executable), "--mode", mode, "serve", "--port", str(port)]
 
 
@@ -55,8 +55,8 @@ def request(port, method, path):
 
 
 @contextmanager
-def server(directory, port, env=None, mode="dev"):
-    command = cli(port, mode=mode)
+def server(directory, port, env=None, mode="dev", executable=None):
+    command = cli(port, mode=mode, executable=executable)
     with (directory / f"serve-{port}.log").open("w+") as log:
         process = subprocess.Popen(
             command,
@@ -90,7 +90,8 @@ def server(directory, port, env=None, mode="dev"):
                 process.wait(timeout=5)
 
 
-def test_installed_server_shared_http_routes(tmp_path):
+def test_installed_server_shared_http_routes(tmp_path, standalone_runtime):
+    _, executable, env = standalone_runtime
     paths = [
         ("GET", "/health", 200),
         ("GET", "/show", 404),
@@ -105,7 +106,7 @@ def test_installed_server_shared_http_routes(tmp_path):
         ("POST", "/show//?keep=%2F", 404),
     ]
     port = free_port()
-    with server(tmp_path, port):
+    with server(tmp_path, port, env=env, executable=executable):
         for method, path, status in paths:
             response = request(port, method, path)
             assert response[0] == status, (method, path, response)

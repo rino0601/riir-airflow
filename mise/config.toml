@@ -1,6 +1,7 @@
 [settings]
 # Limit parallel tasks and tool installs by default. Override with --jobs or MISE_JOBS.
 jobs = 2
+python.uv_venv_auto = "create|source"
 
 [tools]
 uv = "0.13.9"

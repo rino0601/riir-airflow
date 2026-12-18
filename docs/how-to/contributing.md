@@ -9,7 +9,7 @@ mise install
 mise run setup
 ```
 
-uv가 Python 3.13과 의존성을 관리하고, mise가 uv의 가상환경을 자동으로 생성·활성화합니다. prek이 git 커밋 훅을 설치합니다. 기존 worktree의 훅 런처를 갱신할 때도 `mise run setup`을 실행합니다.
+uv가 Python 3.13과 의존성을 관리하고, mise가 uv의 가상환경을 자동으로 생성·활성화합니다. mise가 관리하는 prek이 git 커밋 훅을 설치합니다. 기존 worktree의 훅 런처를 갱신할 때도 `mise run setup`을 실행합니다.
 
 ## 2. 코드 수정 후 커밋과 PR
 

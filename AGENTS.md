@@ -45,4 +45,4 @@
 - 실제 Airflow 실행 환경이 필요한 검증은 가능한 한 기존 DAG probe 및 fixture를 재사용한다. stock Airflow와 RIIR의 프로세스 격리 및 독립적인 상태 검증은 유지한다.
 - 테스트 코드에서 `sleep` 사용을 금지한다. 고정 시간 대기나 sleep 기반 폴링 대신 이벤트, 상태 변화 또는 프로세스 종료 등으로 동기화하고 필요한 경우 timeout을 둔다.
 
-mise 설정은 `mise/config.toml`, 태스크는 `mise/tasks/` 아래 실행 파일이다. shim이 `uv run --no-sync prek` 런처를 쓰는 이유는 [git 훅과 `--hook-command`](docs/explanation/hook-command.md)에 있다. Python은 uv가, 문서 사이트는 Zensical이 관리한다.
+mise 설정은 `mise/config.toml`, 태스크는 `mise/tasks/` 아래 실행 파일이다. shim이 `mise x -- prek` 런처를 쓰는 이유는 [git 훅과 `--hook-command`](docs/explanation/hook-command.md)에 있다. prek은 mise가, Python은 uv가, 문서 사이트는 Zensical이 관리한다.

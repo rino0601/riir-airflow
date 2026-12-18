@@ -86,10 +86,7 @@ fn method(function: Bound<'_, PyCFunction>) -> PyResult<Bound<'_, AuthMethod>> {
 #[pyfunction(signature = (manager, /))]
 fn init(manager: &Bound<'_, PyAny>) -> PyResult<()> {
     let py = manager.py();
-    if !conf(py)?
-        .call_method1("getboolean", ("core", "multi_team"))?
-        .is_truthy()?
-    {
+    if !crate::compat::python::configuration::multi_team(py)? {
         return Ok(());
     }
     let configured = manager.call_method0("_get_teams")?;

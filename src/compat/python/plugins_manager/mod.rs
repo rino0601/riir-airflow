@@ -103,10 +103,6 @@ fn logger(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         .call_method1("getLogger", (MODULE_PATH,))
 }
 
-fn conf(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    py.import("airflow.configuration")?.getattr("conf")
-}
-
 fn qualname<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     value
         .py()
@@ -222,7 +218,6 @@ fn _get_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, PyDict
     let log = logger(py)?;
     let providers = py.import("airflow.providers_manager")?;
     let shared = py.import(SHARED)?;
-    let config = conf(py)?;
     let plugins = PyList::empty(py);
     let errors = PyDict::new(py);
     let names = PySet::empty(py)?;
@@ -232,16 +227,8 @@ fn _get_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, PyDict
         .call_method0("timer")?;
     timer.call_method0("start")?;
     let loaded = (|| {
-        let examples = config
-            .call_method1("getboolean", ("core", "LOAD_EXAMPLES"))?
-            .is_truthy()?;
-        let fallback = PyDict::new(py);
-        fallback.set_item("fallback", "glob")?;
-        let syntax = config.call_method(
-            "get_mandatory_value",
-            ("core", "DAG_IGNORE_FILE_SYNTAX"),
-            Some(&fallback),
-        )?;
+        let examples = super::configuration::load_examples(py)?;
+        let syntax = super::configuration::ignore_syntax(py)?;
         let example_module = examples.then_some("airflow.example_dags.plugins");
         let directory = shared.call_method1(
             "_load_plugins_from_plugin_directory",
@@ -331,10 +318,7 @@ fn get_import_errors<'py>(m: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyAny
 #[pyfunction(pass_module)]
 fn validate_plugin_teams(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
-    if !conf(py)?
-        .call_method1("getboolean", ("core", "multi_team"))?
-        .is_truthy()?
-    {
+    if !crate::compat::python::configuration::multi_team(py)? {
         return Ok(());
     }
     let plugins = loaded_plugins(m)?;

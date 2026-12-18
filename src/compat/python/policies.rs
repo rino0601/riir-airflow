@@ -153,9 +153,7 @@ fn bind_policy(
 
 #[pyfunction]
 fn _default_import_timeout(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    py.import("airflow.configuration")?
-        .getattr("conf")?
-        .call_method1("getfloat", ("core", "DAGBAG_IMPORT_TIMEOUT"))
+    super::configuration::dagbag_import_timeout(py)
 }
 
 #[pyfunction]

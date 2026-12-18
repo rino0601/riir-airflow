@@ -76,7 +76,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let functools = py.import("functools")?;
     let method = functools.getattr("partialmethod")?;
     let property = builtins.getattr("property")?;
-    let parallelism = config(py)?.call_method1("getint", ("core", "PARALLELISM"))?;
+    let parallelism = crate::compat::python::configuration::parallelism(py)?;
     module.add("PARALLELISM", parallelism)?;
     // DAG.test(use_executor=True) imports the loader through this module.
     module.add(

@@ -90,3 +90,71 @@ class MigratedDatabaseFactory:
 @pytest.fixture(scope="session")
 def migrated_db_factory(tmp_path_factory):
     return MigratedDatabaseFactory(tmp_path_factory.mktemp("airflow-migrated"))
+
+
+@pytest.fixture(scope="session")
+def standalone_runtime(tmp_path_factory):
+    """Install the same wheel as the normal suite, without any dependencies."""
+    root = tmp_path_factory.mktemp("standalone-runtime")
+    wheel = os.environ.get("RIIR_TEST_WHEEL")
+    if not wheel:
+        # Direct pytest invocations may not have been given a build artifact.
+        # The mise test/check tasks supply one and never build a second wheel.
+        subprocess.run(
+            ["uv", "build", "--wheel", "--out-dir", str(root)],
+            cwd=_project_root,
+            check=True,
+            timeout=600,
+        )
+        (wheel_path,) = root.glob("riir_airflow-*.whl")
+        wheel = str(wheel_path)
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith(("PYTHON", "AIRFLOW", "RIIR_"))
+        and key.upper() != "VIRTUAL_ENV"
+    }
+    runtime = root / "venv"
+    subprocess.run(
+        ["uv", "venv", "--python", sys.executable, str(runtime)],
+        cwd=root,
+        env=env,
+        check=True,
+        timeout=60,
+    )
+    scripts = runtime / ("Scripts" if os.name == "nt" else "bin")
+    python = scripts / ("python.exe" if os.name == "nt" else "python")
+    cli = scripts / ("riir-airflow.exe" if os.name == "nt" else "riir-airflow")
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--python",
+            str(python),
+            "--no-deps",
+            "--offline",
+            str(Path(wheel).resolve()),
+        ],
+        cwd=root,
+        env=env,
+        check=True,
+        timeout=60,
+    )
+    result = subprocess.run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "from importlib.metadata import distributions; "
+            "print(sorted(d.metadata['Name'] for d in distributions()))",
+        ],
+        cwd=root,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.stdout.strip() == "['riir-airflow']"
+    return python, cli, env

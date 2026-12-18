@@ -11,6 +11,8 @@
 
 ## 구현 원칙
 
+- RIIR 자체의 외부 Python 패키지 의존성은 `mise/python-dependencies.toml`에 기록된 범위를 넘지 않는다. 사용자의 명시적 승인 없이 허용 목록 또는 동적 import 예외를 확장하거나 검사를 우회하지 않는다. 의존성을 제거하면 허용 목록도 함께 줄인다. 빌드·개발 의존성 및 사용자 DAG·Provider·Plugin의 의존성은 제한하지 않는다.
+
 - `src/compat/python/`의 Rust 소스 경로는 #204의 제안에 기반한 `mise/compat-python-layout.txt` 허용 목록을 준수한다. 아직 없는 허용 경로는 오류가 아니며, 허용 경로의 추가·변경은 사용자의 명시적 승인 없이 하지 않는다. `mise run check`의 경로 검사를 우회하지 않는다.
 - Rust 모듈에 하위 모듈이 있으면 `name/mod.rs`를 사용한다. `name.rs`와 `name/`을 병행하지 않으며, 하위 모듈이 없는 경우에만 `name.rs`를 사용한다.
 - 프로젝트 코드에서 Rust의 `unsafe` 사용을 절대 금지한다. 예외는 없으며, 안전한 API로 구현할 수 없다면 설계를 변경하거나 해당 작업을 보류한다.

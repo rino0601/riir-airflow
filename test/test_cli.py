@@ -1,3 +1,4 @@
+import subprocess
 import sys
 
 import pytest
@@ -19,11 +20,19 @@ def test_cli_show_preserves_mode_repr(monkeypatch, capsys, mode):
     assert capsys.readouterr().out == f'show "settings.mode={mode!r}"\n'
 
 
-def test_cli_default_mode_show(monkeypatch, capsys):
-    monkeypatch.delenv("RIIR_MODE", raising=False)
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", "show"])
-    cli_app()
-    assert capsys.readouterr().out == "show \"settings.mode='dev'\"\n"
+def test_cli_default_mode_show(standalone_runtime, tmp_path):
+    _, cli, env = standalone_runtime
+    result = subprocess.run(
+        [str(cli), "show"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.stdout == "show \"settings.mode='dev'\"\n"
+    assert result.stderr == ""
 
 
 def test_cli_env_mode_show(monkeypatch, capsys):
@@ -74,22 +83,26 @@ def test_cli_errors(monkeypatch, capsys, args, settings, code, message):
 @pytest.mark.parametrize(
     ("args", "features"),
     [
-        (["-h"], ["--mode", "serve", "show"]),
+        (["--help"], ["--mode", "serve", "show"]),
         (["serve", "--help"], ["--port"]),
         (["show", "--help"], ["show", "--help"]),
     ],
 )
-def test_cli_help(monkeypatch, capsys, args, features):
-    monkeypatch.setenv("RIIR_SERVE", '{"port": 65536}')
-    monkeypatch.setattr(sys, "argv", ["riir-airflow", *args])
-    with pytest.raises(SystemExit) as exc:
-        cli_app()
-    assert exc.value.code == 0
-    output = capsys.readouterr()
-    assert not output.err
-    assert all(feature in output.out for feature in features)
-    assert "--native" not in output.out
-    assert "--no-native" not in output.out
+def test_cli_help(standalone_runtime, tmp_path, args, features):
+    _, cli, env = standalone_runtime
+    result = subprocess.run(
+        [str(cli), *args],
+        cwd=tmp_path,
+        env={**env, "RIIR_SERVE": '{"port": 65536}'},
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert not result.stderr
+    assert all(feature in result.stdout for feature in features)
+    assert "--native" not in result.stdout
+    assert "--no-native" not in result.stdout
 
 
 @pytest.mark.parametrize("mode", ["", "Prod", "staging"])

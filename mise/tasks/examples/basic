@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ "${1:-}" == "--no-sync" ]]; then
-    uv run --no-sync python examples/basic/run.py
+    python examples/basic/run.py
 else
     uv run --locked python examples/basic/run.py
 fi

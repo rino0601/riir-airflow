@@ -8,6 +8,6 @@ trap 'rm -rf "$wheel_dir"' EXIT
 uv build --wheel --out-dir "$wheel_dir"
 wheel=("$wheel_dir"/riir_airflow-*.whl)
 uv pip install --reinstall --no-deps "${wheel[0]}"
-extension="$(uv run --no-sync python -c 'import pathlib, riir_airflow, sysconfig; print(pathlib.Path(riir_airflow.__file__).parent / ("_lowlevel" + sysconfig.get_config_var("EXT_SUFFIX")))')"
+extension="$(python -c 'import pathlib, riir_airflow, sysconfig; print(pathlib.Path(riir_airflow.__file__).parent / ("_lowlevel" + sysconfig.get_config_var("EXT_SUFFIX")))')"
 cp "$extension" python/riir_airflow/
-RIIR_TEST_WHEEL="${wheel[0]}" uv run --no-sync pytest -q --durations=0 "$@"
+RIIR_TEST_WHEEL="${wheel[0]}" pytest -q --durations=0 "$@"

@@ -88,6 +88,7 @@ Rust CLI가 해석한 모드를 출력과 서버 실행에 직접 사용합니�
 | --- | --- | --- |
 | Python | 3.13 | uv (`UV_PYTHON`) |
 | uv | 0.13.9 | mise |
+| prek | 0.5.11 | mise |
 | Rust | 1.100.0 | mise |
 | pyo3 | 0.30.1 | Cargo |
 | Apache Airflow | 3.4 이상 | uv (`uv.lock`) |

@@ -7,10 +7,14 @@ import pytest
 
 @pytest.mark.parametrize("native", [False, True], ids=["stock", "riir"])
 def test_dag_import_timeout_sources(tmp_path, native):
-    config = tmp_path / "airflow.cfg"
+    config = tmp_path / "explicit.cfg"
     config.write_text("[core]\ndagbag_import_timeout = 17.5\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW__")}
-    env.update(AIRFLOW_HOME=str(tmp_path), AIRFLOW_CONFIG=str(config))
+    env.update(
+        PROBE_HOME=str(tmp_path),
+        AIRFLOW_HOME="$PROBE_HOME",
+        AIRFLOW_CONFIG="$AIRFLOW_HOME/explicit.cfg",
+    )
     env["AIRFLOW__CORE__PARALLELISM"] = "1.2e1"
     result = subprocess.run(
         [
@@ -25,10 +29,13 @@ if sys.argv[1] == "riir":
     _bootstrap.activate()
 
 from airflow import settings
-from airflow.configuration import conf
+from airflow.configuration import AIRFLOW_CONFIG, AIRFLOW_HOME, conf
 from airflow.exceptions import AirflowConfigException
 from airflow.executors.base_executor import PARALLELISM
 
+assert AIRFLOW_HOME == os.environ["PROBE_HOME"]
+assert AIRFLOW_CONFIG == os.path.join(AIRFLOW_HOME, "explicit.cfg")
+assert conf.get("core", "dags_folder") == os.path.join(AIRFLOW_HOME, "dags")
 assert PARALLELISM == 12
 
 def check(expected):
@@ -62,3 +69,47 @@ check(30.0)
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["stock", "riir"])
+@pytest.mark.parametrize("source", ["environment", "file"])
+def test_unit_test_configuration(tmp_path, native, source):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env.update(HOME=str(tmp_path))
+    home = tmp_path / "airflow"
+    home.mkdir()
+    config = home / "airflow.cfg"
+    if source == "environment":
+        env["AIRFLOW__CORE__UNIT_TEST_MODE"] = "true"
+        config.write_text("invalid ini must be skipped")
+    else:
+        config.write_text("[core]\nunit_test_mode = True\ndagbag_import_timeout = 19\n")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+import sys
+
+if sys.argv[1] == "riir":
+    from riir_airflow import _bootstrap
+    _bootstrap.activate()
+
+from airflow import settings
+from airflow.configuration import AIRFLOW_CONFIG, AIRFLOW_HOME, conf
+
+assert AIRFLOW_HOME == os.path.expanduser("~/airflow")
+assert AIRFLOW_CONFIG == os.path.join(AIRFLOW_HOME, "airflow.cfg")
+assert conf.getboolean("core", "unit_test_mode")
+assert conf.getint("core", "killed_task_cleanup_time") == 5
+assert conf.get("core", "dags_folder") == os.path.join(AIRFLOW_HOME, "dags")
+assert settings.get_dagbag_import_timeout("sample.py") == 30.0
+assert len(conf.get("core", "fernet_key")) == 44
+""",
+            "riir" if native else "stock",
+        ],
+        env=env,
+        timeout=120,
+        check=True,
+    )

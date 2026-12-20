@@ -3,6 +3,7 @@ set -euo pipefail
 
 mise run check-compat-python-layout
 uv run --no-project python mise/check_python_dependencies.py
+uv run --no-project python mise/check_pyo3_outside_compat.py
 
 # 포맷·린트가 통과하기 전에는 PyO3 확장 모듈을 빌드하지 않는다.
 # format-check가 확장 모듈을 제외한 개발 의존성을 동기화한다.

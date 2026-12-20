@@ -37,11 +37,21 @@ def test_object_storage_path_contract():
         assert (remote / "child").conn_id == "aws_default"
         assert remote.with_suffix(".txt").conn_id == "aws_default"
 
+        class RemotePath:
+            def __fspath__(self):
+                return "s3://aws_default@bucket/prefix"
+
+        assert str(sdk_path(RemotePath())) == str(remote)
+        overridden = sdk_path(RemotePath(), conn_id="other")
+        assert overridden.conn_id == "other"
+        assert overridden.bucket == "bucket"
+
         with tempfile.TemporaryDirectory() as root_dir:
             root = sdk_path(Path(root_dir).as_uri())
             source = root / "source.txt"
             source.write_text("lineage")
             assert source.read_text() == "lineage"
+            assert sdk_path(Path(root_dir) / "source.txt").read_text() == "lineage"
             assert source.exists()
             assert source.is_file()
             assert source.stat().st_size == len("lineage")

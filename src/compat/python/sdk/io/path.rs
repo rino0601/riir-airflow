@@ -99,10 +99,15 @@ fn _initialize(
         if first.is_instance(&instance_type)? {
             storage_options.set_item("conn_id", first.getattr("conn_id")?)?;
         } else {
-            let stringified = py
-                .import("fsspec.utils")?
-                .getattr("stringify_path")?
-                .call1((&first,))?;
+            let stringified = if first.is_instance_of::<PyString>() {
+                first
+            } else if first.hasattr("__fspath__")? {
+                first.call_method0("__fspath__")?
+            } else if first.hasattr("path")? {
+                first.getattr("path")?
+            } else {
+                first
+            };
             let mut parsed = py
                 .import("urllib.parse")?
                 .getattr("urlsplit")?

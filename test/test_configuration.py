@@ -39,6 +39,7 @@ assert conf.get("core", "dags_folder") == os.path.join(AIRFLOW_HOME, "dags")
 assert PARALLELISM == 12
 
 def check(expected):
+    assert float(conf.get("CORE", "DAGBAG_IMPORT_TIMEOUT", fallback="99")) == expected
     assert settings.get_dagbag_import_timeout("sample.py") == expected
     assert conf.getfloat("core", "dagbag_import_timeout") == expected
 
@@ -50,6 +51,7 @@ check(42.25)
 conf.set("core", "dagbag_import_timeout", "9")
 check(42.25)
 os.environ[name] = ""
+assert conf.get("core", "dagbag_import_timeout") == ""
 try:
     settings.get_dagbag_import_timeout("sample.py")
 except AirflowConfigException as exc:
@@ -60,6 +62,16 @@ del os.environ[name]
 check(9.0)
 conf.remove_option("core", "dagbag_import_timeout", remove_default=False)
 check(30.0)
+conf.remove_option("core", "dagbag_import_timeout")
+assert conf.get("core", "dagbag_import_timeout", fallback=None) is None
+assert conf.get("core", "dagbag_import_timeout", fallback="$PROBE_TIMEOUT") == "42.25"
+for read in (lambda: conf.get("core", "dagbag_import_timeout"), lambda: settings.get_dagbag_import_timeout("sample.py")):
+    try:
+        read()
+    except AirflowConfigException as exc:
+        assert str(exc) == "section/key [core/dagbag_import_timeout] not found in config"
+    else:
+        raise AssertionError("removed default still visible")
 """,
             "riir" if native else "stock",
         ],

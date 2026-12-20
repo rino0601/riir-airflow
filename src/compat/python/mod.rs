@@ -80,6 +80,21 @@ pub(crate) mod providers_discovery {
         Ok(None)
     }
 
+    // PEP 503 collapses each run of distribution name separators to one hyphen.
+    fn normalize_distribution_name(name: &str) -> String {
+        let mut normalized = String::with_capacity(name.len());
+        for ch in name.chars() {
+            if matches!(ch, '-' | '_' | '.') {
+                if !normalized.ends_with('-') {
+                    normalized.push('-');
+                }
+            } else {
+                normalized.push(ch.to_ascii_lowercase());
+            }
+        }
+        normalized
+    }
+
     #[pyfunction(pass_module, signature=(provider_dict, provider_schema_validator, incompatibility_reason=None))]
     fn discover_all_providers_from_packages(
         module: &Bound<'_, PyModule>,
@@ -91,7 +106,6 @@ pub(crate) mod providers_discovery {
         let log = py
             .import("logging")?
             .call_method1("getLogger", (module.name()?,))?;
-        let normalize = py.import("packaging.utils")?.getattr("canonicalize_name")?;
         let validation_error = py.import("jsonschema")?.getattr("ValidationError")?;
         let filter = PyDict::new(py);
         filter.set_item("group", "apache_airflow_provider")?;
@@ -125,9 +139,7 @@ pub(crate) mod providers_discovery {
                 if !metadata.is_truthy()? {
                     continue;
                 }
-                let name = normalize
-                    .call1((metadata.get_item("name")?,))?
-                    .extract::<String>()?;
+                let name = normalize_distribution_name(metadata.get_item("name")?.extract()?);
                 if provider_dict.contains(&name)? {
                     continue;
                 }

@@ -173,18 +173,17 @@ fn infer(s: Obj<'_>) -> PyResult<bool> {
     }
     let holder = sym(py, "types", "SimpleNamespace")?.call0()?;
     holder.setattr("__annotations__", [("return", ann)].into_py_dict(py)?)?;
-    let hints = match sym(py, "typing_extensions", "get_type_hints")?
-        .call1((holder, f.getattr("__globals__")?))
-    {
-        Ok(h) => h,
-        Err(e)
-            if e.is_instance_of::<pyo3::exceptions::PyNameError>(py)
-                || e.is_instance_of::<PyTypeError>(py) =>
-        {
-            return Ok(false);
-        }
-        Err(e) => return Err(e),
-    };
+    let hints =
+        match sym(py, "typing", "get_type_hints")?.call1((holder, f.getattr("__globals__")?)) {
+            Ok(h) => h,
+            Err(e)
+                if e.is_instance_of::<pyo3::exceptions::PyNameError>(py)
+                    || e.is_instance_of::<PyTypeError>(py) =>
+            {
+                return Ok(false);
+            }
+            Err(e) => return Err(e),
+        };
     let t = hints.get_item("return")?;
     let origin = t.getattr("__origin__").unwrap_or(t);
     Ok(origin.is_instance_of::<pyo3::types::PyType>()

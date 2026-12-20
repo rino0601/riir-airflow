@@ -1,5 +1,6 @@
 import sys
 from functools import partial
+from typing import TYPE_CHECKING, Annotated
 
 import pytest
 
@@ -153,6 +154,26 @@ assert decorator.is_async_callable(partial(async_fn, 1))
 assert decorator.determine_kwargs(async_fn, (1,), {"y": 2, "other": 3}) == {"y": 2}
 with pytest.raises(ValueError, match="reserved"):
     decorator.KeywordParameters.determine(async_fn, (1,), {"x": 2})
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+Output = Annotated[dict[str, int], "metadata"]
+
+
+@task
+def forward_output() -> "Output":
+    return {}
+
+
+@task
+def unresolved_output() -> "Mapping[str, int]":
+    return {}
+
+
+with DAG("return_hint_probe", schedule=None):
+    assert forward_output().operator.multiple_outputs
+    assert not unresolved_output().operator.multiple_outputs
 
 
 @task

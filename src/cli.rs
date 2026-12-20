@@ -35,6 +35,7 @@ pub struct Config {
 
 pub enum Subcommand {
     Show,
+    Scheduler,
     Serve { port: Option<u16> },
     SchedulerStatus { database: OsString },
     Dags { import_errors: bool, output: String },
@@ -121,6 +122,7 @@ fn command() -> Command {
                 .args_override_self(true),
         )
         .subcommand(Command::new("show").about("Print the current mode"))
+        .subcommand(Command::new("scheduler").about("Run the native SQLite scheduler"))
         .subcommand(
             Command::new("dags")
                 .about("Inspect local DAG files")
@@ -189,6 +191,7 @@ pub fn parse(args: Vec<OsString>, program: &str) -> Result<Config, CliExit> {
 
     let command = match matches.remove_subcommand() {
         Some((name, _)) if name == "show" => Subcommand::Show,
+        Some((name, _)) if name == "scheduler" => Subcommand::Scheduler,
         Some((name, mut args)) if name == "scheduler-status" => Subcommand::SchedulerStatus {
             database: args.remove_one::<OsString>("database").unwrap(),
         },

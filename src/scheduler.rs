@@ -333,7 +333,7 @@ impl NativeScheduler {
         })
     }
 
-    /// Compose the two Rust-owned admission transactions around Airflow's phases.
+    /// Admit scheduled runs and dispatch ready work in separate SQLite transactions.
     fn run_iteration(
         &mut self,
         phases: &Bound<'_, PyAny>,
@@ -354,17 +354,17 @@ impl NativeScheduler {
             )
             .map_err(sql_error)?;
         if pending_assets {
-            return phases
-                .call_method1("delegate_after_run_creation", (lease.is_some(),))?
-                .extract::<usize>();
+            return Err(PyValueError::new_err(
+                "asset runs are unsupported by the native scheduler",
+            ));
         }
 
         let status = self.create_scheduled_runs(phases, create_limit, job_id, now, create_runs)?;
         match status.as_str() {
             "fallback" => {
-                return phases
-                    .call_method1("delegate_after_run_creation", (lease.is_some(),))?
-                    .extract::<usize>();
+                return Err(PyValueError::new_err(
+                    "unsupported DAG or run in native scheduler",
+                ));
             }
             "locked" => return Ok(0),
             _ => {}
@@ -373,9 +373,9 @@ impl NativeScheduler {
         let (status, _) = self.claim_dag_runs(phases, dag_run_limit, now)?;
         match status.as_str() {
             "fallback" => {
-                return phases
-                    .call_method1("delegate_after_run_creation", (lease.is_some(),))?
-                    .extract::<usize>();
+                return Err(PyValueError::new_err(
+                    "unsupported DAG or run in native scheduler",
+                ));
             }
             "locked" => return Ok(0),
             _ => {}
@@ -386,16 +386,16 @@ impl NativeScheduler {
             None => return Ok(0),
         };
         if !delegate.is_empty() {
-            phases.call_method1("delegate_runs", (PyList::new(phases.py(), &delegate)?,))?;
+            return Err(PyValueError::new_err(format!(
+                "unsupported DAG runs: {delegate:?}"
+            )));
         }
         let Some(lease) = lease else {
             return Ok(0);
         };
         let (status, count) = self.claim_task(phases, max_tis, job_id, now, lease)?;
         match status.as_str() {
-            "fallback" => phases
-                .call_method0("delegate_task_phase")?
-                .extract::<usize>(),
+            "fallback" => Err(PyValueError::new_err("unsupported task workload")),
             "locked" => Ok(0),
             _ => Ok(count),
         }
@@ -471,7 +471,7 @@ impl NativeScheduler {
             transaction.commit().map_err(sql_error)?;
             return Ok(Some(0));
         };
-        // Let Airflow handle all orphans if any attempt falls outside native recovery.
+        // Reject the batch if any attempt falls outside native recovery.
         let Some((dto, previous_job_id)) = candidate else {
             return Ok(None);
         };
@@ -1582,4 +1582,70 @@ fn pool_capacity(
     }
     let limit = max_tis.min(free);
     Ok((limit > 0).then_some((limit, starved_pools, pools, Vec::new())))
+}
+
+pub(crate) fn run(py: Python<'_>) -> PyResult<()> {
+    crate::compat::scheduler::with_inputs(py, |inputs| {
+        let mut scheduler =
+            NativeScheduler::new(inputs.database.canonicalize().map_err(executor::error)?)?;
+        let job_id = scheduler
+            .connection
+            .query_row(
+                "INSERT INTO job(job_type, state, start_date, latest_heartbeat, executor_class)
+             VALUES ('SchedulerJob', 'running', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'Executor')
+             RETURNING id",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(sql_error)?;
+        let result = scheduler.drive(&inputs, job_id);
+        let drained = py.detach(|| scheduler.wait_for_task());
+        let state = if result.is_ok() && drained.is_ok() {
+            "success"
+        } else {
+            "failed"
+        };
+        scheduler.connection.execute(
+            "UPDATE job SET state = ?1, end_date = CURRENT_TIMESTAMP WHERE id = ?2 AND state = 'running'",
+            params![state, job_id],
+        ).map_err(sql_error)?;
+        result.and(drained)
+    })
+}
+
+impl NativeScheduler {
+    fn drive(
+        &mut self,
+        inputs: &crate::compat::scheduler::Inputs<'_>,
+        job_id: i64,
+    ) -> PyResult<()> {
+        while !inputs.stopping()? {
+            let (now, stale): (String, String) = self
+                .connection
+                .query_row(
+                    "UPDATE job SET latest_heartbeat = strftime('%Y-%m-%d %H:%M:%f000','now')
+                 WHERE id = ?1 AND state = 'running'
+                 RETURNING latest_heartbeat, datetime('now', '-' || ?2 || ' seconds')",
+                    params![job_id, inputs.health_threshold],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(sql_error)?;
+            self.recover_queued_workloads(&inputs.phases, job_id, 1, &stale)?
+                .ok_or_else(|| PyValueError::new_err("unsupported queued workload"))?;
+            self.run_iteration(
+                &inputs.phases,
+                inputs.run_limit,
+                inputs.create_limit,
+                1,
+                job_id,
+                &now,
+                inputs.create_runs,
+            )?;
+            inputs
+                .phases
+                .py()
+                .detach(|| std::thread::sleep(Duration::from_secs(1)));
+        }
+        Ok(())
+    }
 }

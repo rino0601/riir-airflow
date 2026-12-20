@@ -21,8 +21,6 @@ pub(crate) fn error(err: impl std::fmt::Display) -> PyErr {
     PyRuntimeError::new_err(err.to_string())
 }
 
-const SUPERVISOR_ENTRYPOINT: &str = "from riir_airflow._bootstrap import activate; activate(); from riir_airflow._task_runtime import run; run()";
-
 pub(crate) struct Workload {
     pub(crate) id: String,
     pub(crate) generation: String,
@@ -196,7 +194,7 @@ impl Executor {
 fn supervisor_command(python: &Path, database: &Path, generation: &str, lease: File) -> Command {
     let mut command = Command::new(python);
     command
-        .args(["-c", SUPERVISOR_ENTRYPOINT])
+        .args(["-m", "riir_airflow._task_runtime"])
         .arg(database)
         .arg(generation)
         .arg(lease.as_raw_fd().to_string())

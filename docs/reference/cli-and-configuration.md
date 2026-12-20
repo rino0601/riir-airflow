@@ -10,6 +10,7 @@
 | `riir-airflow serve` | Rust Axum 서버 | `127.0.0.1`에서 단일 HTTP 리스너를 열고 `/health`는 Rust가 처리합니다. 기본 포트는 `dev`에서 8080, `prod`에서 80입니다. |
 | `riir-airflow dags list [--local] [-o json]` | Rust CLI / Airflow DagBag | 현재 설정으로 로컬 DAG를 파싱하여 ID와 파일 경로를 출력합니다. |
 | `riir-airflow dags list-import-errors [--local] [-o json]` | Rust CLI / Airflow DagBag | 로컬 DAG 파싱 오류와 파일 경로를 출력합니다. |
+| `riir-airflow scheduler` | Rust 스케줄러 | Airflow 설정의 SQLite DB에서 DAG 실행을 생성하고 태스크를 한 번에 하나씩 실행합니다. |
 | `riir-airflow scheduler-status --database PATH` | Rust SQLite 조회 | 기존 Airflow 3.4 SQLite 메타데이터의 스케줄링 상태별 건수를 JSON으로 출력합니다. |
 
 `scheduler-status`는 단일 호스트의 SQLite 파일 경로를 받아 읽기 전용으로 엽니다.
@@ -30,6 +31,29 @@ API 문서(`/airflow/docs`)는 Airflow가 제공합니다. 단일 HTTP/1 포트�
 지원 범위 밖입니다.
 
 설치한 Python 환경에서는 `python -m riir_airflow`로 같은 하위 명령과 옵션을 사용할 수 있습니다.
+
+## 네이티브 스케줄러 실행
+
+Linux 단일 호스트에서 Airflow 3.4.0의 파일 기반 SQLite DB와 같은 DAG 폴더를
+모든 프로세스가 사용하도록 설정합니다. 실행 API 서버와 스케줄러에는 동일한
+`AIRFLOW__API_AUTH__JWT_SECRET`을 설정합니다. 예제 DAG 로드를 끄고
+일반적인 cron 또는 timedelta 일정과 `all_success` 의존성을 쓰는 DAG를 준비합니다.
+
+```sh
+export AIRFLOW__CORE__LOAD_EXAMPLES=False
+export AIRFLOW__CORE__EXECUTION_API_SERVER_URL=http://127.0.0.1:8080/execution/
+airflow db migrate
+airflow dag-processor --num-runs 1
+airflow dags unpause my_dag
+airflow api-server --apps execution --port 8080
+```
+
+`my_dag`를 실제 DAG ID로 바꾸고, 서버가 준비되면 같은 환경의 다른 터미널에서
+`riir-airflow scheduler`를 실행합니다. DAG 파일이 변경되면 DAG processor로
+다시 직렬화합니다. 같은 DB에 Airflow 스케줄러를 함께 실행하지 마세요.
+Ctrl+C 또는 SIGTERM을 보내면 실행 중인 태스크의 종료를 기다린 후 종료합니다.
+에셋 기반 실행, 동적 태스크 매핑 등 지원 범위를 벗어난 실행을 만나면 오류로
+종료합니다. Python 스케줄러로 자동 전환하지 않습니다.
 
 ## 설정
 

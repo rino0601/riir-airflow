@@ -1,7 +1,7 @@
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyCFunction, PyDict, PyIterator, PyList, PyString, PyType};
+use pyo3::types::{PyDict, PyIterator, PyList, PyString, PyType};
 
 use crate::python_await::{
     AsyncMethods, AsyncStep, Operation, OperationCall, later, run_async, run_sync,
@@ -547,19 +547,47 @@ fn aset<'py>(
     )
 }
 
+#[pyclass(frozen, sequence, module = "airflow.sdk.definitions.variable")]
+pub(super) struct VariableKeys {
+    prefix: Py<PyAny>,
+    value: PyOnceLock<Py<PyAny>>,
+}
+
+impl VariableKeys {
+    pub(super) fn resolve<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let value = self.value.get_or_try_init(py, || {
+            run_sync(py, list_keys(py, self.prefix.clone_ref(py))?)
+        })?;
+        Ok(value.bind(py).clone())
+    }
+}
+
+#[pymethods]
+impl VariableKeys {
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        self.resolve(py)?.len()
+    }
+
+    fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
+        self.resolve(py)?.try_iter()
+    }
+
+    fn __getitem__<'py>(&self, index: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        self.resolve(index.py())?.get_item(index)
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.resolve(other.py())?.eq(other)
+    }
+}
+
 /// Return a lazy, cached sequence of metadata database keys with the given prefix.
 #[pyfunction(signature = (cls, prefix=None))]
-fn keys(cls: &Bound<'_, PyAny>, prefix: Option<Py<PyAny>>) -> PyResult<Py<PyAny>> {
-    let py = cls.py();
-    let prefix = prefix.unwrap_or_else(|| py.None());
-    let load = PyCFunction::new_closure(py, None, None, move |args, _| {
-        let py = args.py();
-        run_sync(py, list_keys(py, prefix.clone_ref(py))?)
-    })?;
-    Ok(py
-        .import("lazy_object_proxy")?
-        .call_method1("Proxy", (load,))?
-        .unbind())
+fn keys(cls: &Bound<'_, PyAny>, prefix: Option<Py<PyAny>>) -> VariableKeys {
+    VariableKeys {
+        prefix: prefix.unwrap_or_else(|| cls.py().None()),
+        value: PyOnceLock::new(),
+    }
 }
 
 /// Return metadata database keys with the given prefix.
@@ -666,6 +694,9 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     MODULE
         .get_or_try_init(py, || {
+            py.import("collections.abc")?
+                .getattr("Sequence")?
+                .call_method1("register", (py.get_type::<VariableKeys>(),))?;
             let module = PyModule::new(py, MODULE_PATH)?;
             module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
             Ok(module.unbind())

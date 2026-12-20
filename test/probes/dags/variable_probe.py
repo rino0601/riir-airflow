@@ -20,6 +20,7 @@ from airflow.sdk import (
     get_current_context,
     task,
 )
+from airflow.sdk.definitions.mappedoperator import is_mappable_value
 from airflow.sdk.definitions.variable import Variable as ModuleVariable
 from airflow.sdk.exceptions import (
     AirflowNotFoundException,
@@ -60,10 +61,19 @@ with DAG("variable_probe", schedule=None) as dag:
         ):
             Variable.get("variable_probe_denied", default="default")
 
+        prefix = bytearray(b"\xff")
+        retry = Variable.keys(prefix)
+        with pytest.raises(ValueError):
+            len(retry)
+        prefix[:] = PREFIX.encode()
         keys = Variable.keys(PREFIX)
         assert (
             Variable.set(KEY, {"count": 1}, "description", serialize_json=True) is None
         )
+        assert is_mappable_value(keys)
+        assert len(retry) == 1
+        assert keys[-1] == KEY
+        assert keys[:] == [KEY]
         assert list(keys) == [KEY]
         assert Variable.get(KEY) == '{\n  "count": 1\n}'
         assert Variable.get(KEY, deserialize_json=True) == {"count": 1}

@@ -115,7 +115,7 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
     dist = tmp_path / "example_provider-1.0.dist-info"
     dist.mkdir()
     (dist / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: example-provider\nVersion: 1.0\n"
+        "Metadata-Version: 2.1\nName: Example.-_Provider\nVersion: 1.0\n"
         "Project-URL: Home, https://example.org\n"
         "Project-URL: Documentation, https://example.org/docs,1\n"
     )
@@ -128,6 +128,14 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         [apache_airflow_provider]
         provider_info = provider_metadata:provider_info
         """)
+    )
+    # A later installation with the same normalized name must not be loaded.
+    later = tmp_path / "later"
+    duplicate = later / "example_provider-2.0.dist-info"
+    duplicate.mkdir(parents=True)
+    (duplicate / "METADATA").write_text("Name: example_provider\nVersion: 2.0\n")
+    (duplicate / "entry_points.txt").write_text(
+        "[apache_airflow_provider]\nprovider_info = provider_metadata:missing\n"
     )
     activation = (
         "from riir_airflow import _bootstrap\n_bootstrap.activate()\n" if native else ""
@@ -214,7 +222,7 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         "AIRFLOW__CORE__PLUGINS_FOLDER": str(plugins),
         "AIRFLOW__CORE__MULTI_TEAM": "False",
         "AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX": "glob",
-        "PYTHONPATH": str(tmp_path),
+        "PYTHONPATH": os.pathsep.join(map(str, (tmp_path, later))),
     }
     result = subprocess.run(
         [sys.executable, "-c", activation + code, str(native), str(eager)],

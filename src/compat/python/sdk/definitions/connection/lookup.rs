@@ -1,9 +1,13 @@
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyIterator};
 
 use super::{MODULE_PATH, airflow_error};
-use crate::python_await::{AsyncStep, Operation, OperationCall, later, run_async, run_sync};
+use crate::python_await::{
+    AsyncStep, Operation, OperationCall, await_step, continue_with_result, later, run_async,
+    run_sync,
+};
 
 const CONTEXT: &str = "airflow.sdk.execution_time.context";
 const COMMS: &str = "airflow.sdk.execution_time.comms";
@@ -27,11 +31,39 @@ pub(super) enum Call {
     Supervisor(Py<PyAny>),
 }
 
-fn threaded<'py>(method: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    method
-        .py()
-        .import("asgiref.sync")?
-        .call_method1("sync_to_async", (method,))
+fn threaded<'py>(method: Bound<'py, PyAny>, id: Option<&Py<PyAny>>) -> PyResult<Bound<'py, PyAny>> {
+    // Backends and their connection objects can share thread-local resources.
+    static WORKER: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    let py = method.py();
+    let worker = WORKER.get_or_try_init(py, || {
+        py.import("concurrent.futures")?
+            .call_method1("ThreadPoolExecutor", (1,))
+            .map(Bound::unbind)
+    })?;
+    let context = py.import("contextvars")?.call_method0("copy_context")?;
+    let run = context.getattr("run")?;
+    let event_loop = py.import("asyncio")?.call_method0("get_running_loop")?;
+    let pending = match id {
+        Some(id) => event_loop.call_method1("run_in_executor", (worker, run, method, id))?,
+        None => event_loop.call_method1("run_in_executor", (worker, run, method))?,
+    };
+    let context = context.unbind();
+    let future = pending.clone().unbind();
+    await_step(continue_with_result(pending, move |result, py| {
+        // Apply changes in the awaiting task, including on backend errors.
+        // After cancellation the worker may still be using its context.
+        if !future.bind(py).call_method0("cancelled")?.is_truthy()? {
+            let context = context.bind(py);
+            for key in context.try_iter()? {
+                let key = key?;
+                let value = context.get_item(&key)?;
+                if !key.call_method1("get", (context,))?.is(&value) {
+                    key.call_method1("set", (value,))?;
+                }
+            }
+        }
+        Ok((result?.get_item(0)?, None))
+    })?)
 }
 
 impl OperationCall for Call {
@@ -54,7 +86,7 @@ impl OperationCall for Call {
                         .filter(|method| !method.is_none())
                     {
                         Some(method) => method.call0()?,
-                        None => threaded(value.getattr("get_uri")?)?.call0()?,
+                        None => threaded(value.getattr("get_uri")?, None)?,
                     }
                 } else {
                     value.call_method0("get_uri")?
@@ -84,7 +116,7 @@ impl OperationCall for Call {
                                 completed
                             }
                         }
-                        None => threaded(backend.getattr("get_connection")?)?.call1((id,))?,
+                        None => threaded(backend.getattr("get_connection")?, Some(id))?,
                     }
                 } else {
                     let options = PyDict::new(py);

@@ -102,6 +102,17 @@ impl AwaitSteps {
     }
 }
 
+pub(crate) fn await_step<'py>(step: AsyncStep<'py>) -> PyResult<Bound<'py, PyAny>> {
+    let py = step.0.py();
+    let mut steps = AwaitSteps {
+        await_value: await_value(&async_decorator(py)?)?.unbind(),
+        result: None,
+        pending: None,
+    };
+    steps.accept_step(step.into_pyobject(py)?.into_any())?;
+    Ok(Bound::new(py, steps)?.into_any())
+}
+
 impl AwaitSteps {
     fn accept_step(&mut self, result: Bound<'_, PyAny>) -> PyResult<()> {
         let py = result.py();
@@ -156,6 +167,15 @@ impl AwaitSteps {
     }
 }
 
+fn await_value<'py>(decorate: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let first_item = decorate
+        .py()
+        .import("operator")?
+        .getattr("itemgetter")?
+        .call1((0,))?;
+    decorate.call1((first_item,))
+}
+
 pub(crate) struct AsyncMethods<'py> {
     decorate: Bound<'py, PyAny>,
     await_value: Bound<'py, PyAny>,
@@ -170,8 +190,7 @@ impl<'py> AsyncMethods<'py> {
         class: &'static str,
     ) -> PyResult<Self> {
         let decorate = async_decorator(py)?;
-        let first_item = py.import("operator")?.getattr("itemgetter")?.call1((0,))?;
-        let await_value = decorate.call1((first_item,))?;
+        let await_value = await_value(&decorate)?;
         Ok(Self {
             decorate,
             await_value,

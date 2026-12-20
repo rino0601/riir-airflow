@@ -31,6 +31,7 @@ futures-util = { version = "0.3", default-features = false }
 rusqlite = { version = "0.37", features = ["bundled"] }
 command-fds = "0.3.3"
 rustix = { version = "1", features = ["fs", "process"] }
+uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
 tempfile = "3"

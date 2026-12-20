@@ -19,7 +19,6 @@ from airflow.executors.workloads import ExecuteTask
 from airflow.sdk.api.client import Client, raise_on_4xx_5xx
 from airflow.sdk.execution_time.supervisor import supervise_task
 from pydantic import TypeAdapter
-from uuid6 import uuid7
 
 from riir_airflow import _lowlevel
 
@@ -77,7 +76,7 @@ class OutcomeClient(Client):
             self.generation,
             self.attempt.hex,
             content,
-            uuid7().hex,
+            _lowlevel.uuid7_hex(),
             retry_at,
             _sql_datetime(datetime.now(UTC)),
         )

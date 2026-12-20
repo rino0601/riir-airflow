@@ -16,6 +16,16 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(MODULE.get_or_init(|| module.unbind()).bind(py).clone())
 }
 
+// The public union also defines which schedule objects a DAG accepts.
+// Pass matching objects through intact so calendar offsets retain their rules.
+pub(crate) fn delta_type(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    let timedelta = py.import("datetime")?.getattr("timedelta")?;
+    let relativedelta = py
+        .import("dateutil.relativedelta")?
+        .getattr("relativedelta")?;
+    timedelta.call_method1("__or__", (relativedelta,))
+}
+
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
@@ -28,11 +38,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let delta_mixin = py
         .import("airflow.sdk.definitions.timetables._delta")?
         .getattr("DeltaMixin")?;
-    let timedelta = py.import("datetime")?.getattr("timedelta")?;
-    let relativedelta = py
-        .import("dateutil.relativedelta")?
-        .getattr("relativedelta")?;
-    module.add("Delta", timedelta.call_method1("__or__", (relativedelta,))?)?;
+    module.add("Delta", delta_type(py)?)?;
 
     // The attrs mixins provide the instance layout, constructor and validation.
     // Keep them first in the MRO so their descriptors also work for subclasses.

@@ -1,3 +1,4 @@
+use super::super::timetables::interval::delta_type;
 use super::*;
 
 pub(super) fn fields<'p>(m: &Bound<'p, PyModule>) -> PyResult<Bound<'p, PyDict>> {
@@ -395,9 +396,7 @@ pub(super) fn _create_timetable<'p>(interval: Obj<'p>, timezone: Obj<'p>) -> PyR
             },
         )?
         .call((interval,), Some(&kw))
-    } else if interval.is_instance(&attr(py, "datetime", "timedelta")?)?
-        || interval.is_instance(&attr(py, "dateutil.relativedelta", "relativedelta")?)?
-    {
+    } else if interval.is_instance(&delta_type(py)?)? {
         attr(
             py,
             module,

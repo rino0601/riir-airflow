@@ -21,6 +21,7 @@ def test_dag_import_timeout_sources(tmp_path, native):
             sys.executable,
             "-c",
             """
+from configparser import NoSectionError
 import os
 import sys
 
@@ -43,12 +44,29 @@ def check(expected):
     assert settings.get_dagbag_import_timeout("sample.py") == expected
     assert conf.getfloat("core", "dagbag_import_timeout") == expected
 
+assert not conf.has_section("metrics")
+assert conf.set(section="METRICS", option="Probe", value="written") is None
+assert conf.get("metrics", "probe") == "written"
+assert conf.remove_option("missing_probe", "probe") is None
+try:
+    conf.set("Missing_Probe", "probe", "value")
+except NoSectionError as exc:
+    assert exc.section == "missing_probe"
+else:
+    raise AssertionError("created an unknown section")
+try:
+    conf.set("metrics", "probe")
+except TypeError as exc:
+    assert str(exc) == "option values must be strings"
+else:
+    raise AssertionError("accepted a missing value")
+
 check(17.5)
 name = "AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"
 os.environ["PROBE_TIMEOUT"] = "42.25"
 os.environ[name] = "$PROBE_TIMEOUT"
 check(42.25)
-conf.set("core", "dagbag_import_timeout", "9")
+assert conf.set("CORE", "Dagbag_Import_Timeout", "9") is None
 check(42.25)
 os.environ[name] = ""
 assert conf.get("core", "dagbag_import_timeout") == ""
@@ -60,9 +78,9 @@ else:
     raise AssertionError("empty environment override was ignored")
 del os.environ[name]
 check(9.0)
-conf.remove_option("core", "dagbag_import_timeout", remove_default=False)
+assert conf.remove_option("Core", "DAGBAG_IMPORT_TIMEOUT", remove_default=False) is None
 check(30.0)
-conf.remove_option("core", "dagbag_import_timeout")
+assert conf.remove_option("core", "dagbag_import_timeout") is None
 assert conf.get("core", "dagbag_import_timeout", fallback=None) is None
 assert conf.get("core", "dagbag_import_timeout", fallback="$PROBE_TIMEOUT") == "42.25"
 for read in (lambda: conf.get("core", "dagbag_import_timeout"), lambda: settings.get_dagbag_import_timeout("sample.py")):

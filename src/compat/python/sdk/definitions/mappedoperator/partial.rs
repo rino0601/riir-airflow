@@ -63,8 +63,8 @@ pub(super) fn is_mappable_value(value: Obj<'_>) -> PyResult<bool> {
 
 #[pyfunction]
 pub(super) fn _is_container(mut obj: Obj<'_>) -> PyResult<bool> {
-    if obj.is_instance(&sym(obj.py(), "lazy_object_proxy", "Proxy")?)? {
-        obj = obj.getattr("__wrapped__")?;
+    if let Ok(keys) = obj.cast::<super::super::variable::VariableKeys>() {
+        obj = keys.get().resolve(obj.py())?;
     }
     Ok(!obj.is_instance_of::<PyString>() && obj.hasattr("__iter__")?)
 }

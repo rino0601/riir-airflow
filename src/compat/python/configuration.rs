@@ -1,5 +1,5 @@
 //! Startup and core reads share one live parser, including runtime mutations.
-//! The shared parser supplies the public API and lazy provider fallback layers.
+//! Rust orders sources. The shared parser handles special options and provider defaults.
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -229,6 +229,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     namespace.set_item("__module__", MODULE)?;
     let method = py.import("functools")?.getattr("partialmethod")?;
     for (name, function) in [
+        ("get", wrap_pyfunction!(get, m)?),
         ("validate", wrap_pyfunction!(validate, m)?),
         ("__init__", wrap_pyfunction!(init_parser, m)?),
         ("load_test_config", wrap_pyfunction!(load_test_config, m)?),
@@ -281,6 +282,9 @@ fn config_error(py: Python<'_>, message: String) -> PyResult<PyErr> {
 }
 
 fn expand(mut value: Bound<'_, PyAny>) -> PyResult<Bound<'_, PyAny>> {
+    if !value.is_instance_of::<pyo3::types::PyString>() {
+        return Ok(value);
+    }
     let path = value.py().import("os.path")?;
     loop {
         let next =
@@ -293,49 +297,144 @@ fn expand(mut value: Bound<'_, PyAny>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 fn core<'py>(py: Python<'py>, key: &str, fallback: Option<&str>) -> PyResult<Bound<'py, PyAny>> {
-    let key = key.to_ascii_lowercase();
-    let key = key.as_str();
-    let name = format!("AIRFLOW__CORE__{}", key.to_uppercase());
-    let env = py
-        .import("os")?
-        .getattr("environ")?
-        .call_method1("get", (name,))?;
-    if !env.is_none() {
-        return expand(env);
+    let conf = py.import(MODULE)?.getattr("conf")?;
+    let options = PyDict::new(py);
+    if let Some(value) = fallback {
+        options.set_item("fallback", value)?;
+    }
+    get(&conf, "core", key, false, true, 0, None, Some(&options))
+}
+
+#[pyfunction(signature = (parser, section, key, suppress_warnings=false, lookup_from_deprecated=true, _extra_stacklevel=0, team_name=None, **kwargs))]
+#[allow(clippy::too_many_arguments)]
+fn get<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    suppress_warnings: bool,
+    lookup_from_deprecated: bool,
+    _extra_stacklevel: i32,
+    team_name: Option<&Bound<'py, PyAny>>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let (section, key, old_section, old_key, warned): (
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        bool,
+    ) = parser
+        .call_method1(
+            "_resolve_deprecated_lookup",
+            (section, key, lookup_from_deprecated, _extra_stacklevel),
+        )?
+        .extract()?;
+    let shared = py.import(SHARED)?;
+    let missing = shared.getattr("VALUE_NOT_FOUND_SENTINEL")?;
+    let options = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    if let Some(team) = team_name {
+        options.set_item("team_name", team)?;
+    }
+    let lookup = |method: &str| {
+        parser.call_method(
+            method,
+            (
+                &old_key,
+                &old_section,
+                &key,
+                &section,
+                !warned,
+                _extra_stacklevel,
+            ),
+            Some(&options),
+        )
+    };
+
+    if team_name.is_some() || old_key.is_some() {
+        for method in ["_get_environment_variables", "_get_option_from_config_file"] {
+            let value = lookup(method)?;
+            if !value.is(&missing) {
+                return Ok(value);
+            }
+        }
+    } else {
+        let name = format!(
+            "AIRFLOW__{}__{}",
+            section.replace('.', "_").to_uppercase(),
+            key.to_uppercase()
+        );
+        let env = py.import("os")?.getattr("environ")?;
+        let value = env.call_method1("get", (&name,))?;
+        if !value.is_none() {
+            return expand(value);
+        }
+        if env.contains(format!("{name}_CMD"))? || env.contains(format!("{name}_SECRET"))? {
+            let value = lookup("_get_environment_variables")?;
+            if !value.is(&missing) {
+                return Ok(value);
+            }
+        }
+        // Read only the live configured layer, without applying fallback yet.
+        let base = py.import("configparser")?.getattr("ConfigParser")?;
+        if base
+            .call_method1("has_option", (parser, &section, &key))?
+            .is_truthy()?
+        {
+            return expand(base.call_method("get", (parser, &section, &key), Some(&options))?);
+        }
     }
 
-    let conf = py.import("airflow.configuration")?.getattr("conf")?;
-    // Invoke the stdlib descriptor directly to read only the configured layer.
-    let parser = py.import("configparser")?.getattr("ConfigParser")?;
-    let options = PyDict::new(py);
-    options.set_item("fallback", py.None())?;
-    let configured = parser.call_method("get", (&conf, "core", key), Some(&options))?;
-    if !configured.is_none() {
-        return expand(configured);
+    for method in ["_get_option_from_commands", "_get_option_from_secrets"] {
+        let value = lookup(method)?;
+        if !value.is(&missing) {
+            return Ok(value);
+        }
     }
+    if team_name.is_some() {
+        options.del_item("team_name")?;
+    }
+    // Raw defaults escape interpolated percent signs, unlike raw file reads.
+    let raw = options.call_method1("pop", ("raw", false))?.is_truthy()?;
+    let fallback = options.call_method1("pop", ("fallback", &missing))?;
+    options.set_item("fallback", &missing)?;
+    let mut value = fallback;
     for source in [
         "_default_values",
         "_provider_metadata_config_fallback_default_values",
         "_provider_cfg_config_fallback_default_values",
     ] {
         if source != "_default_values"
-            && !conf.getattr("_use_providers_configuration")?.is_truthy()?
+            && !parser
+                .getattr("_use_providers_configuration")?
+                .is_truthy()?
         {
             break;
         }
-        let value = conf
-            .getattr(source)?
-            .call_method("get", ("core", key), Some(&options))?;
-        if !value.is_none() {
-            return expand(value);
+        let default =
+            parser
+                .getattr(source)?
+                .call_method("get", (&section, &key), Some(&options))?;
+        if !default.is(&missing) {
+            value = default;
+            break;
         }
     }
-    if let Some(value) = fallback {
-        return expand(value.into_pyobject(py)?.into_any());
+    if !value.is(&missing) {
+        if raw && value.is_instance_of::<pyo3::types::PyString>() {
+            value = value.call_method1("replace", ("%", "%%"))?;
+        }
+        return expand(value);
+    }
+    if !suppress_warnings {
+        shared.getattr("log")?.call_method1(
+            "warning",
+            ("section/key [%s/%s] not found in config", &section, &key),
+        )?;
     }
     Err(config_error(
         py,
-        format!("section/key [core/{key}] not found in config"),
+        format!("section/key [{section}/{key}] not found in config"),
     )?)
 }
 

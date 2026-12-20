@@ -230,6 +230,9 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let method = py.import("functools")?.getattr("partialmethod")?;
     for (name, function) in [
         ("get", wrap_pyfunction!(get, m)?),
+        ("getboolean", wrap_pyfunction!(getboolean, m)?),
+        ("getint", wrap_pyfunction!(getint, m)?),
+        ("getfloat", wrap_pyfunction!(getfloat, m)?),
         ("validate", wrap_pyfunction!(validate, m)?),
         ("__init__", wrap_pyfunction!(init_parser, m)?),
         ("load_test_config", wrap_pyfunction!(load_test_config, m)?),
@@ -442,8 +445,39 @@ pub(super) fn ignore_syntax(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     core(py, "dag_ignore_file_syntax", Some("glob"))
 }
 
+// Dispatch through the live parser's get so all lookup keywords and
+// deprecated-option handling stay with the same implementation.
+fn typed_value<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = kwargs.cloned().unwrap_or_else(|| PyDict::new(parser.py()));
+    if options.contains("_extra_stacklevel")? {
+        return Err(pyo3::exceptions::PyTypeError::new_err(
+            "get() got multiple values for keyword argument '_extra_stacklevel'",
+        ));
+    }
+    options.set_item("_extra_stacklevel", 1)?;
+    parser.call_method("get", (section, key), Some(&options))
+}
+
 fn boolean(py: Python<'_>, key: &str) -> PyResult<bool> {
-    let value = core(py, key, None)?.extract::<String>()?;
+    getboolean(&py.import(MODULE)?.getattr("conf")?, "core", key, None)
+}
+
+#[pyfunction(signature=(parser, section, key, **kwargs))]
+fn getboolean(
+    parser: &Bound<'_, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<bool> {
+    let py = parser.py();
+    let value = typed_value(parser, section, key, kwargs)?
+        .str()?
+        .extract::<String>()?;
     let normalized = value
         .split('#')
         .next()
@@ -456,7 +490,7 @@ fn boolean(py: Python<'_>, key: &str) -> PyResult<bool> {
         _ => Err(config_error(
             py,
             format!(
-                r#"Failed to convert value to bool. Please check "{key}" key in "core" section. Current value: "{normalized}"."#
+                r#"Failed to convert value to bool. Please check "{key}" key in "{section}" section. Current value: "{normalized}"."#
             ),
         )?),
     }
@@ -471,12 +505,47 @@ pub(super) fn multi_team(py: Python<'_>) -> PyResult<bool> {
 }
 
 pub(super) fn dagbag_import_timeout(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    let value = core(py, "dagbag_import_timeout", None)?;
+    getfloat(
+        &py.import(MODULE)?.getattr("conf")?,
+        "core",
+        "DAGBAG_IMPORT_TIMEOUT",
+        None,
+    )
+}
+
+fn numeric_value<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+    kind: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let value = typed_value(parser, section, key, kwargs)?;
+    if value.is_none() {
+        return Err(config_error(
+            parser.py(),
+            format!(
+                r#"Failed to convert value None to {kind}. Please check "{key}" key in "{section}" section is set."#
+            ),
+        )?);
+    }
+    Ok(value)
+}
+
+#[pyfunction(signature=(parser, section, key, **kwargs))]
+fn getfloat<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let value = numeric_value(parser, section, key, kwargs, "float")?;
     match py.import("builtins")?.getattr("float")?.call1((&value,)) {
         Err(err) if err.is_instance_of::<PyValueError>(py) => Err(config_error(
             py,
             format!(
-                r#"Failed to convert value to float. Please check "DAGBAG_IMPORT_TIMEOUT" key in "core" section. Current value: "{value}"."#
+                r#"Failed to convert value to float. Please check "{key}" key in "{section}" section. Current value: "{value}"."#
             ),
         )?),
         result => result,
@@ -484,7 +553,23 @@ pub(super) fn dagbag_import_timeout(py: Python<'_>) -> PyResult<Bound<'_, PyAny>
 }
 
 pub(super) fn parallelism(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    let value = core(py, "parallelism", None)?;
+    getint(
+        &py.import(MODULE)?.getattr("conf")?,
+        "core",
+        "PARALLELISM",
+        None,
+    )
+}
+
+#[pyfunction(signature=(parser, section, key, **kwargs))]
+fn getint<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let value = numeric_value(parser, section, key, kwargs, "int")?;
     let builtins = py.import("builtins")?;
     let integer = builtins.getattr("int")?;
     match integer.call1((&value,)) {
@@ -499,7 +584,7 @@ pub(super) fn parallelism(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         _ => Err(config_error(
             py,
             format!(
-                r#"Failed to convert value to int. Please check "PARALLELISM" key in "core" section. Current value: "{value}"."#
+                r#"Failed to convert value to int. Please check "{key}" key in "{section}" section. Current value: "{value}"."#
             ),
         )?),
     }

@@ -125,3 +125,73 @@ assert len(conf.get("core", "fernet_key")) == 44
         timeout=120,
         check=True,
     )
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["stock", "riir"])
+def test_typed_configuration(tmp_path, native):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env.update(AIRFLOW_HOME=str(tmp_path))
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+import sys
+
+if sys.argv[1] == "riir":
+    from riir_airflow import _bootstrap
+    _bootstrap.activate()
+
+from airflow.configuration import conf
+from airflow.exceptions import AirflowConfigException
+
+for value in (True, 1, " T ", "TrUe # comment"):
+    assert conf.getboolean(section="Core", key="Probe", fallback=value) is True
+for value in (False, 0, " f ", "FALSE#comment"):
+    assert conf.getboolean("Core", "Probe", fallback=value) is False
+
+assert conf.getint("Core", "Probe", fallback="1.2e1") == 12
+assert conf.getint("Core", "Probe", fallback=str(2**100 + 1)) == 2**100 + 1
+assert conf.getfloat(section="Core", key="Probe", fallback=3.25) == 3.25
+conf.set("core", "probe", "7.0")
+assert conf.getint("Core", "Probe", raw=True, fallback=3) == 7
+os.environ["AIRFLOW__CORE__PROBE"] = "0"
+assert conf.getboolean("Core", "Probe", fallback=True) is False
+assert conf.getfloat("Core", "Probe") == 0.0
+del os.environ["AIRFLOW__CORE__PROBE"]
+conf.remove_option("core", "probe")
+
+for read, kind, invalid in (
+    (conf.getboolean, "bool", " YES # comment"),
+    (conf.getint, "int", "1.5"),
+    (conf.getint, "int", "inf"),
+    (conf.getfloat, "float", ""),
+):
+    for options in ({}, {"fallback": None}, {"fallback": invalid}):
+        try:
+            read("Core", "Probe", suppress_warnings=True, lookup_from_deprecated=False, **options)
+        except AirflowConfigException as exc:
+            if not options:
+                assert str(exc) == "section/key [core/probe] not found in config"
+            elif options["fallback"] is None and kind != "bool":
+                assert str(exc) == (
+                    f'Failed to convert value None to {kind}. Please check "Probe" key in "Core" section is set.'
+                )
+            else:
+                value = options["fallback"]
+                if kind == "bool":
+                    value = "none" if value is None else "yes"
+                assert str(exc) == (
+                    f'Failed to convert value to {kind}. Please check "Probe" key in "Core" section. '
+                    f'Current value: "{value}".'
+                )
+        else:
+            raise AssertionError((kind, options))
+""",
+            "riir" if native else "stock",
+        ],
+        env=env,
+        timeout=120,
+        check=True,
+    )

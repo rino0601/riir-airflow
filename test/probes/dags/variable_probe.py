@@ -28,7 +28,7 @@ from airflow.sdk.exceptions import (
     AirflowSecretsBackendAccessDenied,
     ErrorType,
 )
-from variable_secrets import waiting_lookup
+from variable_secrets import ThreadBoundConnection, connection_stage, waiting_lookup
 
 PREFIX = "variable_probe_db_"
 KEY = PREFIX + "key"
@@ -136,6 +136,10 @@ with DAG("variable_probe", schedule=None) as dag:
             Connection.get("connection_probe_denied")
 
         async def use_async():
+            connection_stage.set(asyncio.get_running_loop())
+            bound = await Connection.async_get("connection_probe_thread")
+            assert isinstance(bound, ThreadBoundConnection)
+            assert connection_stage.get() == "uri"
             db = await Connection.async_get(conn_id)
             assert (db.host, db.port, db.password) == ("database", 5432, "probe-secret")
             assert await db.aextra_dejson() == {"sslmode": "require"}

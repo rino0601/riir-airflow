@@ -3,7 +3,6 @@
 [packages]
 apache-airflow = ["airflow"]
 attrs = ["attr", "attrs"]
-asgiref = ["asgiref"]
 fsspec = ["fsspec"]
 httpx2 = ["httpx2"]
 jinja2 = ["jinja2"]

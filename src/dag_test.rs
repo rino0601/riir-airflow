@@ -242,7 +242,6 @@ fn expand(db: &Connection, run: i64, dag: &Bound<'_, PyAny>, slot: &Slot) -> PyR
         [&slot.id],
     )
     .map_err(sql_error)?;
-    let uuid = dag.py().import("uuid6")?.getattr("uuid7")?;
     let mut insert = db.prepare(
         "INSERT INTO task_instance
  (id,region_index,task_id,dag_id,run_id,region_id,try_number,max_tries,working_set,
@@ -253,7 +252,7 @@ fn expand(db: &Connection, run: i64, dag: &Bound<'_, PyAny>, slot: &Slot) -> PyR
      is_stub,executor,executor_config,CURRENT_TIMESTAMP,context_carrier,task_display_name,dag_version_id
  FROM task_instance WHERE id=?").map_err(sql_error)?;
     for index in 1..count {
-        let id = uuid.call0()?.getattr("hex")?.extract::<String>()?;
+        let id = uuid::Uuid::now_v7().simple().to_string();
         insert
             .execute(params![id, index, slot.id])
             .map_err(sql_error)?;

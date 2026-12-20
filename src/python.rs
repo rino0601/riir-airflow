@@ -178,6 +178,11 @@ fn cli_entry(py: Python<'_>, args: Vec<OsString>, program: &str) -> PyResult<()>
     }
 }
 
+#[pyfunction]
+fn uuid7_hex() -> String {
+    uuid::Uuid::now_v7().simple().to_string()
+}
+
 /// A Python module implemented in Rust.
 #[pymodule]
 fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -186,6 +191,7 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(crate::dag_test::_queue_inline_task, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(cli_entry, m)?)?;
+    m.add_function(wrap_pyfunction!(uuid7_hex, m)?)?;
     m.add_class::<scheduler::NativeScheduler>()?;
     m.add_function(wrap_pyfunction!(register_attempt, m)?)?;
     m.add_function(wrap_pyfunction!(register_task_group, m)?)?;

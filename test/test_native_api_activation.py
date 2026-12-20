@@ -898,10 +898,13 @@ for timetable in (cron, delta, DeltaDataIntervalTimetable(local.delta)):
     assert restored == timetable
 
 start = pendulum.datetime(2025, 1, 1)
-for schedule, end in (
-    ("@daily", start.add(days=1)),
-    (delta.delta, start.add(hours=3)),
-    (local.delta, start.add(months=1)),
+for start, schedule, end in (
+    (start, "@daily", start.add(days=1)),
+    (start, delta.delta, start.add(hours=3)),
+    (start, local.delta, start.add(months=1)),
+    (pendulum.datetime(2024, 1, 31), local.delta, pendulum.datetime(2024, 2, 29)),
+    (pendulum.datetime(2025, 1, 31), local.delta, pendulum.datetime(2025, 2, 28)),
+    (pendulum.datetime(2024, 2, 29), relativedelta(years=1), pendulum.datetime(2025, 2, 28)),
 ):
     dag = sdk.DAG("interval_contract", schedule=schedule, start_date=start)
     expected_type = CronDataIntervalTimetable if isinstance(schedule, str) else DeltaDataIntervalTimetable

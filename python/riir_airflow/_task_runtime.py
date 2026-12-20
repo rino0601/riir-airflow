@@ -122,3 +122,7 @@ def run():
                 subprocess_logs_to_stdout=True,
             )
         )
+
+
+if __name__ == "__main__":
+    run()

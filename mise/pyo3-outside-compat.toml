@@ -84,11 +84,6 @@
     "visit . call ( resume )",
 ]
 "src/scheduler.rs" = [
-    "phases . call_method0 ( \"delegate_task_phase\" )",
-    "phases . call_method1 ( \"delegate_after_run_creation\" , ( lease . is_some ( ) , ) )",
-    "phases . call_method1 ( \"delegate_after_run_creation\" , ( lease . is_some ( ) , ) )",
-    "phases . call_method1 ( \"delegate_after_run_creation\" , ( lease . is_some ( ) , ) )",
-    "phases . call_method1 ( \"delegate_runs\" , ( PyList :: new ( phases . py ( ) , & delegate ) ? , ) )",
     "phases . call_method1 ( \"prepare_dependency_graphs\" , ( PyList :: new ( py , & candidates ) ? , ) )",
     "phases . call_method1 ( \"prepare_scheduled_runs\" , ( PyList :: new ( py , & candidates ) ? , ) )",
     "phases . call_method1 ( \"prepare_workload\" , ( dto , ) )",

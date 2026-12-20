@@ -167,6 +167,7 @@ fn cli_entry(py: Python<'_>, args: Vec<OsString>, program: &str) -> PyResult<()>
     match command {
         Subcommand::Show => write_line(&stdout(py)?, &format_show_mode(py, &mode)?),
         Subcommand::Serve { port } => run_serve(py, &mode, port),
+        Subcommand::Scheduler => scheduler::run(py),
         Subcommand::SchedulerStatus { database } => run_scheduler_status(py, database),
         Subcommand::Dags {
             import_errors,

@@ -3,7 +3,7 @@
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
-    types::{PyDict, PyList, PyTuple},
+    types::{PyBool, PyDict, PyList, PyTuple},
 };
 
 const MODULE: &str = "airflow.configuration";
@@ -230,6 +230,8 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let method = py.import("functools")?.getattr("partialmethod")?;
     for (name, function) in [
         ("get", wrap_pyfunction!(get, m)?),
+        ("set", wrap_pyfunction!(set, m)?),
+        ("remove_option", wrap_pyfunction!(remove_option, m)?),
         ("getboolean", wrap_pyfunction!(getboolean, m)?),
         ("getint", wrap_pyfunction!(getint, m)?),
         ("getfloat", wrap_pyfunction!(getfloat, m)?),
@@ -306,6 +308,62 @@ fn core<'py>(py: Python<'py>, key: &str, fallback: Option<&str>) -> PyResult<Bou
         options.set_item("fallback", value)?;
     }
     get(&conf, "core", key, false, true, 0, None, Some(&options))
+}
+
+#[pyfunction(signature=(parser, section, option, value=None))]
+fn set(
+    parser: &Bound<'_, PyAny>,
+    section: &Bound<'_, PyAny>,
+    option: &Bound<'_, PyAny>,
+    value: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    let section = section.call_method0("lower")?;
+    let option = option.call_method0("lower")?;
+    let description = parser.getattr("configuration_description")?;
+    if !parser
+        .call_method1("has_section", (&section,))?
+        .is_truthy()?
+        && description.is_truthy()?
+        && description.contains(&section)?
+    {
+        parser.call_method1("add_section", (&section,))?;
+    }
+    parser
+        .py()
+        .import("configparser")?
+        .getattr("ConfigParser")?
+        .call_method1("set", (parser, section, option, value))?;
+    Ok(())
+}
+
+fn remove_default_flag() -> Py<PyAny> {
+    Python::attach(|py| PyBool::new(py, true).to_owned().into_any().unbind())
+}
+
+#[pyfunction(signature=(parser, section, option, remove_default=remove_default_flag()), text_signature="(self, section, option, remove_default=True)")]
+fn remove_option(
+    py: Python<'_>,
+    parser: &Bound<'_, PyAny>,
+    section: &Bound<'_, PyAny>,
+    option: &Bound<'_, PyAny>,
+    remove_default: Py<PyAny>,
+) -> PyResult<()> {
+    let section = section.call_method0("lower")?;
+    let option = option.call_method0("lower")?;
+    // Public lookups also see environment overrides. Check only stored options.
+    let base = py.import("configparser")?.getattr("ConfigParser")?;
+    let entry = (parser, &section, &option);
+    if base.call_method1("has_option", entry)?.is_truthy()? {
+        base.call_method1("remove_option", entry)?;
+    }
+    if remove_default.bind(py).is_truthy()? {
+        let defaults = parser.getattr("_default_values")?;
+        let entry = (&section, &option);
+        if defaults.call_method1("has_option", entry)?.is_truthy()? {
+            defaults.call_method1("remove_option", entry)?;
+        }
+    }
+    Ok(())
 }
 
 #[pyfunction(signature = (parser, section, key, suppress_warnings=false, lookup_from_deprecated=true, _extra_stacklevel=0, team_name=None, **kwargs))]

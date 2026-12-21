@@ -58,15 +58,24 @@ fn __init__(
         }
         fields.set_item("conn_id", conn_id)?;
         let parsed = slf.call_method("from_uri", (uri,), Some(&fields))?;
-        let options = PyDict::new(py);
-        options.set_item("recurse", false)?;
-        let values = py
-            .import("attrs")?
-            .call_method("asdict", (parsed,), Some(&options))?;
+        let values = PyDict::new(py);
+        for &(name, _) in FIELDS {
+            values.set_item(name, parsed.getattr(name)?)?;
+        }
         slf.getattr("__dict__")?.call_method1("update", (values,))?;
     } else {
+        for key in fields.keys() {
+            let name = key.extract::<String>()?;
+            if !FIELDS.iter().any(|&(field, _)| field == name) {
+                return Err(PyTypeError::new_err(format!(
+                    "Connection.__init__() got an unexpected keyword argument {key:?}"
+                )));
+            }
+        }
         fields.set_item("conn_id", conn_id)?;
-        slf.call_method("__attrs_init__", (), Some(&fields))?;
+        for &(name, _) in FIELDS {
+            slf.setattr(name, fields.get_item(name)?)?;
+        }
     }
     Ok(())
 }
@@ -649,9 +658,6 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let annotations = PyDict::new(py);
     for &(name, annotation) in FIELDS {
         annotations.set_item(name, annotation)?;
-        if name != "conn_id" {
-            namespace.set_item(name, py.None())?;
-        }
     }
     namespace.set_item("__annotations__", annotations)?;
     let builtins = py.import("builtins")?;
@@ -702,11 +708,11 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         .get_type::<PyType>()
         .call1(("Connection", (), namespace))?;
     let options = PyDict::new(py);
-    options.set_item("slots", false)?;
-    let define = py
-        .import("attrs")?
-        .call_method("define", (), Some(&options))?;
-    module.add("Connection", define.call1((class,))?)?;
+    options.set_item("init", false)?;
+    let connection =
+        py.import("dataclasses")?
+            .call_method("dataclass", (class,), Some(&options))?;
+    module.add("Connection", connection)?;
     Ok(())
 }
 

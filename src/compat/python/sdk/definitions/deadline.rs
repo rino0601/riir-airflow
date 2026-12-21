@@ -346,6 +346,22 @@ fn alert_hash(alert: &Object<'_>) -> PyResult<isize> {
     .hash()
 }
 
+// Preserve the dictionary state written by stock Airflow for slotted intervals.
+#[pyfunction]
+fn interval_state<'py>(interval: &Object<'py>) -> PyResult<Bound<'py, PyDict>> {
+    [("key", interval.getattr("key")?)].into_py_dict(interval.py())
+}
+
+#[pyfunction]
+fn restore_interval(interval: &Object<'_>, state: &Object<'_>) -> PyResult<()> {
+    interval
+        .py()
+        .import("builtins")?
+        .getattr("object")?
+        .call_method1("__setattr__", (interval, "key", state.get_item("key")?))?;
+    Ok(())
+}
+
 #[pyfunction]
 fn resolve<'py>(interval: &Object<'py>) -> PyResult<Object<'py>> {
     let py = interval.py();
@@ -575,13 +591,20 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "resolve",
         partialmethod.call1((wrap_pyfunction!(resolve, module)?,))?,
     )?;
+    interval.set_item("__slots__", ("key", "__weakref__"))?;
+    interval.set_item(
+        "__getstate__",
+        partialmethod.call1((wrap_pyfunction!(interval_state, module)?,))?,
+    )?;
+    interval.set_item(
+        "__setstate__",
+        partialmethod.call1((wrap_pyfunction!(restore_interval, module)?,))?,
+    )?;
     let interval = class.call1(("VariableInterval", &no_bases, interval))?;
     let options = [("frozen", true)].into_py_dict(py)?;
     module.add(
         "VariableInterval",
-        py.import("attrs")?
-            .getattr("define")?
-            .call((interval,), Some(&options))?,
+        dataclass.call((interval,), Some(&options))?,
     )?;
 
     let alert = namespace(

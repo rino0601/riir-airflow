@@ -124,10 +124,12 @@ impl ContextScope {
         let popped = stack(py)?.call_method0("pop")?;
         self.entered = false;
         if !popped.eq(&self.context)? {
-            let kwargs = fields(
+            let extra = fields(
                 py,
                 [("expected", self.context.bind(py).clone()), ("got", popped)],
             )?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("extra", extra)?;
             logger(py)?.call_method(
                 "warning",
                 ("Current context is not equal to the state at context stack.",),
@@ -436,12 +438,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "_preset_connections",
         object(py, "contextvars", "ContextVar")?.call(("_preset_connections",), Some(&kwargs))?,
     )?;
-    kwargs.clear();
-    kwargs.set_item("logger_name", "task")?;
-    module.add(
-        "log",
-        object(py, "structlog", "get_logger")?.call((), Some(&kwargs))?,
-    )?;
+    module.add("log", super::super::task_logger(py)?)?;
     module.add(
         "NEVER_EXPIRE",
         object(py, "datetime", "timedelta")?.getattr("max")?,

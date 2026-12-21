@@ -1,8 +1,10 @@
 import asyncio
 import inspect
+import logging
 import multiprocessing
 import os
 import pickle
+from unittest import TestCase
 
 import pytest
 
@@ -55,7 +57,53 @@ with DAG("variable_probe", schedule=None) as dag:
         with pytest.raises(AirflowRuntimeError) as error:
             Variable.get("variable_probe_missing", default=missing_default)
         assert error.value.error.error == ErrorType.VARIABLE_NOT_FOUND
-        assert Variable.get("variable_probe_fallback") == "fallback backend"
+        if os.environ["VARIABLE_PROBE_NATIVE"] == "True":
+            from airflow.providers.common.compat.sdk import XCom
+            from airflow.sdk.execution_time.context import set_current_context
+
+            context = get_current_context()
+            with TestCase().assertLogs("task", level="DEBUG") as captured:
+                assert (
+                    ProviderVariable.get("variable_probe_fallback")
+                    == "fallback backend"
+                )
+                assert (
+                    XCom.get_one(
+                        key="missing",
+                        dag_id="variable_probe",
+                        task_id="verify_contract",
+                        run_id=context["run_id"],
+                        map_index=-1,
+                    )
+                    is None
+                )
+                first = set_current_context({"id": 1})
+                second = set_current_context({"id": 2})
+                first.__enter__()
+                second.__enter__()
+                first.__exit__(None, None, None)
+                second.__exit__(None, None, None)
+
+            error, missing, first_warning, second_warning = captured.records
+            assert error.levelno == logging.ERROR
+            assert "VariableProbeBackend" in error.getMessage()
+            assert error.exc_info[0] is RuntimeError
+            assert str(error.exc_info[1]) == "variable probe backend unavailable"
+            assert error.exc_info[2] is not None
+            assert missing.levelno == logging.DEBUG
+            assert missing.getMessage() == "No XCom value found; defaulting to None."
+            assert (
+                missing.key,
+                missing.dag_id,
+                missing.task_id,
+                missing.run_id,
+                missing.map_index,
+            ) == ("missing", "variable_probe", "verify_contract", context["run_id"], -1)
+            assert first_warning.levelno == second_warning.levelno == logging.WARNING
+            assert first_warning.expected == second_warning.got == {"id": 1}
+            assert first_warning.got == second_warning.expected == {"id": 2}
+        else:
+            assert Variable.get("variable_probe_fallback") == "fallback backend"
         with pytest.raises(
             AirflowSecretsBackendAccessDenied, match="denied by variable probe"
         ):

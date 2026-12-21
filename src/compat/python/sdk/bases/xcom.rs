@@ -42,13 +42,6 @@ fn value_wrapper<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Bo
     module_attr(py, XCOM_VALUE_WRAPPER)?.call1((value,))
 }
 
-fn log_debug(py: Python<'_>, message: &str, kwargs: &Bound<'_, PyDict>) -> PyResult<()> {
-    module_attr(py, "log")?
-        .getattr("debug")?
-        .call((message,), Some(kwargs))?;
-    Ok(())
-}
-
 fn is_preferred_over(xcom: &Bound<'_, PyAny>, new_hook: &str, old_hook: &str) -> PyResult<bool> {
     let mro = xcom.getattr("__mro__")?;
     // The closest override wins, including legacy hooks on subclasses of new backends.
@@ -730,7 +723,13 @@ fn has_xcom_value(msg: &Bound<'_, PyAny>, fields: &Bound<'_, PyDict>) -> PyResul
     if !msg.getattr("value")?.is_none() {
         return Ok(true);
     }
-    log_debug(msg.py(), "No XCom value found; defaulting to None.", fields)?;
+    let options = PyDict::new(msg.py());
+    options.set_item("extra", fields)?;
+    module_attr(msg.py(), "log")?.call_method(
+        "debug",
+        ("No XCom value found; defaulting to None.",),
+        Some(&options),
+    )?;
     Ok(false)
 }
 
@@ -1202,14 +1201,7 @@ fn base_xcom_class<'py>(
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
 
-    for name in [
-        "asyncio",
-        "collections",
-        "contextvars",
-        "hashlib",
-        "attrs",
-        "structlog",
-    ] {
+    for name in ["asyncio", "collections", "contextvars", "hashlib", "attrs"] {
         module.setattr(name, py.import(name)?)?;
     }
     module.setattr(
@@ -1225,17 +1217,7 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.setattr("UUID", uuid.getattr("UUID")?)?;
     module.setattr("uuid4", uuid.getattr("uuid4")?)?;
 
-    module.setattr(
-        "log",
-        py.import("structlog")?.getattr("get_logger")?.call(
-            (),
-            Some(&kwargs(
-                py,
-                &[("logger_name", PyString::new(py, "task").into_any())],
-            )?),
-        )?,
-    )?;
-
+    module.setattr("log", super::super::task_logger(py)?)?;
     let namedtuple = py.import("collections")?.getattr("namedtuple")?;
     let wrapper = namedtuple.call1((XCOM_VALUE_WRAPPER, "value"))?;
     wrapper.setattr("__module__", MODULE_PATH)?;

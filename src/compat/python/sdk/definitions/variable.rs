@@ -43,13 +43,6 @@ fn supervisor(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         .getattr("SUPERVISOR_COMMS")
 }
 
-fn logger(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("logger_name", "task")?;
-    py.import("structlog")?
-        .call_method("get_logger", (), Some(&kwargs))
-}
-
 fn runtime_error(response: Bound<'_, PyAny>) -> PyResult<PyErr> {
     let error = response
         .py()
@@ -273,7 +266,7 @@ impl Lookup {
 fn log_backend_error(backend: &Bound<'_, PyAny>, error: &PyErr) -> PyResult<()> {
     let py = backend.py();
     let options = fields(py, &[("exc_info", error.value(py).as_any())])?;
-    logger(py)?.call_method(
+    super::super::task_logger(py)?.call_method(
         "exception",
         (BACKEND_ERROR, backend.get_type().name()?),
         Some(&options),
@@ -309,7 +302,7 @@ impl Write {
                 match result {
                     Ok(value) if !value.bind(py).is_none() => {
                         let name = backend.bind(py).get_type().name()?;
-                        logger(py)?.call_method1("warning", (
+                        super::super::task_logger(py)?.call_method1("warning", (
                             concat!(
                                 "The variable %s is defined in the %s secrets backend, which takes ",
                                 "precedence over reading from the API Server. The value from the API Server will be ",
@@ -342,7 +335,11 @@ impl Write {
                 Ok(encoded) => value = encoded.unbind(),
                 Err(error) if error.is_instance_of::<PyException>(py) => {
                     let options = fields(py, &[("exc_info", error.value(py).as_any())])?;
-                    logger(py)?.call_method("exception", (error.value(py),), Some(&options))?;
+                    super::super::task_logger(py)?.call_method(
+                        "exception",
+                        (error.value(py),),
+                        Some(&options),
+                    )?;
                 }
                 Err(error) => return Err(error),
             }

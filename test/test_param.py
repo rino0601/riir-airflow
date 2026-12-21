@@ -49,6 +49,62 @@ def test_parameter_contract(tmp_path, mode):
                 with pytest.raises(ParamValidationError, match="json-serializable"):
                     value.resolve(object(), suppress_exception=True)
                 assert Param("invalid", format="date").resolve(suppress_exception=True) is None
+                assert Param("12:34:56", format="time").resolve() == "12:34:56"
+                assert Param("bad", format="date-time").resolve() == "bad"
+                assert Param("a@b", format="email").resolve() == "a@b"
+                with pytest.raises(ParamValidationError):
+                    Param("bad", format="email").resolve()
+                for draft in ("04", "06", "07"):
+                    schema = {
+                        "$schema": f"http://json-schema.org/draft-{draft}/schema#",
+                        "definitions": {"positive": {"minimum": 1}},
+                        "items": {"$ref": "#/definitions/positive"},
+                    }
+                    with pytest.raises(ParamValidationError):
+                        Param("bad", schema={"$schema": schema["$schema"], "format": "uuid"}).resolve()
+                    numbers = Param([1], schema=schema)
+                    assert numbers.resolve([0], suppress_exception=True) is None
+                    assert numbers.resolve() == [1]
+                for draft in ("2019-09", "2020-12"):
+                    schema = {
+                        "$schema": f"https://json-schema.org/draft/{draft}/schema",
+                        "$defs": {"count": {"type": "integer"}},
+                        "properties": {"count": {"$ref": "#/$defs/count"}},
+                        "unevaluatedProperties": False,
+                    }
+                    data = {"count": 2**80}
+                    assert Param(data, schema=schema).resolve() is data
+                    with pytest.raises(ParamValidationError):
+                        Param({"other": 1}, schema=schema).resolve()
+                nan, inf = float("nan"), float("inf")
+                assert Param(nan, type="number", maximum=-1).resolve() is nan
+                assert Param(inf, minimum=5).resolve() is inf
+                assert Param(-inf, minimum=0).resolve(suppress_exception=True) is None
+                assert Param(inf, type="integer").resolve(suppress_exception=True) is None
+                assert Param(1, minimum=-inf, maximum=inf).resolve() == 1
+                assert Param(-1, minimum=nan).resolve() == -1
+                assert Param(inf, exclusiveMaximum=inf).resolve(suppress_exception=True) is None
+                assert Param(1, minimum=inf).resolve(suppress_exception=True) is None
+                for keyword in ("enum", "const"):
+                    other = float("nan")
+                    schema = {keyword: [other] if keyword == "enum" else other}
+                    assert Param(nan, schema=schema).resolve(suppress_exception=True) is None
+                    assert Param(other, schema=schema).resolve() is other
+                distinct = [nan, float("nan")]
+                assert Param(distinct, uniqueItems=True).resolve() is distinct
+                assert Param([nan, nan], uniqueItems=True).resolve(suppress_exception=True) is None
+                nested = {"Infinity": [nan, inf, -inf]}
+                assert Param(nested, properties={"Infinity": {"items": {"type": "number"}}}).resolve() is nested
+                if mode == "riir":
+                    for malformed in (
+                        {"type": "typo"},
+                        {"$ref": "#/missing"},
+                        {"$ref": "https://example.invalid/schema"},
+                        {"$schema": "http://json-schema.org/draft-03/schema#"},
+                    ):
+                        for suppress in (True, False):
+                            with pytest.raises(ValueError, match="Invalid JSON schema"):
+                                Param(1, schema=malformed).resolve(suppress_exception=suppress)
                 restored = Param.deserialize(value.serialize(), 1)
                 assert restored.dump() == value.dump()
                 assert pickle.loads(pickle.dumps(restored)).dump() == value.dump()

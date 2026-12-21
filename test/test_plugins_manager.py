@@ -100,6 +100,9 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
     )
     (tmp_path / "provider_metadata.py").write_text(
         dedent("""
+        def invalid_info():
+            return {**provider_info(), "package-name": "invalid-provider", "filesystems": [1]}
+
         def provider_info():
             return {
                 "package-name": "example-provider",
@@ -111,6 +114,12 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
                 ],
             }
         """)
+    )
+    invalid = tmp_path / "invalid_provider-1.0.dist-info"
+    invalid.mkdir()
+    (invalid / "METADATA").write_text("Name: invalid-provider\nVersion: 1.0\n")
+    (invalid / "entry_points.txt").write_text(
+        "[apache_airflow_provider]\nprovider_info = provider_metadata:invalid_info\n"
     )
     dist = tmp_path / "example_provider-1.0.dist-info"
     dist.mkdir()
@@ -174,6 +183,7 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
 
         for registry in (ProvidersManager(), ProvidersManagerTaskRuntime()):
+            assert "invalid-provider" not in registry.providers
             provider = registry.providers["example-provider"]
             assert provider.version == "1.0"
             assert provider.data["documentation-url"] == "https://example.org/docs,1"

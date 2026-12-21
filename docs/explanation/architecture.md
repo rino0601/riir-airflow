@@ -137,3 +137,20 @@ URL 인코딩된 쿼리, 리디렉션과 404를 검증합니다. JSON은 디코�
 리스너마다 달라 제외합니다. 로그인 JWT와 그 응답의 Content-Length는 발급 시각에
 따라 달라 제외합니다. 선택한 응답 헤더는 같은 이름의 모든 값을 순서대로 보존합니다.
 별도의 브리지 테스트가 두 개의 Set-Cookie를 보내는 앱으로 중복 헤더를 검증합니다.
+
+## DAG 파라미터와 Provider 메타데이터 검증
+
+Rust가 DAG의 `Param`과 설치된 Provider 메타데이터의 JSON Schema 검증을 담당합니다.
+Python 경계에서 검증용 JSON 값을 만들고, 검증에 성공하면 원래 Python 객체를 사용합니다.
+Draft 4, 6, 7, 2019-09, 2020-12를 지원하며 `$schema`가 없으면 2020-12를 적용합니다.
+Draft 3은 지원하지 않습니다. 스키마 내부 참조를 해석하며 외부 URL이나 파일을 자동으로 읽지 않습니다.
+
+`Param.resolve()`는 기본 Airflow 환경과 같이 날짜, 시간, 이메일, IP 주소, 국제화 도메인,
+정규식, 기간, UUID 형식을 검사합니다. `date-time` 등 선택적 검사기가 없는 형식은 주석으로 취급합니다.
+값이 스키마에 맞지 않으면 `ParamValidationError`가 발생합니다.
+`suppress_exception=True`이면 기존 값을 유지하고 `None`을 반환합니다.
+JSON으로 직렬화할 수 없는 입력의 `ParamValidationError`와 잘못된 스키마 또는
+해석할 수 없는 참조의 `ValueError`는 이 옵션으로 억제할 수 없습니다.
+
+Provider 탐색에서는 설치된 Airflow의 메타데이터 스키마를 사용하고 별도의 형식 검사를 하지 않습니다.
+메타데이터가 유효하지 않으면 경고를 남기고 해당 Provider를 건너뜁니다.

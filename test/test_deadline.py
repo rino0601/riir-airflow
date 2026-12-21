@@ -41,17 +41,22 @@ def test_deadline_contract(tmp_path, startup):
             sys.executable,
             "-c",
             """
+import copy
 import pickle
 import sys
+import weakref
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pendulum
 import pytest
-from attrs.exceptions import FrozenInstanceError
 
 mode = sys.argv[1]
+if mode in ("upstream", "cached-dag"):
+    from attrs.exceptions import FrozenInstanceError
+else:
+    from dataclasses import FrozenInstanceError
 if mode in ("cached-sdk", "cached-dag"):
     from airflow.sdk import DeadlineAlert as upstream_alert
     from airflow.sdk.definitions import deadline as upstream_deadline
@@ -126,6 +131,18 @@ with pytest.raises(ValueError, match="must inherit"):
     deadline_reference(int)
 
 interval = VariableInterval("test_deadline_seconds")
+same_interval = VariableInterval(key=interval.key)
+assert same_interval == interval and hash(same_interval) == hash(interval)
+assert interval != VariableInterval("other")
+assert repr(interval) == "VariableInterval(key='test_deadline_seconds')"
+assert not hasattr(interval, "__dict__")
+assert weakref.ref(interval)() is interval
+assert copy.copy(interval) == copy.deepcopy(interval) == interval
+assert interval.__getstate__() == {"key": interval.key}
+with pytest.raises(TypeError):
+    VariableInterval()
+with pytest.raises(FrozenInstanceError):
+    del interval.key
 assert pickle.loads(pickle.dumps(interval)) == interval
 with pytest.raises(FrozenInstanceError):
     interval.key = "another_key"

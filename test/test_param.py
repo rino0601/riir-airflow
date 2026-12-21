@@ -81,6 +81,10 @@ def test_parameter_contract(tmp_path, mode):
                 assert Param(inf, minimum=5).resolve() is inf
                 assert Param(-inf, minimum=0).resolve(suppress_exception=True) is None
                 assert Param(inf, type="integer").resolve(suppress_exception=True) is None
+                assert Param(1, minimum=-inf, maximum=inf).resolve() == 1
+                assert Param(-1, minimum=nan).resolve() == -1
+                assert Param(inf, exclusiveMaximum=inf).resolve(suppress_exception=True) is None
+                assert Param(1, minimum=inf).resolve(suppress_exception=True) is None
                 nested = {"Infinity": [nan, inf, -inf]}
                 assert Param(nested, properties={"Infinity": {"items": {"type": "number"}}}).resolve() is nested
                 if mode == "riir":

@@ -67,18 +67,46 @@ mod schema {
             })
     }
 
+    // Only the ordering relative to infinities matters here. The crate handles
+    // comparisons between finite numbers at their original precision.
+    fn nonfinite_number(value: &Value) -> Option<f64> {
+        match value.as_number()?.as_str() {
+            NAN => Some(f64::NAN),
+            INF => Some(f64::INFINITY),
+            NEG_INF => Some(f64::NEG_INFINITY),
+            _ => None,
+        }
+    }
+
     struct NumericRule {
+        limit: Option<f64>,
         keyword: &'static str,
         finite: jsonschema::Validator,
     }
 
     impl<'i> jsonschema::Keyword<'i> for NumericRule {
         fn is_valid(&self, instance: &'i Value) -> bool {
-            match instance.as_number().map(serde_json::Number::as_str) {
-                Some(NAN) => self.keyword != "multipleOf",
-                Some(INF) => matches!(self.keyword, "minimum" | "exclusiveMinimum"),
-                Some(NEG_INF) => matches!(self.keyword, "maximum" | "exclusiveMaximum"),
-                _ => self.finite.is_valid(instance),
+            if !instance.is_number() {
+                return true;
+            }
+            let number = nonfinite_number(instance);
+            if number.is_none() && self.limit.is_none() {
+                return self.finite.is_valid(instance);
+            }
+            if self.keyword == "multipleOf" {
+                return number.is_none() && self.limit == Some(f64::INFINITY);
+            }
+            use std::cmp::Ordering::{Equal, Greater, Less};
+            let order = number
+                .unwrap_or_default()
+                .partial_cmp(&self.limit.unwrap_or_default());
+            // Unordered comparisons with NaN do not violate Python bounds.
+            match self.keyword {
+                "minimum" => order != Some(Less),
+                "maximum" => order != Some(Greater),
+                "exclusiveMinimum" => !matches!(order, Some(Less | Equal)),
+                "exclusiveMaximum" => !matches!(order, Some(Greater | Equal)),
+                _ => unreachable!(),
             }
         }
 
@@ -99,10 +127,10 @@ mod schema {
         formats: bool,
         nonfinite: bool,
     ) -> PyResult<jsonschema::Validator> {
-        let (schema, _) = json(schema)
+        let (schema, nonfinite_schema) = json(schema)
             .map_err(|err| PyValueError::new_err(format!("Invalid JSON schema: {err}")))?;
         let mut options = jsonschema::options().should_validate_formats(formats);
-        if nonfinite {
+        if nonfinite || nonfinite_schema {
             let draft = jsonschema::Draft::default().detect(&schema);
             for keyword in [
                 "minimum",
@@ -115,21 +143,31 @@ mod schema {
                     continue;
                 }
                 options = options.with_keyword(keyword, move |parent, limit, _| {
-                    let mut rule = serde_json::json!({(keyword): limit});
-                    let finite = if draft == jsonschema::Draft::Draft4 {
-                        for (bound, flag) in [
-                            ("minimum", "exclusiveMinimum"),
-                            ("maximum", "exclusiveMaximum"),
-                        ] {
-                            if keyword == bound && parent.contains_key(flag) {
-                                rule[flag] = parent[flag].clone();
+                    // Draft 4 expresses exclusivity as a boolean sibling.
+                    let keyword = if draft == jsonschema::Draft::Draft4 {
+                        match keyword {
+                            "minimum"
+                                if parent.get("exclusiveMinimum") == Some(&Value::Bool(true)) =>
+                            {
+                                "exclusiveMinimum"
                             }
+                            "maximum"
+                                if parent.get("exclusiveMaximum") == Some(&Value::Bool(true)) =>
+                            {
+                                "exclusiveMaximum"
+                            }
+                            _ => keyword,
                         }
-                        jsonschema::draft4::new(&rule)?
                     } else {
-                        jsonschema::draft202012::new(&rule)?
+                        keyword
                     };
-                    Ok(Box::new(NumericRule { keyword, finite }))
+                    let finite =
+                        jsonschema::draft202012::new(&serde_json::json!({(keyword): limit}))?;
+                    Ok(Box::new(NumericRule {
+                        keyword,
+                        finite,
+                        limit: nonfinite_number(limit),
+                    }))
                 });
             }
         }

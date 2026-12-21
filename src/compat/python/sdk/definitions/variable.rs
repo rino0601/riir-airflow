@@ -1,7 +1,7 @@
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyIterator, PyList, PyString, PyType};
+use pyo3::types::{PyDict, PyIterator, PyList, PyString, PyTuple, PyType};
 
 use crate::python_await::{
     AsyncMethods, AsyncStep, Operation, OperationCall, later, run_async, run_sync,
@@ -607,6 +607,119 @@ fn adelete<'py>(cls: &Bound<'py, PyAny>, key: Py<PyAny>) -> PyResult<AsyncStep<'
     run_async(py, delete_key(py, key)?)
 }
 
+// SDK serde otherwise relies on attrs metadata to reconstruct the record.
+#[pyfunction]
+fn deserialize_record<'py>(
+    cls: &Bound<'py, PyType>,
+    data: &Bound<'py, PyDict>,
+    version: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let version = cls
+        .py()
+        .import("builtins")?
+        .call_method1("int", (version,))?;
+    let supported = cls
+        .getattr_opt("__version__")?
+        .unwrap_or(0_i32.into_pyobject(cls.py()).unwrap().into_any());
+    if version.gt(&supported)? {
+        return Err(PyTypeError::new_err(format!(
+            "serialized version of {} is newer than module version ({version} > {supported})",
+            cls.qualname()?
+        )));
+    }
+    cls.call((), Some(data))
+}
+
+const FIELD_NAMES: [&str; 3] = ["key", "value", "description"];
+
+#[pyfunction(signature = (instance, key, value=None, description=None))]
+fn init(
+    instance: &Bound<'_, PyAny>,
+    key: &Bound<'_, PyAny>,
+    value: Option<&Bound<'_, PyAny>>,
+    description: Option<&Bound<'_, PyAny>>,
+) -> PyResult<()> {
+    instance.setattr("key", key)?;
+    instance.setattr("value", value)?;
+    instance.setattr("description", description)
+}
+
+#[pyfunction]
+fn variable_repr<'py>(instance: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let name: String = instance.get_type().getattr("__qualname__")?.extract()?;
+    PyString::new(
+        instance.py(),
+        "{1}(key={0.key!r}, value={0.value!r}, description={0.description!r})",
+    )
+    .call_method1(
+        "format",
+        (instance, name.rsplit(">.").next().unwrap_or(&name)),
+    )
+}
+
+#[pyfunction]
+fn equal<'py>(
+    instance: &Bound<'py, PyAny>,
+    other: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if !instance.get_type().is(other.get_type()) {
+        return Ok(instance.py().NotImplemented().into_bound(instance.py()));
+    }
+    for field in ["key", "value"] {
+        let result = instance
+            .getattr(field)?
+            .rich_compare(other.getattr(field)?, pyo3::basic::CompareOp::Eq)?;
+        if !result.is_truthy()? {
+            return Ok(result);
+        }
+    }
+    instance
+        .getattr("description")?
+        .rich_compare(other.getattr("description")?, pyo3::basic::CompareOp::Eq)
+}
+
+#[pyfunction]
+fn getstate<'py>(instance: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    let state = PyDict::new(instance.py());
+    for field in FIELD_NAMES {
+        state.set_item(field, instance.getattr(field)?)?;
+    }
+    Ok(state)
+}
+
+#[pyfunction]
+fn setstate(instance: &Bound<'_, PyAny>, state: &Bound<'_, PyAny>) -> PyResult<()> {
+    let setattr = instance
+        .py()
+        .import("builtins")?
+        .getattr("object")?
+        .getattr("__setattr__")?;
+    if let Ok(values) = state.cast::<PyTuple>() {
+        for (field, value) in FIELD_NAMES.into_iter().zip(values.iter()) {
+            setattr.call1((instance, field, value))?;
+        }
+    } else {
+        for field in FIELD_NAMES {
+            if state.contains(field)? {
+                setattr.call1((instance, field, state.get_item(field)?))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[pyfunction(signature = (instance, **changes))]
+fn replace<'py>(
+    instance: &Bound<'py, PyAny>,
+    changes: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let state = getstate(instance)?;
+    if let Some(changes) = changes {
+        state.update(changes.as_mapping())?;
+    }
+    instance.get_type().call((), Some(&state))
+}
+
 fn set_lookup_signature(function: &Bound<'_, PyAny>, method: &Bound<'_, PyAny>) -> PyResult<()> {
     let py = function.py();
     let signature = py
@@ -645,10 +758,53 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     annotations.set_item("key", "str")?;
     annotations.set_item("value", "Any | None")?;
     annotations.set_item("description", "str | None")?;
-    namespace.set_item("__annotations__", annotations)?;
-    namespace.set_item("value", py.None())?;
-    namespace.set_item("description", py.None())?;
+    namespace.set_item("__annotations__", &annotations)?;
+    namespace.set_item("__slots__", ("key", "value", "description", "__weakref__"))?;
+    namespace.set_item("__match_args__", PyTuple::new(py, FIELD_NAMES)?)?;
+    let partialmethod = py.import("functools")?.getattr("partialmethod")?;
+    // Preserve the annotated signature for providers inspecting Variable.
+    let init = py
+        .import("functools")?
+        .call_method1("partial", (wrap_pyfunction!(init, module)?,))?;
+    let inspect = py.import("inspect")?;
+    let parameter = inspect.getattr("Parameter")?;
+    let kind = parameter.getattr("POSITIONAL_OR_KEYWORD")?;
+    let parameters = PyList::empty(py);
+    parameters.append(parameter.call1(("self", &kind))?)?;
+    for (name, annotation) in annotations.iter() {
+        let options = PyDict::new(py);
+        options.set_item("annotation", annotation)?;
+        if !name.eq("key")? {
+            options.set_item("default", py.None())?;
+        }
+        parameters.append(parameter.call((name, &kind), Some(&options))?)?;
+    }
+    let options = PyDict::new(py);
+    options.set_item("return_annotation", py.None())?;
+    init.setattr(
+        "__signature__",
+        inspect.call_method("Signature", (parameters,), Some(&options))?,
+    )?;
+    namespace.set_item("__init__", partialmethod.call1((init,))?)?;
+    for (name, function) in [
+        ("__eq__", wrap_pyfunction!(equal, module)?),
+        ("__getstate__", wrap_pyfunction!(getstate, module)?),
+        ("serialize", wrap_pyfunction!(getstate, module)?),
+        ("__setstate__", wrap_pyfunction!(setstate, module)?),
+        ("__replace__", wrap_pyfunction!(replace, module)?),
+    ] {
+        namespace.set_item(name, partialmethod.call1((function,))?)?;
+    }
+    let recursive_repr = py.import("reprlib")?.call_method0("recursive_repr")?;
+    namespace.set_item(
+        "__repr__",
+        recursive_repr.call1((wrap_pyfunction!(variable_repr, module)?,))?,
+    )?;
     let classmethod = py.import("builtins")?.getattr("classmethod")?;
+    namespace.set_item(
+        "deserialize",
+        classmethod.call1((wrap_pyfunction!(deserialize_record, module)?,))?,
+    )?;
     let asynchronous = AsyncMethods::new(py, MODULE_PATH, "Variable")?;
     let get = wrap_pyfunction!(get, module)?;
     let get_method = py.import("functools")?.call_method1("partial", (&get,))?;
@@ -683,7 +839,6 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     let class = py.get_type::<PyType>().call1(("Variable", (), namespace))?;
     module.setattr("Any", py.import("typing")?.getattr("Any")?)?;
-    let class = py.import("attrs")?.call_method1("define", (class,))?;
     module.setattr("Variable", class)?;
     Ok(())
 }

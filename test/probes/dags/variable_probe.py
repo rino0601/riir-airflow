@@ -1,9 +1,11 @@
 import asyncio
+import copy
 import inspect
 import logging
 import multiprocessing
 import os
 import pickle
+import weakref
 from unittest import TestCase
 
 import pytest
@@ -39,9 +41,48 @@ KEY = PREFIX + "key"
 with DAG("variable_probe", schedule=None) as dag:
 
     def verify_variable():
+        from airflow.sdk.serde import deserialize, serialize
+
         assert Variable is ModuleVariable is ProviderVariable
+        assert str(inspect.signature(Variable)) == (
+            "(key: 'str', value: 'Any | None' = None, description: 'str | None' = None) -> None"
+        )
+        with pytest.raises(TypeError):
+            Variable()
+        blank = Variable(key="example")
+        assert repr(blank) == "Variable(key='example', value=None, description=None)"
+        assert weakref.ref(blank)() is blank
+        with pytest.raises(AttributeError):
+            blank.extra = True
+        with pytest.raises(TypeError):
+            hash(blank)
+        blank.value = blank
+        assert repr(blank) == "Variable(key='example', value=..., description=None)"
+
+        class CustomVariable(Variable):
+            pass
+
+        child = CustomVariable("example", {"id": 1})
+        assert child != Variable("example", {"id": 1})
+        assert (
+            repr(child)
+            == "CustomVariable(key='example', value={'id': 1}, description=None)"
+        )
+        assert copy.replace(child, description="changed") == CustomVariable(
+            "example", {"id": 1}, "changed"
+        )
+        assert child.description is None
         record = Variable(KEY, "initial", "description")
         assert pickle.loads(pickle.dumps(record)) == record
+        payload = serialize(record)
+        assert payload == {
+            "__classname__": "airflow.sdk.definitions.variable.Variable",
+            "__version__": 0,
+            "__data__": {"key": KEY, "value": "initial", "description": "description"},
+        }
+        assert deserialize(payload) == record
+        with pytest.raises(TypeError):
+            deserialize({**payload, "__version__": 1})
         assert (record.key, record.value, record.description) == (
             KEY,
             "initial",

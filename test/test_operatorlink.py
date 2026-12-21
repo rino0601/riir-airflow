@@ -11,10 +11,12 @@ def test_operator_link_contract(startup):
             sys.executable,
             "-c",
             """
+import copy
 import importlib
 import pickle
 import sys
 import warnings
+import weakref
 from inspect import Parameter, signature
 
 import attrs
@@ -96,6 +98,33 @@ assert CustomKeyLink(link.prefix).xcom_key == "custom_key"
 provider_link, = operator.operator_extra_links
 assert isinstance(provider_link, BaseOperatorLink)
 assert type(provider_link) is TriggerDagRunLink
+assert not signature(TriggerDagRunLink).parameters
+assert repr(provider_link) == "TriggerDagRunLink()"
+assert provider_link == TriggerDagRunLink()
+assert copy.replace(provider_link) == provider_link
+provider_link.transient = True
+restored = pickle.loads(pickle.dumps(provider_link))
+assert restored == provider_link and not hasattr(restored, "transient")
+
+class SlottedLink(BaseOperatorLink):
+    __slots__ = ()
+    name = "Report"
+
+    def get_link(self, operator, *, ti_key):
+        return "https://example.test/report"
+
+slotted = SlottedLink()
+assert weakref.ref(slotted)() is slotted
+assert not hasattr(slotted, "__dict__")
+assert slotted != provider_link
+for invalid in (lambda: hash(slotted), lambda: SlottedLink("x"), lambda: SlottedLink(name="x")):
+    try:
+        invalid()
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("Expected TypeError")
+
 assert provider_link.name == "Triggered DAG"
 assert provider_link.xcom_key == "_link_TriggerDagRunLink"
 """,

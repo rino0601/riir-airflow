@@ -15,6 +15,92 @@ pub(crate) mod triggers;
 pub(crate) mod utils;
 pub(crate) use registration::airflow_module_replacements;
 
+mod schema {
+    use pyo3::{exceptions::PyValueError, prelude::*};
+    use serde_json::Value;
+
+    // Match Param._check_json and retain the original object for resolution.
+    fn json(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+        let encoded = value.py().import("json")?.call_method1("dumps", (value,))?;
+        serde_json::from_str(encoded.extract()?)
+            .map_err(|err| PyValueError::new_err(err.to_string()))
+    }
+
+    pub(super) fn compile(
+        schema: &Bound<'_, PyAny>,
+        formats: bool,
+    ) -> PyResult<jsonschema::Validator> {
+        let schema = json(schema)
+            .map_err(|err| PyValueError::new_err(format!("Invalid JSON schema: {err}")))?;
+        let mut options = jsonschema::options().should_validate_formats(formats);
+        if formats {
+            // Param uses the same format checker for all schema drafts.
+            let draft = jsonschema::Draft::default().detect(&schema);
+            for name in ["uuid", "duration", "idn-hostname"] {
+                if !options.is_known_format(draft, name) {
+                    let checker = jsonschema::draft202012::options()
+                        .should_validate_formats(true)
+                        .build(&serde_json::json!({"format": name}))
+                        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+                    options = options.with_format(name, move |s| checker.is_valid(&Value::from(s)));
+                }
+            }
+            // Optional checkers absent in Airflow's environment remain annotations.
+            for name in [
+                "date-time",
+                "hostname",
+                "iri",
+                "iri-reference",
+                "json-pointer",
+                "relative-json-pointer",
+                "uri",
+                "uri-reference",
+                "uri-template",
+            ] {
+                options = options.with_format(name, |_| true);
+            }
+            for name in ["email", "idn-email"] {
+                options = options.with_format(name, |s| s.contains('@'));
+            }
+            options = options
+                .with_format("time", |s| {
+                    Python::attach(|py| {
+                        py.import("datetime")
+                            .and_then(|m| {
+                                m.getattr("datetime")?
+                                    .call_method1("strptime", (s, "%H:%M:%S"))
+                            })
+                            .is_ok()
+                    })
+                })
+                .with_format("regex", |s| {
+                    Python::attach(|py| {
+                        py.import("re")
+                            .and_then(|m| m.call_method1("compile", (s,)))
+                            .is_ok()
+                    })
+                });
+        }
+        options
+            .build(&schema)
+            .map_err(|err| PyValueError::new_err(format!("Invalid JSON schema: {err}")))
+    }
+
+    pub(super) fn violation(
+        validator: &jsonschema::Validator,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<String>> {
+        let instance = json(value)?;
+        Ok(validator.validate(&instance).err().map(|err| {
+            format!(
+                "{err} (schema {}, instance {})",
+                err.schema_path(),
+                err.instance_path()
+            )
+        }))
+    }
+}
+
 pub(crate) mod providers_discovery {
     use pyo3::{
         exceptions::{PyException, PyValueError},
@@ -106,7 +192,9 @@ pub(crate) mod providers_discovery {
         let log = py
             .import("logging")?
             .call_method1("getLogger", (module.name()?,))?;
-        let validation_error = py.import("jsonschema")?.getattr("ValidationError")?;
+        // Read only the installed schema from the manager's validator.
+        let validator =
+            super::schema::compile(&provider_schema_validator.getattr("schema")?, false)?;
         let filter = PyDict::new(py);
         filter.set_item("group", "apache_airflow_provider")?;
         // Keep distribution order, including duplicate installations on sys.path.
@@ -152,17 +240,20 @@ pub(crate) mod providers_discovery {
                     }
                 }
                 let info = entry.call_method0("load")?.call0()?;
-                if let Err(err) = provider_schema_validator.call_method1("validate", (&info,)) {
-                    if !err.matches(py, &validation_error)? {
-                        return Err(err);
+                let violation = match super::schema::violation(&validator, &info) {
+                    Ok(result) => result,
+                    Err(err)
+                        if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py)
+                            || err.is_instance_of::<PyValueError>(py) =>
+                    {
+                        Some(err.to_string())
                     }
+                    Err(err) => return Err(err),
+                };
+                if let Some(err) = violation {
                     log.call_method1(
                         "warning",
-                        (
-                            "Skipping provider %s with invalid metadata: %s",
-                            &name,
-                            err.value(py),
-                        ),
+                        ("Skipping provider %s with invalid metadata: %s", &name, err),
                     )?;
                     continue;
                 }

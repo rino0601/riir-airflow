@@ -196,20 +196,12 @@ fn resolve_param_impl<'py>(
         };
     }
 
-    let schema = py.import("jsonschema")?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("format_checker", schema.getattr("FormatChecker")?.call0()?)?;
-    if let Err(error) = schema
-        .getattr("validate")?
-        .call((&final_value, param.getattr("schema")?), Some(&kwargs))
-    {
-        if !error.matches(py, schema.getattr("ValidationError")?)? {
-            return Err(error);
-        }
+    let validator = crate::compat::python::schema::compile(&param.getattr("schema")?, true)?;
+    if let Some(error) = crate::compat::python::schema::violation(&validator, &final_value)? {
         if suppress.is_truthy()? {
             return Ok(py.None().into_bound(py));
         }
-        return Err(validation_error(py, (error.value(py),))?);
+        return Err(validation_error(py, (error,))?);
     }
     param.setattr("value", &final_value)?;
     Ok(final_value)

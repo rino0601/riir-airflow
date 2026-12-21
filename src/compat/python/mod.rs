@@ -22,56 +22,69 @@ mod schema {
     // Python's JSON encoder accepts non-finite floats. Represent them only in the
     // validation copy by non-integral decimals longer than any float repr. Neither
     // Python integers nor finite floats can produce these tokens via json.dumps.
-    const NAN: &str = "0.100000000000000000000000000001";
+    const NAN_PREFIX: &str = "0.100000000000000000000000000001";
     const INF: &str = "0.100000000000000000000000000002";
     const NEG_INF: &str = "-0.100000000000000000000000000002";
 
-    fn json(value: &Bound<'_, PyAny>) -> PyResult<(Value, bool)> {
-        let encoded = value.py().import("json")?.call_method1("dumps", (value,))?;
-        let text: &str = encoded.extract()?;
-        serde_json::from_str(text)
-            .map(|v| (v, false))
-            .or_else(|err| {
-                // Rewrite only bare tokens, leaving quoted keys and strings intact.
-                let mut normalized = String::new();
-                let mut quoted = false;
-                let mut chars = text.chars().peekable();
-                while let Some(c) = chars.next() {
-                    match c {
-                        '"' => quoted = !quoted,
-                        '\\' if quoted => {
-                            normalized.push(c);
-                            normalized.extend(chars.next());
-                            continue;
-                        }
-                        'N' | 'I' | '-' if !quoted => {
-                            let mut token = String::from(c);
-                            while chars.peek().is_some_and(char::is_ascii_alphabetic) {
-                                token.extend(chars.next());
-                            }
-                            normalized.push_str(match token.as_str() {
-                                "NaN" => NAN,
-                                "Infinity" => INF,
-                                "-Infinity" => NEG_INF,
-                                _ => &token,
-                            });
-                            continue;
-                        }
-                        _ => {}
-                    }
-                    normalized.push(c);
+    // A single conversion spans both Param schema and instance. Python's
+    // container equality recognizes repeated references to the same NaN.
+    #[derive(Default)]
+    struct Conversion {
+        nan_ids: std::collections::HashMap<usize, usize>,
+        nonfinite: bool,
+    }
+
+    impl Conversion {
+        fn json(&mut self, value: &Bound<'_, PyAny>) -> PyResult<Value> {
+            use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+            let dumps = value.py().import("json")?.getattr("dumps")?;
+            let encoded = dumps.call1((value,))?;
+            let text: &str = encoded.extract()?;
+            let err = match serde_json::from_str(text) {
+                Ok(v) => return Ok(v),
+                Err(err) => err,
+            };
+            // Walk only containers rejected by serde_json. This keeps object
+            // identity available without interpreting strings as numeric tokens.
+            if let Ok(dict) = value.cast::<PyDict>() {
+                let mut result = serde_json::Map::new();
+                for (key, item) in dict.iter() {
+                    let name = if key.is_instance_of::<PyString>() {
+                        key.extract::<String>()?
+                    } else {
+                        dumps.call1((key,))?.extract::<String>()?
+                    };
+                    result.insert(name, self.json(&item)?);
                 }
-                serde_json::from_str(&normalized)
-                    .map(|v| (v, true))
-                    .map_err(|_| PyValueError::new_err(err.to_string()))
-            })
+                return Ok(Value::Object(result));
+            }
+            if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+                return value
+                    .try_iter()?
+                    .map(|item| self.json(&item?))
+                    .collect::<PyResult<_>>()
+                    .map(Value::Array);
+            }
+            let token = match text {
+                "NaN" => {
+                    let next = self.nan_ids.len();
+                    let id = self.nan_ids.entry(value.as_ptr() as usize).or_insert(next);
+                    format!("{NAN_PREFIX}{id}1")
+                }
+                "Infinity" => INF.to_owned(),
+                "-Infinity" => NEG_INF.to_owned(),
+                _ => return Err(PyValueError::new_err(err.to_string())),
+            };
+            self.nonfinite = true;
+            serde_json::from_str(&token).map_err(|err| PyValueError::new_err(err.to_string()))
+        }
     }
 
     // Only the ordering relative to infinities matters here. The crate handles
     // comparisons between finite numbers at their original precision.
     fn nonfinite_number(value: &Value) -> Option<f64> {
         match value.as_number()?.as_str() {
-            NAN => Some(f64::NAN),
+            text if text.starts_with(NAN_PREFIX) => Some(f64::NAN),
             INF => Some(f64::INFINITY),
             NEG_INF => Some(f64::NEG_INFINITY),
             _ => None,
@@ -122,15 +135,20 @@ mod schema {
         }
     }
 
-    pub(super) fn compile(
+    pub(super) fn provider_validator(schema: &Bound<'_, PyAny>) -> PyResult<jsonschema::Validator> {
+        compile(schema, false, &mut Conversion::default())
+    }
+
+    fn compile(
         schema: &Bound<'_, PyAny>,
         formats: bool,
-        nonfinite: bool,
+        conversion: &mut Conversion,
     ) -> PyResult<jsonschema::Validator> {
-        let (schema, nonfinite_schema) = json(schema)
+        let schema = conversion
+            .json(schema)
             .map_err(|err| PyValueError::new_err(format!("Invalid JSON schema: {err}")))?;
         let mut options = jsonschema::options().should_validate_formats(formats);
-        if nonfinite || nonfinite_schema {
+        if conversion.nonfinite {
             let draft = jsonschema::Draft::default().detect(&schema);
             for keyword in [
                 "minimum",
@@ -228,8 +246,9 @@ mod schema {
         schema: &Bound<'_, PyAny>,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<Option<String>> {
-        let (instance, nonfinite) = json(value)?;
-        let validator = compile(schema, true, nonfinite)?;
+        let mut conversion = Conversion::default();
+        let instance = conversion.json(value)?;
+        let validator = compile(schema, true, &mut conversion)?;
         Ok(violation(&validator, &instance))
     }
 
@@ -237,7 +256,7 @@ mod schema {
         validator: &jsonschema::Validator,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<Option<String>> {
-        Ok(violation(validator, &json(value)?.0))
+        Ok(violation(validator, &Conversion::default().json(value)?))
     }
 
     fn violation(validator: &jsonschema::Validator, instance: &Value) -> Option<String> {
@@ -344,7 +363,7 @@ pub(crate) mod providers_discovery {
             .call_method1("getLogger", (module.name()?,))?;
         // Read only the installed schema from the manager's validator.
         let validator =
-            super::schema::compile(&provider_schema_validator.getattr("schema")?, false, false)?;
+            super::schema::provider_validator(&provider_schema_validator.getattr("schema")?)?;
         let filter = PyDict::new(py);
         filter.set_item("group", "apache_airflow_provider")?;
         // Keep distribution order, including duplicate installations on sys.path.

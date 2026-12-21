@@ -85,6 +85,14 @@ def test_parameter_contract(tmp_path, mode):
                 assert Param(-1, minimum=nan).resolve() == -1
                 assert Param(inf, exclusiveMaximum=inf).resolve(suppress_exception=True) is None
                 assert Param(1, minimum=inf).resolve(suppress_exception=True) is None
+                for keyword in ("enum", "const"):
+                    other = float("nan")
+                    schema = {keyword: [other] if keyword == "enum" else other}
+                    assert Param(nan, schema=schema).resolve(suppress_exception=True) is None
+                    assert Param(other, schema=schema).resolve() is other
+                distinct = [nan, float("nan")]
+                assert Param(distinct, uniqueItems=True).resolve() is distinct
+                assert Param([nan, nan], uniqueItems=True).resolve(suppress_exception=True) is None
                 nested = {"Infinity": [nan, inf, -inf]}
                 assert Param(nested, properties={"Infinity": {"items": {"type": "number"}}}).resolve() is nested
                 if mode == "riir":

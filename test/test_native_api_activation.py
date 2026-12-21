@@ -1228,11 +1228,37 @@ from airflow.sdk import Connection
 from airflow.sdk.definitions import connection
 from airflow.sdk.exceptions import AirflowException, AirflowNotFoundException
 
+from airflow.sdk.serde import deserialize, serialize
+import pytest
+
+empty = ProviderConnection(conn_id="empty")
+assert repr(empty) == (
+    "Connection(conn_id='empty', conn_type=None, description=None, host=None, "
+    "schema=None, login=None, password=None, port=None, extra=None)"
+)
+for create in (
+    lambda: Connection(),
+    lambda: Connection("empty"),
+    lambda: Connection(conn_id="empty", unknown=None),
+    lambda: hash(empty),
+):
+    with pytest.raises(TypeError):
+        create()
+
 original = Connection(
     conn_id="example", conn_type="my_provider", host="https://Example.COM/a",
     login="user@domain", password="a:b", port=443, schema="a/b",
     extra='{"nested": {"number": 3}, "empty": ""}',
 )
+payload = serialize(original)
+assert payload == {
+    "__classname__": "airflow.sdk.definitions.connection.Connection",
+    "__version__": 0,
+    "__data__": {name: getattr(original, name) for name in (
+        "conn_id", "conn_type", "description", "host", "schema", "login", "password", "port", "extra"
+    )},
+}
+assert deserialize(payload) == original
 uri = original.get_uri()
 restored = Connection(conn_id="example", uri=uri)
 async def convert():
@@ -1258,6 +1284,11 @@ class ProbeConnection(Connection):
     def test_connection(self):
         return Connection.get(self.conn_id) is self, "preset"
 
+child = ProbeConnection(conn_id="example", uri=uri)
+assert child == ProbeConnection.from_uri(uri, conn_id="example")
+assert child != original
+child.description = "updated"
+assert child != ProbeConnection(conn_id="example", uri=uri)
 probe = ProbeConnection(conn_id="riir_test_connection_preset")
 test_result = Connection.test_connection(probe)
 try:

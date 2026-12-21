@@ -19,20 +19,120 @@ mod schema {
     use pyo3::{exceptions::PyValueError, prelude::*};
     use serde_json::Value;
 
-    // Match Param._check_json and retain the original object for resolution.
-    fn json(value: &Bound<'_, PyAny>) -> PyResult<Value> {
+    // Python's JSON encoder accepts non-finite floats. Represent them only in the
+    // validation copy by non-integral decimals longer than any float repr. Neither
+    // Python integers nor finite floats can produce these tokens via json.dumps.
+    const NAN: &str = "0.100000000000000000000000000001";
+    const INF: &str = "0.100000000000000000000000000002";
+    const NEG_INF: &str = "-0.100000000000000000000000000002";
+
+    fn json(value: &Bound<'_, PyAny>) -> PyResult<(Value, bool)> {
         let encoded = value.py().import("json")?.call_method1("dumps", (value,))?;
-        serde_json::from_str(encoded.extract()?)
-            .map_err(|err| PyValueError::new_err(err.to_string()))
+        let text: &str = encoded.extract()?;
+        serde_json::from_str(text)
+            .map(|v| (v, false))
+            .or_else(|err| {
+                // Rewrite only bare tokens, leaving quoted keys and strings intact.
+                let mut normalized = String::new();
+                let mut quoted = false;
+                let mut chars = text.chars().peekable();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => quoted = !quoted,
+                        '\\' if quoted => {
+                            normalized.push(c);
+                            normalized.extend(chars.next());
+                            continue;
+                        }
+                        'N' | 'I' | '-' if !quoted => {
+                            let mut token = String::from(c);
+                            while chars.peek().is_some_and(char::is_ascii_alphabetic) {
+                                token.extend(chars.next());
+                            }
+                            normalized.push_str(match token.as_str() {
+                                "NaN" => NAN,
+                                "Infinity" => INF,
+                                "-Infinity" => NEG_INF,
+                                _ => &token,
+                            });
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    normalized.push(c);
+                }
+                serde_json::from_str(&normalized)
+                    .map(|v| (v, true))
+                    .map_err(|_| PyValueError::new_err(err.to_string()))
+            })
+    }
+
+    struct NumericRule {
+        keyword: &'static str,
+        finite: jsonschema::Validator,
+    }
+
+    impl<'i> jsonschema::Keyword<'i> for NumericRule {
+        fn is_valid(&self, instance: &'i Value) -> bool {
+            match instance.as_number().map(serde_json::Number::as_str) {
+                Some(NAN) => self.keyword != "multipleOf",
+                Some(INF) => matches!(self.keyword, "minimum" | "exclusiveMinimum"),
+                Some(NEG_INF) => matches!(self.keyword, "maximum" | "exclusiveMaximum"),
+                _ => self.finite.is_valid(instance),
+            }
+        }
+
+        fn validate(&self, instance: &'i Value) -> Result<(), jsonschema::ValidationError<'i>> {
+            if self.is_valid(instance) {
+                Ok(())
+            } else {
+                Err(jsonschema::ValidationError::custom(format!(
+                    "failed {}",
+                    self.keyword
+                )))
+            }
+        }
     }
 
     pub(super) fn compile(
         schema: &Bound<'_, PyAny>,
         formats: bool,
+        nonfinite: bool,
     ) -> PyResult<jsonschema::Validator> {
-        let schema = json(schema)
+        let (schema, _) = json(schema)
             .map_err(|err| PyValueError::new_err(format!("Invalid JSON schema: {err}")))?;
         let mut options = jsonschema::options().should_validate_formats(formats);
+        if nonfinite {
+            let draft = jsonschema::Draft::default().detect(&schema);
+            for keyword in [
+                "minimum",
+                "maximum",
+                "exclusiveMinimum",
+                "exclusiveMaximum",
+                "multipleOf",
+            ] {
+                if draft == jsonschema::Draft::Draft4 && keyword.starts_with("exclusive") {
+                    continue;
+                }
+                options = options.with_keyword(keyword, move |parent, limit, _| {
+                    let mut rule = serde_json::json!({(keyword): limit});
+                    let finite = if draft == jsonschema::Draft::Draft4 {
+                        for (bound, flag) in [
+                            ("minimum", "exclusiveMinimum"),
+                            ("maximum", "exclusiveMaximum"),
+                        ] {
+                            if keyword == bound && parent.contains_key(flag) {
+                                rule[flag] = parent[flag].clone();
+                            }
+                        }
+                        jsonschema::draft4::new(&rule)?
+                    } else {
+                        jsonschema::draft202012::new(&rule)?
+                    };
+                    Ok(Box::new(NumericRule { keyword, finite }))
+                });
+            }
+        }
         if formats {
             // Param uses the same format checker for all schema drafts.
             let draft = jsonschema::Draft::default().detect(&schema);
@@ -86,18 +186,30 @@ mod schema {
             .map_err(|err| PyValueError::new_err(format!("Invalid JSON schema: {err}")))
     }
 
-    pub(super) fn violation(
+    pub(super) fn param_violation(
+        schema: &Bound<'_, PyAny>,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<String>> {
+        let (instance, nonfinite) = json(value)?;
+        let validator = compile(schema, true, nonfinite)?;
+        Ok(violation(&validator, &instance))
+    }
+
+    pub(super) fn provider_violation(
         validator: &jsonschema::Validator,
         value: &Bound<'_, PyAny>,
     ) -> PyResult<Option<String>> {
-        let instance = json(value)?;
-        Ok(validator.validate(&instance).err().map(|err| {
+        Ok(violation(validator, &json(value)?.0))
+    }
+
+    fn violation(validator: &jsonschema::Validator, instance: &Value) -> Option<String> {
+        validator.validate(instance).err().map(|err| {
             format!(
                 "{err} (schema {}, instance {})",
                 err.schema_path(),
                 err.instance_path()
             )
-        }))
+        })
     }
 }
 
@@ -194,7 +306,7 @@ pub(crate) mod providers_discovery {
             .call_method1("getLogger", (module.name()?,))?;
         // Read only the installed schema from the manager's validator.
         let validator =
-            super::schema::compile(&provider_schema_validator.getattr("schema")?, false)?;
+            super::schema::compile(&provider_schema_validator.getattr("schema")?, false, false)?;
         let filter = PyDict::new(py);
         filter.set_item("group", "apache_airflow_provider")?;
         // Keep distribution order, including duplicate installations on sys.path.
@@ -240,7 +352,7 @@ pub(crate) mod providers_discovery {
                     }
                 }
                 let info = entry.call_method0("load")?.call0()?;
-                let violation = match super::schema::violation(&validator, &info) {
+                let violation = match super::schema::provider_violation(&validator, &info) {
                     Ok(result) => result,
                     Err(err)
                         if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py)

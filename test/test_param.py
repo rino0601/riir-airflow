@@ -76,6 +76,13 @@ def test_parameter_contract(tmp_path, mode):
                     assert Param(data, schema=schema).resolve() is data
                     with pytest.raises(ParamValidationError):
                         Param({"other": 1}, schema=schema).resolve()
+                nan, inf = float("nan"), float("inf")
+                assert Param(nan, type="number", maximum=-1).resolve() is nan
+                assert Param(inf, minimum=5).resolve() is inf
+                assert Param(-inf, minimum=0).resolve(suppress_exception=True) is None
+                assert Param(inf, type="integer").resolve(suppress_exception=True) is None
+                nested = {"Infinity": [nan, inf, -inf]}
+                assert Param(nested, properties={"Infinity": {"items": {"type": "number"}}}).resolve() is nested
                 if mode == "riir":
                     for malformed in (
                         {"type": "typo"},

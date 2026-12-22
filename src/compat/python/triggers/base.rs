@@ -180,21 +180,165 @@ fn _event_repr<'py>(event: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         .call_method1("format", (event.getattr("payload")?,))
 }
 
-fn task_end_fields<'py>(
-    event: &Bound<'py, PyAny>,
-    kwargs: &Bound<'py, PyDict>,
-) -> PyResult<(Bound<'py, PyString>, Bound<'py, PyAny>)> {
-    if kwargs.contains("payload")? {
-        return Err(PyValueError::new_err(
-            "Param 'payload' not supported for this class.",
-        ));
+#[pyfunction(name = "__eq__")]
+fn event_eq(event: &Bound<'_, PyAny>, other: &Bound<'_, PyAny>) -> PyResult<bool> {
+    Ok(event.get_type().is(other.get_type())
+        && event.getattr("__dict__")?.eq(other.getattr("__dict__")?)?)
+}
+
+#[pyfunction]
+fn event_json_default<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = value.py();
+    if value.is_instance(&py.import("datetime")?.getattr("date")?)? {
+        return value
+            .call_method0("isoformat")?
+            .call_method1("replace", ("+00:00", "Z"));
     }
-    let default = event
-        .getattr("__pydantic_fields__")?
-        .get_item("task_instance_state")?
-        .getattr("default")?;
-    let state = kwargs.call_method1("pop", ("task_instance_state", default))?;
-    Ok((state.str()?, state))
+    if value.is_instance(&py.import("uuid")?.getattr("UUID")?)? {
+        return Ok(value.str()?.into_any());
+    }
+    if value.is_instance(&py.import("enum")?.getattr("Enum")?)? {
+        return value.getattr("value");
+    }
+    Err(PyTypeError::new_err("Unsupported event JSON value"))
+}
+
+fn event_data<'py>(
+    event: &Bound<'py, PyAny>,
+    exclude_none: bool,
+    exclude_defaults: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    if event.hasattr("ser_model")? {
+        return _serialize_task_end(event);
+    }
+    let data = PyDict::new(event.py());
+    let payload = event.getattr("payload")?;
+    if !payload.is_none() || !(exclude_none || exclude_defaults) {
+        data.set_item("payload", payload)?;
+    }
+    Ok(data)
+}
+
+#[pyfunction(signature=(event, /, *,exclude_none=false,exclude_defaults=false,ensure_ascii=false,indent=None,**_options))]
+fn model_dump_json<'py>(
+    event: &Bound<'py, PyAny>,
+    exclude_none: bool,
+    exclude_defaults: bool,
+    ensure_ascii: bool,
+    indent: Option<usize>,
+    _options: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = event.py();
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("ensure_ascii", ensure_ascii)?;
+    if let Some(indent) = indent {
+        kwargs.set_item("indent", indent)?;
+    } else {
+        kwargs.set_item("separators", (",", ":"))?;
+    }
+    kwargs.set_item("default", wrap_pyfunction!(event_json_default, py)?)?;
+    let data = event_data(event, exclude_none, exclude_defaults)?;
+    py.import("json")?
+        .call_method("dumps", (data,), Some(&kwargs))
+}
+
+#[pyfunction(signature=(event, /, *,mode="python",exclude_none=false,exclude_defaults=false,**_options))]
+fn model_dump<'py>(
+    event: &Bound<'py, PyAny>,
+    mode: &str,
+    exclude_none: bool,
+    exclude_defaults: bool,
+    _options: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if mode == "json" {
+        let encoded = model_dump_json(event, exclude_none, exclude_defaults, false, None, None)?;
+        return event.py().import("json")?.call_method1("loads", (encoded,));
+    }
+    Ok(event_data(event, exclude_none, exclude_defaults)?.into_any())
+}
+
+#[pyfunction]
+fn model_validate<'py>(
+    cls: &Bound<'py, PyAny>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if value.is_instance(cls)? {
+        return Ok(value.clone());
+    }
+    let data = value
+        .cast::<PyDict>()
+        .map_err(|_| PyValueError::new_err("Expected an event dictionary"))?;
+    cls.call((), Some(data))
+}
+
+#[pyfunction]
+fn model_validate_json<'py>(
+    cls: &Bound<'py, PyAny>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    model_validate(
+        cls,
+        &cls.py().import("json")?.call_method1("loads", (value,))?,
+    )
+}
+
+// Only external consumers request these schemas. Both callbacks are the same
+// native methods used by direct Python callers.
+fn event_schema<'py>(cls: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    let py = cls.py();
+    let schema = PyDict::new(py);
+    let validator = PyDict::new(py);
+    validator.set_item("type", "no-info")?;
+    validator.set_item("function", cls.getattr("model_validate")?)?;
+    schema.set_item("type", "function-plain")?;
+    schema.set_item("function", validator)?;
+    let serializer = PyDict::new(py);
+    serializer.set_item("type", "function-plain")?;
+    serializer.set_item("function", cls.getattr("model_dump")?)?;
+    schema.set_item("serialization", serializer)?;
+    Ok(schema)
+}
+
+#[pyfunction]
+fn __get_pydantic_core_schema__<'py>(
+    cls: &Bound<'py, PyAny>,
+    _source: &Bound<'py, PyAny>,
+    _handler: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyDict>> {
+    event_schema(cls)
+}
+
+#[pyclass(frozen)]
+struct EventUnion;
+
+#[pymethods]
+impl EventUnion {
+    fn __get_pydantic_core_schema__<'py>(
+        &self,
+        source: &Bound<'py, PyAny>,
+        _handler: &Bound<'py, PyAny>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let py = source.py();
+        let schema = PyDict::new(py);
+        schema.set_item("type", "tagged-union")?;
+        schema.set_item(
+            "discriminator",
+            py.import(MODULE_PATH)?
+                .getattr("trigger_event_discriminator")?,
+        )?;
+        let choices = PyDict::new(py);
+        for cls in source.getattr("__args__")?.try_iter()? {
+            let cls = cls?;
+            let tag = attribute_or_none(&cls, "task_instance_state")?;
+            if tag.is_none() {
+                choices.set_item("_event_", event_schema(&cls)?)?;
+            } else {
+                choices.set_item(tag, event_schema(&cls)?)?;
+            }
+        }
+        schema.set_item("choices", choices)?;
+        Ok(schema)
+    }
 }
 
 #[pyfunction(name = "ser_model", text_signature = "(self)")]
@@ -440,10 +584,8 @@ fn initialize_event(
     payload: &Bound<'_, PyAny>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
-    let kwargs = kwargs.map_or_else(|| Ok(PyDict::new(event.py())), PyDictMethods::copy)?;
-    kwargs.set_item("payload", payload)?;
-    trigger_super(event, "TriggerEvent")?.call_method("__init__", (), Some(&kwargs))?;
-    Ok(())
+    let _ = kwargs;
+    event.setattr("payload", payload)
 }
 
 #[pyfunction(name = "__init__", signature = (event, /, *, xcoms=None, **kwargs))]
@@ -454,10 +596,22 @@ fn initialize_task_end(
 ) -> PyResult<()> {
     let py = event.py();
     let kwargs = kwargs.map_or_else(|| Ok(PyDict::new(py)), PyDictMethods::copy)?;
-    let (payload, state) = task_end_fields(event, &kwargs)?;
-    kwargs.set_item("payload", payload)?;
-    kwargs.set_item("task_instance_state", state)?;
-    trigger_super(event, "BaseTaskEndEvent")?.call_method("__init__", (), Some(&kwargs))?;
+    if kwargs.contains("payload")? {
+        return Err(PyValueError::new_err(
+            "Param 'payload' not supported for this class.",
+        ));
+    }
+    let state = match kwargs.get_item("task_instance_state")? {
+        Some(value) => value,
+        None => attribute_or_none(event, "task_instance_state")?,
+    };
+    let state = py
+        .import("airflow.utils.state")?
+        .getattr("TaskInstanceState")?
+        .call1((state,))?;
+    event.setattr("payload", state.str()?)?;
+    event.setattr("task_instance_state", state)?;
+    // Airflow assigns xcoms after initialization, preserving the supplied object.
     event.setattr(
         "xcoms",
         xcoms.cloned().unwrap_or_else(|| py.None().into_bound(py)),
@@ -640,7 +794,7 @@ fn register_trigger_classes(module: &Bound<'_, PyModule>) -> PyResult<()> {
 fn register_event_models(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     let typing = py.import("typing")?;
-    let pydantic = py.import("pydantic")?;
+    let classmethod = py.import("builtins")?.getattr("classmethod")?;
     let state = py
         .import("airflow.utils.state")?
         .getattr("TaskInstanceState")?;
@@ -658,19 +812,31 @@ fn register_event_models(module: &Bound<'_, PyModule>) -> PyResult<()> {
         method(wrap_pyfunction!(initialize_event, module)?)?,
     )?;
     event.set_item("__repr__", method(wrap_pyfunction!(_event_repr, module)?)?)?;
-    let trigger_event = add_class(
-        module,
-        "TriggerEvent",
-        &[pydantic.getattr("BaseModel")?],
-        &event,
-    )?;
+    for function in [
+        wrap_pyfunction!(event_eq, module)?,
+        wrap_pyfunction!(model_dump, module)?,
+        wrap_pyfunction!(model_dump_json, module)?,
+    ] {
+        event.set_item(function.getattr("__name__")?, method(function)?)?;
+    }
+    for function in [
+        wrap_pyfunction!(model_validate, module)?,
+        wrap_pyfunction!(model_validate_json, module)?,
+        wrap_pyfunction!(__get_pydantic_core_schema__, module)?,
+    ] {
+        event.set_item(
+            function.getattr("__name__")?,
+            classmethod.call1((function,))?,
+        )?;
+    }
+    let trigger_event = add_class(module, "TriggerEvent", &[], &event)?;
 
     let end_event = namespace(py, "End the deferred task without resuming it on a worker.")?;
     let annotations = PyDict::new(py);
     annotations.set_item("task_instance_state", &state)?;
     let xcoms = py
         .get_type::<PyDict>()
-        .get_item((py.get_type::<PyString>(), pydantic.getattr("JsonValue")?))?;
+        .get_item((py.get_type::<PyString>(), typing.getattr("Any")?))?;
     annotations.set_item("xcoms", typing.getattr("Optional")?.get_item(xcoms)?)?;
     end_event.set_item("__annotations__", annotations)?;
     end_event.set_item("xcoms", py.None())?;
@@ -678,27 +844,19 @@ fn register_event_models(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "__init__",
         method(wrap_pyfunction!(initialize_task_end, module)?)?,
     )?;
-    let serializer_options = PyDict::new(py);
-    serializer_options.set_item(
-        "return_type",
-        py.get_type::<PyDict>()
-            .get_item((py.get_type::<PyString>(), typing.getattr("Any")?))?,
-    )?;
-    let serializer = pydantic.call_method("model_serializer", (), Some(&serializer_options))?;
     end_event.set_item(
         "ser_model",
-        serializer.call1((method(wrap_pyfunction!(_serialize_task_end, module)?)?,))?,
+        method(wrap_pyfunction!(_serialize_task_end, module)?)?,
     )?;
     let base_end = add_class(
         module,
         "BaseTaskEndEvent",
-        &[trigger_event.clone()],
+        std::slice::from_ref(&trigger_event),
         &end_event,
     )?;
 
     let annotated = typing.getattr("Annotated")?;
-    let tag = pydantic.getattr("Tag")?;
-    let mut variants = vec![annotated.get_item((trigger_event, tag.call1(("_event_",))?))?];
+    let mut variants = vec![trigger_event];
     for (name, outcome, doc) in [
         ("TaskSuccessEvent", "SUCCESS", "End the task successfully."),
         ("TaskFailedEvent", "FAILED", "End the task with failure."),
@@ -715,14 +873,14 @@ fn register_event_models(module: &Bound<'_, PyModule>) -> PyResult<()> {
         event.set_item("__annotations__", annotations)?;
         event.set_item("task_instance_state", &default)?;
         let class = add_class(module, name, std::slice::from_ref(&base_end), &event)?;
-        variants.push(annotated.get_item((class, tag.call1((default,))?))?);
+        variants.push(class);
     }
 
     let union = typing
         .getattr("Union")?
         .get_item(PyTuple::new(py, variants)?)?;
     let discriminator = wrap_pyfunction!(trigger_event_discriminator, module)?;
-    let metadata = pydantic.call_method1("Discriminator", (&discriminator,))?;
+    let metadata = Bound::new(py, EventUnion)?;
     module.add_function(discriminator)?;
     module.add(
         "DiscrimatedTriggerEvent",

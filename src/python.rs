@@ -203,6 +203,8 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<scheduler::NativeScheduler>()?;
     m.add_function(wrap_pyfunction!(register_attempt, m)?)?;
     m.add_function(wrap_pyfunction!(register_task_group, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::task_payload::startup_pid, m)?)?;
+    m.add_function(wrap_pyfunction!(crate::task_payload::normalize_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(report_outcome, m)?)?;
     m.add_function(wrap_pyfunction!(airflow_module_replacements, m)?)?;
     Ok(())

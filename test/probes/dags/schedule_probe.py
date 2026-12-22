@@ -1,6 +1,9 @@
-from datetime import datetime
+import os
+from datetime import datetime, timedelta
 
-from airflow.sdk import DAG, task
+from airflow.sdk import DAG, ExceptionRetryPolicy, RetryAction, RetryRule, task
+
+retry = os.environ.get("PROBE_RETRY") == "1"
 
 with DAG(
     "schedule_probe",
@@ -10,9 +13,22 @@ with DAG(
     max_active_runs=1,
 ) as dag:
 
-    @task
+    @task(
+        retries=int(retry),
+        retry_policy=ExceptionRetryPolicy(
+            rules=[
+                RetryRule(
+                    exception="builtins.RuntimeError",
+                    action=RetryAction.RETRY,
+                    retry_delay=timedelta(seconds=120.25),
+                    reason="retry 요청",
+                )
+            ]
+        )
+        if retry
+        else None,
+    )
     def work():
-        import os
         import socket
 
         with socket.create_connection(
@@ -21,9 +37,11 @@ with DAG(
             conn.sendall(b"1")
             assert conn.recv(1) == b"2"
 
+        if retry:
+            raise RuntimeError("request a retry")
+
     @task
     def finish():
-        import os
         from pathlib import Path
 
         Path(os.environ["AIRFLOW_HOME"], "finished").write_text("done")

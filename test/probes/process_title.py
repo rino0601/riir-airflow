@@ -8,7 +8,6 @@ import os
 import sys
 import uuid
 from pathlib import Path
-from unittest.mock import patch
 
 from riir_airflow._bootstrap import activate
 
@@ -17,7 +16,6 @@ activate()
 from airflow.executors.base_executor import BaseExecutor
 from airflow.executors.workloads import ExecuteTask
 from airflow.executors.workloads.task import TaskInstanceDTO
-from airflow.sdk.execution_time import supervisor
 
 TI_ID = uuid.UUID("8f14e45f-ea0b-4b8c-9c2d-3d4a5f6b7c8d")
 
@@ -25,7 +23,7 @@ TI_ID = uuid.UUID("8f14e45f-ea0b-4b8c-9c2d-3d4a5f6b7c8d")
 def main(argv: list[str]) -> None:
     case, output = argv
     if case == "env":
-        os.environ["RIIR_PROCTITLE_PROBE"] = "changed"
+        os.putenv("RIIR_PROCTITLE_PROBE", "from_putenv")
     ti = TaskInstanceDTO.model_construct(
         id=TI_ID,
         task_id="title_probe",
@@ -38,7 +36,7 @@ def main(argv: list[str]) -> None:
     )
     workload = ExecuteTask.model_construct(
         token="probe-token",
-        dag_rel_path="probe.py",
+        dag_rel_path="",
         bundle_info=None,
         log_path=None,
         ti=ti,
@@ -46,20 +44,24 @@ def main(argv: list[str]) -> None:
     )
     custom = "L" * 500 if case == "custom" else None
     comm = Path("/proc/self/comm").read_bytes()
-    with patch.object(supervisor, "supervise_task", return_value=0) as supervise:
+    try:
         BaseExecutor.run_workload(
             workload,
             server="http://localhost:8080/execution/",
             subprocess_logs_to_stdout=False,
             proctitle=custom,
         )
+    except ValueError as error:
+        reason = str(error)
+    else:
+        raise AssertionError("expected real supervisor validation error")
     title = custom if custom else f"airflow supervisor: {ti.id}"
     libc = ctypes.CDLL(None)
     libc.getenv.argtypes = [ctypes.c_char_p]
     libc.getenv.restype = ctypes.c_char_p
     env_ok = libc.getenv(b"PATH") == os.environ["PATH"].encode()
     if case == "env":
-        env_ok = env_ok and libc.getenv(b"RIIR_PROCTITLE_PROBE") == b"changed"
+        env_ok = env_ok and libc.getenv(b"RIIR_PROCTITLE_PROBE") == b"from_putenv"
     Path(output).write_text(
         json.dumps(
             {
@@ -70,7 +72,7 @@ def main(argv: list[str]) -> None:
                 "comm_before": comm.decode(),
                 "comm_after": Path("/proc/self/comm").read_text(),
                 "env_ok": env_ok,
-                "supervisor_calls": supervise.call_count,
+                "error": reason,
             }
         )
     )

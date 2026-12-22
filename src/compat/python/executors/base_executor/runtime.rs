@@ -1,8 +1,10 @@
+#[cfg(target_os = "linux")]
+use std::os::unix::ffi::OsStrExt;
 use std::sync::OnceLock;
 
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyMapping, PySet, PyTuple, PyType};
+use pyo3::types::{PyBool, PyBytes, PyDict, PySet, PyTuple, PyType};
 
 use super::events::{register_adopted_tasks, register_queued_task};
 use super::{
@@ -491,10 +493,15 @@ fn relocate_environment(py: Python<'_>) -> PyResult<()> {
     if RELOCATED.get().is_some() {
         return Ok(());
     }
-    let environ = py.import("os")?.getattr("environ")?;
-    let copy = PyDict::new(py);
-    copy.update(environ.cast::<PyMapping>()?)?;
-    environ.call_method1("update", (&copy,))?;
+    let os = py.import("os")?;
+    let fsdecode = os.getattr("fsdecode")?;
+    let live = PyDict::new(py);
+    for (key, value) in std::env::vars_os() {
+        let key = fsdecode.call1((PyBytes::new(py, key.as_bytes()),))?;
+        let value = fsdecode.call1((PyBytes::new(py, value.as_bytes()),))?;
+        live.set_item(key, value)?;
+    }
+    os.getattr("environ")?.call_method1("update", (live,))?;
     RELOCATED.set(()).ok();
     Ok(())
 }

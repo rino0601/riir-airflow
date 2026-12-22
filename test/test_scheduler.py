@@ -1,4 +1,6 @@
+import json
 import os
+import pickle
 import shutil
 import socket
 import sqlite3
@@ -74,6 +76,17 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
                     assert dict(
                         db.execute("SELECT task_id,state FROM task_instance")
                     ) == {"work": "running", "finish": None}
+                    if scenario == "success":
+                        config, task_trace, run_trace = db.execute(
+                            "SELECT t.executor_config,t.context_carrier,d.context_carrier "
+                            "FROM task_instance t JOIN dag_run d USING(dag_id,run_id) "
+                            "WHERE t.task_id='finish'"
+                        ).fetchone()
+                        assert pickle.loads(config) == {}
+                        for trace in (task_trace, run_trace):
+                            carrier = json.loads(trace)
+                            assert carrier["__type"] == "dict"
+                            assert carrier["__var"]["traceparent"].startswith("00-")
                     if scenario == "conflict":
                         # An external state change wins over a late success report.
                         db.execute(

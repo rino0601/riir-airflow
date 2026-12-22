@@ -1,6 +1,7 @@
 """Airflow object conversions for the native scheduler."""
 
 import json
+import pickle
 import sys
 from datetime import timezone as dt_timezone
 from functools import cached_property
@@ -25,8 +26,6 @@ from airflow.utils.log.task_log_address import TaskLogContext, render_task_log_f
 from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
-from sqlalchemy.dialects.sqlite import dialect
-from sqlalchemy.engine import make_url
 
 from riir_airflow import _lowlevel
 from riir_airflow._dag_test import _datetime
@@ -59,21 +58,17 @@ _SCHEDULE_TYPES = frozenset(
 _TIMETABLE_MODULES = frozenset(
     {"airflow.timetables.interval", "airflow.timetables.trigger"}
 )
-_RUN_CONFIG = TI.__table__.c.executor_config.type.bind_processor(dialect())
-_RUN_CARRIER = DagRun.__table__.c.context_carrier.type.bind_processor(dialect())
-_TI_CARRIER = TI.__table__.c.context_carrier.type.bind_processor(dialect())
+# Only the default executor configuration reaches the native insert.
+_EMPTY_CONFIG = pickle.dumps({}, protocol=5)
+
+
+def _carrier_json(carrier: dict[str, str] | None) -> str:
+    # Airflow ExtendedJSON tags dictionaries, including empty trace carriers.
+    return json.dumps(None if carrier is None else {"__var": carrier, "__type": "dict"})
 
 
 def _database_path() -> Path:
-    url = make_url(conf.get("database", "sql_alchemy_conn"))
-    if (
-        url.get_backend_name() != "sqlite"
-        or not url.database
-        or url.database == ":memory:"
-        or str(url.query.get("uri", "")).lower() in {"true", "yes", "on", "1"}
-    ):
-        raise ValueError("native scheduler requires a file-backed SQLite database")
-    return Path(url.database)
+    return _lowlevel._sqlite_path(conf.get("database", "sql_alchemy_conn"), "scheduler")
 
 
 class SchedulingInputs:
@@ -238,11 +233,11 @@ class SchedulingInputs:
                         region_id=mapping["region_id"].hex,
                         dag_version_id=version.hex,
                         is_stub=bool(mapping["is_stub"]),
-                        executor_config=_RUN_CONFIG(mapping["executor_config"]),
+                        executor_config=None
+                        if mapping["executor_config"] is None
+                        else _EMPTY_CONFIG,
                         task_display_name=mapping["_task_display_property_value"],
-                        context_carrier=json.dumps(
-                            _TI_CARRIER(mapping["context_carrier"])
-                        ),
+                        context_carrier=_carrier_json(mapping["context_carrier"]),
                     )
                     tasks.append(mapping)
             run_dto = None
@@ -264,9 +259,7 @@ class SchedulingInputs:
                     "log_template_id": reference.log_template_id,
                     "created_at": _sql_datetime(reference.queued_at),
                     "updated_at": _sql_datetime(reference.queued_at),
-                    "context_carrier": json.dumps(
-                        _RUN_CARRIER(reference.context_carrier)
-                    ),
+                    "context_carrier": _carrier_json(reference.context_carrier),
                     "created_dag_version_id": version.hex,
                 }
             prepared.append(

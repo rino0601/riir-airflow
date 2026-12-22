@@ -13,6 +13,15 @@ use pyo3::types::{PyDict, PyList, PyString};
 const INVALID_MODE: &str = "Invalid parameter. Use 'prod' or 'dev'.";
 
 #[pyfunction]
+fn _sqlite_path(url: &str, caller: &str) -> PyResult<PathBuf> {
+    crate::sqlite::file_path(url).ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err(format!(
+            "native {caller} requires a file-backed SQLite database"
+        ))
+    })
+}
+
+#[pyfunction]
 fn version() -> PyResult<String> {
     Ok(env!("CARGO_PKG_VERSION").into())
 }
@@ -190,6 +199,7 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::datamodels::install(m)?;
     m.add_function(wrap_pyfunction!(crate::dag_test::_run_test_tasks, m)?)?;
     m.add_function(wrap_pyfunction!(crate::dag_test::_queue_inline_task, m)?)?;
+    m.add_function(wrap_pyfunction!(_sqlite_path, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(cli_entry, m)?)?;
     m.add_function(wrap_pyfunction!(uuid7_hex, m)?)?;

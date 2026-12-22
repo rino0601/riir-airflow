@@ -23,7 +23,6 @@ from airflow.serialization.encoders import coerce_to_core_timetable
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.utils.session import create_session
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
-from sqlalchemy.engine import make_url
 
 from riir_airflow import _lowlevel
 
@@ -36,15 +35,7 @@ def _datetime(value: str | None):
 
 
 def _database_path() -> Path:
-    url = make_url(conf.get("database", "sql_alchemy_conn"))
-    if (
-        url.get_backend_name() != "sqlite"
-        or not url.database
-        or url.database == ":memory:"
-        or str(url.query.get("uri", "")).lower() in {"true", "yes", "on", "1"}
-    ):
-        raise ValueError("native DAG.test requires a file-backed SQLite database")
-    return Path(url.database)
+    return _lowlevel._sqlite_path(conf.get("database", "sql_alchemy_conn"), "DAG.test")
 
 
 def _create_run(dag, session, run_after, logical_date, run_conf):

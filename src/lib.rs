@@ -5,6 +5,7 @@ mod dag_test;
 mod datamodels;
 mod executor;
 mod http;
+mod process_title;
 mod python;
 mod python_await;
 mod scheduler;

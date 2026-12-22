@@ -1,6 +1,8 @@
-use pyo3::exceptions::{PyAttributeError, PyImportError, PyTypeError, PyValueError};
+use std::sync::OnceLock;
+
+use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PySet, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyMapping, PySet, PyTuple, PyType};
 
 use super::events::{register_adopted_tasks, register_queued_task};
 use super::{
@@ -391,19 +393,13 @@ pub(super) fn run_workload<'py>(
         }
     };
     if py.import("sys")?.getattr("platform")?.ne("darwin")? {
-        match attr(py, "setproctitle", "setproctitle") {
-            Ok(set_title) => {
-                let title = match proctitle {
-                    Some(title) if title.is_truthy()? => title.clone(),
-                    _ => format!("airflow supervisor: {}", workload.getattr("display_name")?)
-                        .into_pyobject(py)?
-                        .into_any(),
-                };
-                set_title.call1((title,))?;
-            }
-            Err(error) if error.is_instance_of::<PyImportError>(py) => {}
-            Err(error) => return Err(error),
-        }
+        let title = match proctitle {
+            Some(title) if title.is_truthy()? => title.extract()?,
+            _ => format!("airflow supervisor: {}", workload.getattr("display_name")?),
+        };
+        #[cfg(target_os = "linux")]
+        relocate_environment(py)?;
+        let _ = crate::process_title::set_title(&title);
     }
     if let Some(server) = server {
         kwargs.set_item("server", server)?;
@@ -486,5 +482,19 @@ fn copy_fields(
     for name in names {
         kwargs.set_item(name, object.getattr(*name)?)?;
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn relocate_environment(py: Python<'_>) -> PyResult<()> {
+    static RELOCATED: OnceLock<()> = OnceLock::new();
+    if RELOCATED.get().is_some() {
+        return Ok(());
+    }
+    let environ = py.import("os")?.getattr("environ")?;
+    let copy = PyDict::new(py);
+    copy.update(environ.cast::<PyMapping>()?)?;
+    environ.call_method1("update", (&copy,))?;
+    RELOCATED.set(()).ok();
     Ok(())
 }

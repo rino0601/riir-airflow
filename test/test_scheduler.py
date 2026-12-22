@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from contextlib import closing
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ from .probes.support import execution_api, process
 
 
 @pytest.mark.parametrize(
-    "scenario", ["success", "conflict", "recover", "exhaust", "single"]
+    "scenario", ["success", "retry", "conflict", "recover", "exhaust", "single"]
 )
 def test_scheduler(tmp_path, migrated_db_factory, scenario):
     dags = tmp_path / "dags"
@@ -27,6 +28,7 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
         AIRFLOW__WORKERS__EXECUTION_API_RETRIES="1" if scenario == "single" else "2",
         AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MIN="1",
         AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MAX="1",
+        PROBE_RETRY="1" if scenario == "retry" else "0",
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__DAGS_FOLDER=str(dags),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
@@ -128,6 +130,25 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
                     assert not (tmp_path / "finished").exists()
                     return
                 deadline = time.monotonic() + 60
+                if scenario == "retry":
+                    while not (
+                        row := db.execute(
+                            "SELECT end_date,retry_reason,retry_delay_override FROM task_instance "
+                            "WHERE task_id='work' AND state='failed' AND archived_reason='retry'"
+                        ).fetchone()
+                    ):
+                        assert scheduler.poll() is None and time.monotonic() < deadline
+                    end, reason, delay = row
+                    assert (reason, delay) == ("retry 요청", 120.25)
+                    (retry_at,) = db.execute(
+                        "SELECT retry_at FROM task_instance WHERE task_id='work' AND state='up_for_retry'"
+                    ).fetchone()
+                    assert datetime.fromisoformat(retry_at) == datetime.fromisoformat(
+                        end
+                    ) + timedelta(seconds=delay)
+                    scheduler.terminate()
+                    assert scheduler.wait(timeout=30) == 0
+                    return
                 while db.execute("SELECT state FROM dag_run").fetchone() == (
                     "running",
                 ):

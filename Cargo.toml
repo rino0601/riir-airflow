@@ -33,6 +33,7 @@ command-fds = "0.3.3"
 rustix = { version = "1", features = ["fs", "process"] }
 uuid = { version = "1", features = ["v7"] }
 jsonschema = { version = "0.67", default-features = false, features = ["arbitrary-precision", "idna"] }
+speedate = "0.17"
 
 [dev-dependencies]
 tempfile = "3"

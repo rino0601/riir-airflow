@@ -10,5 +10,6 @@ mod python;
 mod python_await;
 mod scheduler;
 mod sqlite;
+mod task_payload;
 
 const HEALTH_BODY: &str = r#"{"status":"healthy"}"#;

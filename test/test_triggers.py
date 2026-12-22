@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 startup = sys.argv[1]
 if startup == "provider-first":
@@ -131,6 +131,9 @@ async def exercise():
 
 asyncio.run(exercise())
 
+class Envelope(BaseModel):
+    event: DiscrimatedTriggerEvent
+
 adapter = TypeAdapter(DiscrimatedTriggerEvent)
 plain = TriggerEvent({"key": [1]})
 assert repr(plain) == "TriggerEvent<{'key': [1]}>"
@@ -138,6 +141,11 @@ assert trigger_event_discriminator(plain) == "_event_"
 assert trigger_event_discriminator({"payload": 42}) == "_event_"
 assert trigger_event_discriminator(42) is None
 assert adapter.validate_json(adapter.dump_json(plain)) == plain
+assert TriggerEvent.model_validate_json(plain.model_dump_json()) == plain
+assert adapter.validate_python({"payload": None}) == TriggerEvent(None)
+assert Envelope(event=plain).model_dump() == {"event": {"payload": {"key": [1]}}}
+with pytest.raises(ValidationError, match="union_tag_not_found"):
+    adapter.validate_python(42)
 for cls, state in [
     (TaskSuccessEvent, TaskInstanceState.SUCCESS),
     (TaskFailedEvent, TaskInstanceState.FAILED),
@@ -153,6 +161,15 @@ for cls, state in [
         "xcoms": {"message": "done"},
     }
     assert adapter.validate_json(adapter.dump_json(event)) == event
+    assert cls.model_validate_json(event.model_dump_json()) == event
+    assert cls().model_dump()["xcoms"] is None
+    assert event.model_dump()["task_instance_state"] is event.task_instance_state
+    envelope = Envelope(event=event)
+    assert Envelope.model_validate_json(envelope.model_dump_json()) == envelope
+    assert envelope.model_dump()["event"] == event.model_dump()
+    assert adapter.validate_python(event) is event
+    with pytest.raises(ValueError):
+        cls(task_instance_state="unknown")
     with pytest.raises(ValueError, match="payload"):
         cls(payload="unexpected")
 with pytest.raises(ValidationError, match="union_tag_invalid"):

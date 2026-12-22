@@ -8,7 +8,7 @@ import random
 import sys
 import time
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from http import HTTPStatus
 from urllib.parse import urljoin
 from urllib.request import Request
@@ -17,19 +17,12 @@ from riir_airflow._bootstrap import activate
 
 activate()
 
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
-    TIEnterRunningPayload,
-    TIStateUpdate,
-)
 from airflow.configuration import conf
 from airflow.executors.workloads import ExecuteTask
 from airflow.sdk.api.client import Client, ServerResponseError
 from airflow.sdk.execution_time.supervisor import supervise_task
-from pydantic import TypeAdapter
 
 from riir_airflow import _lowlevel
-
-_OUTCOME = TypeAdapter(TIStateUpdate)
 
 
 def _sql_datetime(value):
@@ -79,13 +72,13 @@ class OutcomeClient(Client):
     def request(self, method, url, *args, retry=True, **kwargs):
         status = 0
         if method == "PATCH" and url == self.run_path:
-            startup = TIEnterRunningPayload.model_validate_json(kwargs["content"])
+            pid = _lowlevel.startup_pid(kwargs["content"])
             registered = _native_status(
                 retry,
                 _lowlevel.register_task_group,
                 self.database,
                 self.generation,
-                startup.pid,
+                pid,
             )
             if not registered:
                 status = HTTPStatus.CONFLICT
@@ -109,16 +102,7 @@ class OutcomeClient(Client):
         return response
 
     def _outcome(self, content, retry):
-        report = _OUTCOME.validate_json(content)
-        payload = report.model_dump(mode="json", exclude_unset=True)
-        end = getattr(report, "end_date", None)
-        delay = getattr(report, "retry_delay_seconds", None)
-        retry_at = None
-        if end is not None:
-            payload["end_date"] = _sql_datetime(end)
-            if delay is not None:
-                retry_at = _sql_datetime(end + timedelta(seconds=delay))
-        content = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        content, retry_at = _lowlevel.normalize_outcome(content)
         return _native_status(
             retry,
             _lowlevel.report_outcome,

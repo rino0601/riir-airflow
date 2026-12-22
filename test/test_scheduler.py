@@ -33,6 +33,15 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
     )
     database = migrated_db_factory.prepare(tmp_path, env)
+    deny_writes = scenario in ("recover", "exhaust", "single")
+    if deny_writes:
+        mode = database.stat().st_mode
+        database.chmod(0o400)
+        try:
+            if os.access(database, os.W_OK, effective_ids=True):
+                pytest.skip("Process can write to a read-only metadata database")
+        finally:
+            database.chmod(mode)
     subprocess.run(
         [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"],
         env=env,
@@ -71,10 +80,9 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
                             "UPDATE task_instance SET state='failed' WHERE task_id='work'"
                         )
                         db.commit()
-                    if scenario in ("recover", "exhaust", "single"):
+                    if deny_writes:
                         # Deny new writers without blocking the live scheduler's
                         # heartbeat on its already-open connection.
-                        mode = database.stat().st_mode
                         database.chmod(0o400)
                         try:
                             conn.sendall(b"2")

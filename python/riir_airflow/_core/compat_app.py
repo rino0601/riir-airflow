@@ -1,6 +1,7 @@
 import os
 from contextlib import asynccontextmanager
 from functools import partial
+from importlib.metadata import version
 from pathlib import Path
 
 from riir_airflow._bootstrap import activate
@@ -9,7 +10,10 @@ from starlette.applications import Starlette
 
 
 def _create_app(mount_path: str) -> Starlette:
-    activate()
+    # The replacements implement 3.4.0 internals. Later API servers can require
+    # different SDK and auth manager interfaces even in patch releases.
+    if version("apache-airflow") == "3.4.0":
+        activate()
     from airflow.api_fastapi.app import cached_app, get_auth_manager_cls
     from airflow.api_fastapi.auth.tokens import get_signing_args
     from airflow.configuration import AIRFLOW_HOME

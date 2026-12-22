@@ -59,13 +59,10 @@ fn run_serve(py: Python<'_>, mode: &OsString, port: Option<u16>) -> PyResult<()>
         write_line(&stdout(py)?, INVALID_MODE)?;
         return Ok(());
     };
-    if matches!(serve_mode, ServeMode::Prod) {
-        activate_compat(py)?;
-    }
     let port = port.unwrap_or_else(|| serve_mode.default_port());
     // Tokio and Python both receive SIGINT. Consume the pending Python signal
     // here even when there is no ASGI shutdown to re-enter the interpreter.
-    let served = py.detach(move || crate::http::serve(port, serve_mode));
+    let served = py.detach(move || crate::http::serve(port));
     match served.and_then(|()| py.check_signals()) {
         Ok(()) => Ok(()),
         Err(error) if error.is_instance_of::<PyKeyboardInterrupt>(py) => Ok(()),

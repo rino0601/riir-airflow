@@ -2184,10 +2184,14 @@ name = "riir-airflow"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
-    { name = "apache-airflow" },
     { name = "pluggy" },
     { name = "starlette" },
     { name = "wrapt" },
+]
+
+[package.optional-dependencies]
+api-server = [
+    { name = "apache-airflow" },
 ]
 
 [package.dev-dependencies]
@@ -2201,11 +2205,12 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "apache-airflow", specifier = ">=3.4" },
+    { name = "apache-airflow", marker = "extra == 'api-server'", specifier = ">=3.4" },
     { name = "pluggy", specifier = ">=1.7,<2" },
     { name = "starlette", specifier = ">=1.10.0" },
     { name = "wrapt", specifier = ">=1.16,<3" },
 ]
+provides-extras = ["api-server"]
 
 [package.metadata.requires-dev]
 dev = [

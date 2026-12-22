@@ -42,10 +42,6 @@
 ]
 "src/http.rs" = [
     "bridge . call ( request , connection )",
-    "py . import ( \"importlib.util\" )",
-    "py . import ( \"importlib.util\" ) ? . call_method1 ( \"find_spec\" , ( \"airflow\" , ) )",
-    "py . import ( \"riir_airflow._core.compat_app\" )",
-    "py . import ( \"riir_airflow._core.compat_app\" ) ? . call_method1 ( \"start_compat_runtime\" , ( AIRFLOW_MOUNT , ) )",
 ]
 "src/python.rs" = [
     "py . import ( \"airflow.cli.simple_table\" )",

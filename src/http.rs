@@ -14,7 +14,6 @@ use tokio::net::TcpListener;
 
 use crate::HEALTH_BODY;
 use crate::asgi_bridge::{AsgiBridge, ConnectionInfo};
-use crate::cli::ServeMode;
 
 const ASGI_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -28,6 +27,20 @@ fn json(status: StatusCode, body: impl Into<String>) -> Response {
         status,
         [(header::CONTENT_TYPE, "application/json")],
         body.into(),
+    )
+        .into_response()
+}
+
+fn airflow_install_guidance() -> Response {
+    let body = concat!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Airflow not installed</title></head>",
+        "<body><p>Apache Airflow is not installed. Install the API server extra:</p>",
+        "<pre><code>uv add 'riir-airflow[api-server]'</code></pre></body></html>",
+    );
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        body,
     )
         .into_response()
 }
@@ -84,26 +97,29 @@ async fn missing(
             .into_response();
     }
 
-    if let Some(bridge) = &state.bridge
-        && let Some(rest) = path.strip_prefix(AIRFLOW_MOUNT)
-        && (rest.is_empty() || rest.starts_with('/'))
-    {
-        let connection = ConnectionInfo {
-            scheme: "http".into(),
-            root_path: String::new(),
-            client: Some(client),
-            server: Some(state.address),
-        };
-        return bridge
-            .call(request, connection)
-            .await
-            .unwrap_or_else(|error| {
-                eprintln!("ASGI fallback failed: {error}");
-                error.into_response()
-            });
+    let Some(rest) = path.strip_prefix(AIRFLOW_MOUNT) else {
+        return json(StatusCode::NOT_FOUND, r#"{"detail":"Not Found"}"#);
+    };
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return json(StatusCode::NOT_FOUND, r#"{"detail":"Not Found"}"#);
     }
 
-    json(StatusCode::NOT_FOUND, r#"{"detail":"Not Found"}"#)
+    let Some(bridge) = &state.bridge else {
+        return airflow_install_guidance();
+    };
+    let connection = ConnectionInfo {
+        scheme: "http".into(),
+        root_path: String::new(),
+        client: Some(client),
+        server: Some(state.address),
+    };
+    bridge
+        .call(request, connection)
+        .await
+        .unwrap_or_else(|error| {
+            eprintln!("ASGI fallback failed: {error}");
+            error.into_response()
+        })
 }
 
 #[cfg(unix)]
@@ -131,10 +147,7 @@ pub(crate) async fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
 
 const AIRFLOW_MOUNT: &str = "/airflow";
 
-fn start_bridge(mode: ServeMode) -> PyResult<Option<AsgiBridge>> {
-    if matches!(mode, ServeMode::Dev) {
-        return Ok(None);
-    }
+fn start_bridge() -> PyResult<Option<AsgiBridge>> {
     Python::attach(|py| {
         let airflow = py
             .import("importlib.util")?
@@ -153,7 +166,7 @@ fn start_bridge(mode: ServeMode) -> PyResult<Option<AsgiBridge>> {
     })
 }
 
-async fn run(port: u16, mode: ServeMode) -> PyResult<()> {
+async fn run(port: u16) -> PyResult<()> {
     let endpoint = (Ipv4Addr::LOCALHOST, port);
     let listener = TcpListener::bind(endpoint).await.map_err(|error| {
         io::Error::new(
@@ -165,7 +178,7 @@ async fn run(port: u16, mode: ServeMode) -> PyResult<()> {
     let shutdown = shutdown_signal().await?;
     let state = Arc::new(ServerState {
         address,
-        bridge: start_bridge(mode)?,
+        bridge: start_bridge()?,
     });
     let router = router(state.clone());
 
@@ -197,9 +210,9 @@ fn router(state: Arc<ServerState>) -> Router {
         .with_state(state)
 }
 
-pub fn serve(port: u16, mode: ServeMode) -> PyResult<()> {
+pub fn serve(port: u16) -> PyResult<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(run(port, mode))
+        .block_on(run(port))
 }

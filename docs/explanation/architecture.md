@@ -1,13 +1,14 @@
 # 현재 아키텍처
 
 `riir-airflow serve`는 PyO3를 통해 Rust Axum 리스너를 시작합니다. Axum은
-`prod` 모드에서 `/airflow`와 그 하위 경로만 같은 프로세스의 ASGI 앱에 전달합니다.
-Apache Airflow가 UI, API, 인증과 API 문서를 관리합니다.
+`/health` 같은 네이티브 경로를 먼저 처리하고, Apache Airflow 배포 패키지가
+설치되어 있으면 `/airflow`와 그 하위 경로를 같은 프로세스의 ASGI 앱에 전달합니다.
+Airflow가 설치되어 있지 않으면 해당 fallback 요청에 설치 안내 503 응답을 반환합니다.
 
 ```text
 riir-airflow serve → PyO3 → Axum
                              ├─ /health, 메서드 오류, 리디렉션 → Rust
-                             └─ /airflow (prod) → PyO3 → ASGI 브리지 → Airflow
+                             └─ /airflow (Airflow 설치 시) → PyO3 → ASGI 브리지 → Airflow
 ```
 
 ## CLI에서 서버 시작까지
@@ -24,16 +25,15 @@ riir-airflow serve → PyO3 → Axum
 - `scheduler-status`는 기존 Airflow SQLite 메타데이터를 Rust에서 읽어 상태
   건수를 JSON으로 출력합니다.
 
-| 모드 | 기본 포트 | HTTP 라우팅 |
-| --- | --- | --- |
-| `dev` | 8080 | riir 라우트만 등록 |
-| `prod` | 80 | riir 라우트와 `/airflow` 마운트 등록 |
+| 모드 | 기본 포트 |
+| --- | --- |
+| `dev` | 8080 |
+| `prod` | 80 |
 
-`--mode`는 이 표와 같은 배포 프로필만 선택하며 다른 서버 구현을 선택하지 않습니다.
-예를 들어 초기화된 Airflow 환경에서 `riir-airflow --mode prod serve`를 실행하면
-지정된 포트에서 시작하고 `/airflow`를 마운트합니다. `serve --port PORT`로 포트를
-지정할 수 있습니다. 환경 변수 목록은
-[CLI와 설정](../reference/cli-and-configuration.md)을 참고하세요.
+`--mode`는 기본 포트 같은 배포 프로필만 선택하며 다른 서버 구현을 선택하지 않습니다.
+`serve`는 모드와 무관하게 Axum 서버를 시작하고, Apache Airflow 배포 패키지가 설치되어 있으면
+`/airflow` fallback을 활성화합니다. `serve --port PORT`로 포트를 지정할 수 있습니다.
+환경 변수 목록은 [CLI와 설정](../reference/cli-and-configuration.md)을 참고하세요.
 
 ## Airflow Python API
 
@@ -83,7 +83,8 @@ Axum은 루프백 주소에서 HTTP/1 요청을 받습니다. Maturin이 빌드�
 | 경로 | 처리 |
 | --- | --- |
 | `GET /health` | Rust가 JSON 본문 `{"status":"healthy"}`, 상태 코드 200, 미디어 타입을 반환합니다. Airflow나 DB 상태를 조회하지 않습니다. |
-| `/airflow/docs`, `/airflow/openapi.json` | `prod`에서 Airflow가 API 문서와 스키마를 제공합니다. |
+| `/airflow/*` | Airflow가 설치되어 있으면 ASGI 브리지로 전달됩니다. 미설치 상태면 503과 설치 안내 HTML을 반환합니다. |
+| `/airflow/docs`, `/airflow/openapi.json` | Airflow가 설치되어 있으면 Airflow가 API 문서와 스키마를 제공합니다. |
 
 Rust 라우터가 먼저 실행되므로 `/health`의 메서드 불일치(405), 핸들러 오류,
 슬래시 리디렉션은 Rust 응답으로 끝납니다. Airflow 마운트 밖에서 일치하는 경로가 없으면 Axum이 404를 반환합니다.
@@ -100,8 +101,11 @@ Axum에 해당 경로와 메서드를 등록합니다. 새 Rust 라우트가 먼
 
 ## Airflow 초기화와 하위 라우팅
 
-Rust HTTP 서버가 마운트 경로를 결정합니다.
-CLI의 `dev` 모드는 마운트를 생략하고 `prod` 모드는 `/airflow`를 사용합니다.
+Rust HTTP 서버는 `/airflow` 마운트 경로를 고정합니다. Apache Airflow 배포 패키지가
+설치되어 있을 때만 `start_compat_runtime()`으로 Airflow 앱을 초기화하고 브리지를
+연결합니다. 이 초기화는 실제 Airflow 런타임 초기화이므로, 설치되어 있는데 실패한
+경우는 미설치 상태로 처리하지 않습니다.
+
 이 초기화 경로에서는 `AIRFLOW_HOME/standalone_admin_password.txt`의 존재를 확인합니다.
 파일이 없으면 Airflow DB를 초기화합니다. FAB 인증 관리자를 쓰는 환경에서는
 FAB 관리자도 생성합니다. 이후 `cached_app()`으로 Airflow 앱을 얻습니다.

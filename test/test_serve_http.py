@@ -104,6 +104,9 @@ def test_installed_server_shared_http_routes(tmp_path, standalone_runtime):
         ("HEAD", "/missing", 404),
         ("POST", "/health//?keep=%2F", 307),
         ("POST", "/show//?keep=%2F", 404),
+        ("GET", "/airflow", 503),
+        ("GET", "/airflow/", 503),
+        ("GET", "/airflow/api/v2/dags", 503),
     ]
     port = free_port()
     with server(tmp_path, port, env=env, executable=executable):
@@ -111,6 +114,11 @@ def test_installed_server_shared_http_routes(tmp_path, standalone_runtime):
             response = request(port, method, path)
             assert response[0] == status, (method, path, response)
         assert request(port, "GET", "/health")[2] == b'{"status":"healthy"}'
+        status, headers, body = request(port, "GET", "/airflow/api/v2/dags")
+        assert status == 503
+        assert headers["content-type"] == "text/html; charset=utf-8"
+        assert b"uv add 'riir-airflow[api-server]'" in body
+
 
 
 @pytest.mark.parametrize("shutdown_signal", [signal.SIGINT, signal.SIGTERM])
@@ -131,6 +139,20 @@ def test_collision_and_shutdown(tmp_path, shutdown_signal):
 
     with server(tmp_path, port):
         assert request(port, "GET", "/health")[0] == 200
+
+
+@pytest.mark.parametrize("mode", ["dev", "prod"])
+def test_health_available_without_airflow_in_both_modes(
+    tmp_path, standalone_runtime, mode
+):
+    _, executable, env = standalone_runtime
+    port = free_port()
+    with server(tmp_path, port, env=env, mode=mode, executable=executable):
+        assert request(port, "GET", "/health")[0] == 200
+        status, headers, body = request(port, "GET", "/airflow/api/v2/monitor/health")
+        assert status == 503
+        assert headers["content-type"] == "text/html; charset=utf-8"
+        assert b"uv add 'riir-airflow[api-server]'" in body
 
 
 @pytest.fixture

@@ -4,7 +4,6 @@
 apache-airflow = ["airflow"]
 attrs = ["attr", "attrs"]
 jinja2 = ["jinja2"]
-opentelemetry-api = ["opentelemetry"]
 pendulum = ["pendulum"]
 pluggy = ["pluggy"]
 pydantic = ["pydantic"]

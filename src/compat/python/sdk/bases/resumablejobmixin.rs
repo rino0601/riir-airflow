@@ -16,11 +16,6 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let functools = py.import("functools")?;
     let method = functools.getattr("partialmethod")?;
     module.add(
-        "tracer",
-        py.import("opentelemetry.trace")?
-            .call_method1("get_tracer", (MODULE_PATH,))?,
-    )?;
-    module.add(
         "stats",
         py.import("airflow.sdk._shared.observability.metrics")?
             .getattr("stats")?,
@@ -139,86 +134,62 @@ fn resume_decision<'p>(task: &Obj<'p>, context: &Obj<'p>) -> PyResult<Decision<'
             Some(&kwargs),
         )
     };
-    let manager = module
-        .getattr("tracer")?
-        .call_method1("start_as_current_span", ("resumable_job.resume_decision",))?;
-    let span = manager.call_method0("__enter__")?;
-    let result: PyResult<_> = (|| {
-        span.call_method1("set_attribute", ("operator", operator))?;
-        let key = task.getattr("external_id_key")?;
-        span.call_method1("set_attribute", ("resumable.external_id_key", &key))?;
-        let store = context.call_method1("get", ("task_state_store",))?;
-        if store.is_none() {
-            span.call_method1(
-                "set_attribute",
-                ("resumable.decision", "no_task_state_store"),
-            )?;
-            task.getattr("log")?.call_method1("warning",("task_state_store not available in context, crash recovery is disabled for this run",))?;
-            return Ok(Decision::Submit(None));
-        }
-        let id = store.call_method1("get", (&key,))?;
-        let fields = PyDict::new(py);
-        fields.set_item("external_id_key", key)?;
-        let (decision, event, metric, level, message) = if !id.is_truthy()? {
+    let key = task.getattr("external_id_key")?;
+    let store = context.call_method1("get", ("task_state_store",))?;
+    if store.is_none() {
+        task.getattr("log")?.call_method1(
+            "warning",
+            ("task_state_store not available in context, crash recovery is disabled for this run",),
+        )?;
+        return Ok(Decision::Submit(None));
+    }
+    let id = store.call_method1("get", (&key,))?;
+    let fields = PyDict::new(py);
+    fields.set_item("external_id_key", key)?;
+    let (decision, metric, level, message) = if !id.is_truthy()? {
+        (
+            Decision::Submit(Some(store)),
+            "fresh_submit",
+            "debug",
+            "No stored external ID found; submitting fresh job",
+        )
+    } else {
+        count("reconnect_attempt")?;
+        let status = task.call_method1("get_job_status", (&id, context))?;
+        fields.set_item("external_id", &id)?;
+        if task
+            .call_method1("is_job_active", (&status,))?
+            .is_truthy()?
+        {
+            fields.set_item("status", status)?;
             (
-                Decision::Submit(Some(store)),
-                "fresh_submit",
-                "fresh_submit",
-                "debug",
-                "No stored external ID found; submitting fresh job",
+                Decision::Reconnect(id),
+                "reconnect_success",
+                "info",
+                "Reconnecting to existing job",
+            )
+        } else if task
+            .call_method1("is_job_succeeded", (&status,))?
+            .is_truthy()?
+        {
+            (
+                Decision::Completed(id),
+                "already_succeeded",
+                "info",
+                "Job already completed successfully, skipping resubmission",
             )
         } else {
-            count("reconnect_attempt")?;
-            let status = task.call_method1("get_job_status", (&id, context))?;
-            span.call_method1("set_attribute", ("resumable.external_id", id.str()?))?;
-            span.call_method1("set_attribute", ("resumable.prior_status", &status))?;
-            fields.set_item("external_id", &id)?;
-            if task
-                .call_method1("is_job_active", (&status,))?
-                .is_truthy()?
-            {
-                fields.set_item("status", status)?;
-                (
-                    Decision::Reconnect(id),
-                    "reconnect",
-                    "reconnect_success",
-                    "info",
-                    "Reconnecting to existing job",
-                )
-            } else if task
-                .call_method1("is_job_succeeded", (&status,))?
-                .is_truthy()?
-            {
-                (
-                    Decision::Completed(id),
-                    "already_succeeded",
-                    "already_succeeded",
-                    "info",
-                    "Job already completed successfully, skipping resubmission",
-                )
-            } else {
-                fields.set_item("status", status)?;
-                (
-                    Decision::Submit(Some(store)),
-                    "terminal_resubmit",
-                    "terminal_resubmit",
-                    "warning",
-                    "Prior job in terminal state, resubmitting fresh",
-                )
-            }
-        };
-        span.call_method1("set_attribute", ("resumable.decision", event))?;
-        count(metric)?;
-        task.getattr("log")?
-            .call_method(level, (message,), Some(&fields))?;
-        Ok(decision)
-    })();
-    match &result {
-        Ok(_) => manager.call_method1("__exit__", (py.None(), py.None(), py.None()))?,
-        Err(err) => manager.call_method1(
-            "__exit__",
-            (err.get_type(py), err.value(py), err.traceback(py)),
-        )?,
+            fields.set_item("status", status)?;
+            (
+                Decision::Submit(Some(store)),
+                "terminal_resubmit",
+                "warning",
+                "Prior job in terminal state, resubmitting fresh",
+            )
+        }
     };
-    result
+    count(metric)?;
+    task.getattr("log")?
+        .call_method(level, (message,), Some(&fields))?;
+    Ok(decision)
 }

@@ -8,15 +8,23 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+import pytest
+
 from .probes.support import execution_api, process
 
 
-def test_scheduler(tmp_path, migrated_db_factory):
+@pytest.mark.parametrize(
+    "scenario", ["success", "conflict", "recover", "exhaust", "single"]
+)
+def test_scheduler(tmp_path, migrated_db_factory, scenario):
     dags = tmp_path / "dags"
     dags.mkdir()
     shutil.copy(Path(__file__).parent / "probes/dags/schedule_probe.py", dags)
     env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
     env.update(
+        AIRFLOW__WORKERS__EXECUTION_API_RETRIES="1" if scenario == "single" else "2",
+        AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MIN="1",
+        AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MAX="1",
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__DAGS_FOLDER=str(dags),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
@@ -25,6 +33,15 @@ def test_scheduler(tmp_path, migrated_db_factory):
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
     )
     database = migrated_db_factory.prepare(tmp_path, env)
+    deny_writes = scenario in ("recover", "exhaust", "single")
+    if deny_writes:
+        mode = database.stat().st_mode
+        database.chmod(0o400)
+        try:
+            if os.access(database, os.W_OK, effective_ids=True):
+                pytest.skip("Process can write to a read-only metadata database")
+        finally:
+            database.chmod(mode)
     subprocess.run(
         [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"],
         env=env,
@@ -57,12 +74,63 @@ def test_scheduler(tmp_path, migrated_db_factory):
                     assert dict(
                         db.execute("SELECT task_id,state FROM task_instance")
                     ) == {"work": "running", "finish": None}
-                    conn.sendall(b"2")
+                    if scenario == "conflict":
+                        # An external state change wins over a late success report.
+                        db.execute(
+                            "UPDATE task_instance SET state='failed' WHERE task_id='work'"
+                        )
+                        db.commit()
+                    if deny_writes:
+                        # Deny new writers without blocking the live scheduler's
+                        # heartbeat on its already-open connection.
+                        database.chmod(0o400)
+                        try:
+                            conn.sendall(b"2")
+                            deadline = time.monotonic() + 60
+                            event = (
+                                "HTTP 503"
+                                if scenario == "recover"
+                                else "Workload finished"
+                            )
+                            while event not in log.read_text():
+                                assert (
+                                    scheduler.poll() is None
+                                    and time.monotonic() < deadline
+                                )
+                            assert db.execute(
+                                "SELECT state FROM task_instance WHERE task_id='work'"
+                            ).fetchone() == ("running",)
+                        finally:
+                            database.chmod(mode)
+                    else:
+                        conn.sendall(b"2")
+                if scenario in ("exhaust", "single"):
+                    assert "API_SERVER_ERROR" in log.read_text()
+                    assert ("HTTP 503" in log.read_text()) == (scenario == "exhaust")
+                    scheduler.terminate()
+                    assert scheduler.wait(timeout=30) == 0
+                    assert db.execute(
+                        "SELECT state FROM task_instance WHERE task_id='work'"
+                    ).fetchone() != ("success",)
+                    assert not (tmp_path / "finished").exists()
+                    return
                 deadline = time.monotonic() + 60
                 while db.execute("SELECT state FROM dag_run").fetchone() == (
                     "running",
                 ):
                     assert scheduler.poll() is None and time.monotonic() < deadline
+                if scenario == "conflict":
+                    assert db.execute("SELECT state FROM dag_run").fetchall() == [
+                        ("failed",)
+                    ]
+                    assert db.execute(
+                        "SELECT state FROM task_instance WHERE task_id='work'"
+                    ).fetchone() == ("failed",)
+                    assert not (tmp_path / "finished").exists()
+                    scheduler.terminate()
+                    assert scheduler.wait(timeout=30) == 0
+                    assert "server_terminated" in log.read_text()
+                    return
                 assert db.execute("SELECT state FROM dag_run").fetchall() == [
                     ("success",)
                 ]

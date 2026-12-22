@@ -2,21 +2,28 @@
 """Private SDK supervisor entry and outcome transport for the native executor."""
 
 import json
+import logging
 import os
+import random
 import sys
+import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
+from urllib.parse import urljoin
+from urllib.request import Request
 
 from riir_airflow._bootstrap import activate
 
 activate()
 
-import httpx2
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
     TIEnterRunningPayload,
     TIStateUpdate,
 )
+from airflow.configuration import conf
 from airflow.executors.workloads import ExecuteTask
-from airflow.sdk.api.client import Client, raise_on_4xx_5xx
+from airflow.sdk.api.client import Client, ServerResponseError
 from airflow.sdk.execution_time.supervisor import supervise_task
 from pydantic import TypeAdapter
 
@@ -29,6 +36,37 @@ def _sql_datetime(value):
     return value.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
 
 
+@dataclass(frozen=True)
+class _NativeResponse:
+    status_code: HTTPStatus
+
+
+class _TransactionError(RuntimeError):
+    response = _NativeResponse(HTTPStatus.SERVICE_UNAVAILABLE)
+
+
+def _native_status(retry, function, *args):
+    attempts = conf.getint("workers", "execution_api_retries") if retry else 1
+    attempt = 1
+    while True:
+        try:
+            return function(*args)
+        except RuntimeError as error:
+            if attempt >= attempts:
+                raise _TransactionError(
+                    "Native task metadata transaction could not be committed"
+                ) from error
+            minimum = conf.getfloat("workers", "execution_api_retry_wait_min")
+            maximum = conf.getfloat("workers", "execution_api_retry_wait_max")
+            ceiling = max(minimum, min(maximum, 2 ** (attempt - 1)))
+            logging.getLogger(__name__).warning(
+                "Retrying task metadata transaction after HTTP 503 (attempt %d)",
+                attempt,
+            )
+            time.sleep(random.uniform(minimum, ceiling))
+            attempt += 1
+
+
 class OutcomeClient(Client):
     def __init__(self, database, generation, workload, server):
         super().__init__(base_url=server, token=workload.token)
@@ -38,26 +76,39 @@ class OutcomeClient(Client):
         self.state_path = f"task-instances/{self.attempt}/state"
         self.run_path = f"task-instances/{self.attempt}/run"
 
-    def _request_without_retry(self, method, url, *args, **kwargs):
+    def request(self, method, url, *args, retry=True, **kwargs):
+        status = 0
         if method == "PATCH" and url == self.run_path:
             startup = TIEnterRunningPayload.model_validate_json(kwargs["content"])
-            status = self._native_status(
-                method,
-                url,
+            registered = _native_status(
+                retry,
                 _lowlevel.register_task_group,
                 self.database,
                 self.generation,
                 startup.pid,
             )
-            if not status:
-                return self._response(method, url, 409)
-        if method == "PATCH" and url == self.state_path:
-            status = self._outcome(method, url, kwargs["content"])
-            if status:
-                return self._response(method, url, status)
-        return super()._request_without_retry(method, url, *args, **kwargs)
+            if not registered:
+                status = HTTPStatus.CONFLICT
+        elif method == "PATCH" and url == self.state_path:
+            status = self._outcome(kwargs["content"], retry)
 
-    def _outcome(self, method, url, content):
+        if not status:
+            # Start context and delegated outcomes still require the execution API.
+            return super().request(method, url, *args, retry=retry, **kwargs)
+
+        response = _NativeResponse(HTTPStatus(status))
+        if status == HTTPStatus.CONFLICT:
+            # The supervisor catches this SDK signal to discard stale outcomes.
+            conflict = ServerResponseError(
+                "Server returned error",
+                request=Request(urljoin(str(self.base_url), url), method=method),
+                response=response,
+            )
+            conflict.detail = {"reason": "invalid_state"}
+            raise conflict
+        return response
+
+    def _outcome(self, content, retry):
         report = _OUTCOME.validate_json(content)
         payload = report.model_dump(mode="json", exclude_unset=True)
         end = getattr(report, "end_date", None)
@@ -68,9 +119,8 @@ class OutcomeClient(Client):
             if delay is not None:
                 retry_at = _sql_datetime(end + timedelta(seconds=delay))
         content = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        return self._native_status(
-            method,
-            url,
+        return _native_status(
+            retry,
             _lowlevel.report_outcome,
             self.database,
             self.generation,
@@ -80,27 +130,6 @@ class OutcomeClient(Client):
             retry_at,
             _sql_datetime(datetime.now(UTC)),
         )
-
-    def _native_status(self, method, url, function, *args):
-        try:
-            return function(*args)
-        except RuntimeError as error:
-            request = self.build_request(method, url)
-            response = httpx2.Response(503, request=request)
-            raise httpx2.HTTPStatusError(
-                "Native task metadata transaction could not be committed",
-                request=request,
-                response=response,
-            ) from error
-
-    def _response(self, method, url, status):
-        response = httpx2.Response(
-            status,
-            request=self.build_request(method, url),
-            json={"detail": {"reason": "invalid_state"}} if status == 409 else None,
-        )
-        raise_on_4xx_5xx(response)
-        return response
 
 
 def run():

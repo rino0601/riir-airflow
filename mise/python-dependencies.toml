@@ -3,7 +3,6 @@
 [packages]
 apache-airflow = ["airflow"]
 attrs = ["attr", "attrs"]
-httpx2 = ["httpx2"]
 jinja2 = ["jinja2"]
 opentelemetry-api = ["opentelemetry"]
 pendulum = ["pendulum"]

@@ -94,3 +94,65 @@ def test_asgi_executor_retry_keeps_airflow_states(tmp_path, migrated_db_factory)
         ["1", "2"],
     )
     assert result == expected
+
+
+def test_native_outcome_status_and_retry(tmp_path, migrated_db_factory):
+    import subprocess
+    import sys
+
+    env = dict(
+        os.environ,
+        AIRFLOW__WORKERS__EXECUTION_API_RETRIES="3",
+        AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MIN="0",
+        AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MAX="0",
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import io
+import logging
+import sys
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from riir_airflow._task_runtime import OutcomeClient
+from airflow.sdk.api.client import ServerResponseError
+
+workload = SimpleNamespace(token="test", ti=SimpleNamespace(id=uuid4()))
+path = f"task-instances/{workload.ti.id}/state"
+body = '{"state":"failed","end_date":"2026-01-01T00:00:00Z","rendered_map_index":null}'
+server = "http://127.0.0.1:1/"
+
+warnings = io.StringIO()
+logging.getLogger().addHandler(logging.StreamHandler(warnings))
+with OutcomeClient(sys.argv[1], "stale", workload, server) as client:
+    with pytest.raises(ServerResponseError) as conflict:
+        client.request("PATCH", path, content=body)
+    assert conflict.value.response.status_code == 409
+    assert conflict.value.detail == {"reason": "invalid_state"}
+    assert "HTTP 503" not in warnings.getvalue()
+
+# An empty database cannot commit an outcome. Count emitted retry warnings
+# independently for the default and single-attempt requests.
+with OutcomeClient(sys.argv[2], "missing", workload, server) as client:
+    for options, expected in [({}, 2), ({"retry": False}, 0)]:
+        warnings.seek(0)
+        warnings.truncate()
+        with pytest.raises(Exception) as failure:
+            client.request("PATCH", path, content=body, **options)
+        assert failure.value.response.status_code == 503
+        assert warnings.getvalue().count("HTTP 503") == expected
+""",
+            str(database),
+            str(tmp_path / "empty.db"),
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

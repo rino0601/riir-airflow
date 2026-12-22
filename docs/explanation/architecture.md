@@ -64,7 +64,7 @@ for path, module in _lowlevel.airflow_module_replacements().items():
 
 실제 등록은 위 순서와 캐시 정리를 함께 처리하는 `activate()`가 담당한다. 같은 공개 심볼을 여러 경로에서 제공하면 동일한 객체를 연결한다. 미포팅 모듈은 upstream 구현을 그대로 사용한다. `airflow` 루트 패키지를 일괄 덮어쓰거나 Mock으로 기능을 대신하지 않는다. 일반 Apache Airflow 실행에는 영향을 주지 않으며 별도 호환 모드를 만들지 않는다.
 
-명시적 활성화는 Airflow가 필요한 실행 경계에서만 이루어진다. Rust CLI는 DAG 관련 명령과 prod 서버를 시작할 때, `riir_airflow._core.compat_app._create_app`은 Airflow 앱 마운트보다 먼저 호출한다. 도움말, 설정 출력, dev HTTP 서버 등은 Airflow를 로딩하지 않는다. `src/executor.rs`의 `SUPERVISOR_ENTRYPOINT`는 Rust가 새 Python 인터프리터를 `-c`로 시작할 때 `_task_runtime` import보다 먼저 호출하며, `_task_runtime` 자체도 직접 import되는 경로를 위해 같은 함수를 호출한다. 반복 호출은 무효화된다.
+명시적 활성화는 Airflow가 필요한 실행 경계에서만 이루어진다. Rust CLI는 DAG 관련 명령을 실행할 때, ASGI 앱은 Airflow 3.4.0을 마운트하기 전에 활성화한다. 다른 버전의 API 서버는 SDK와 인증 관리자에서 요구하는 인터페이스가 다를 수 있어 해당 배포판의 Python 모듈을 그대로 사용한다. `src/executor.rs`의 `SUPERVISOR_ENTRYPOINT`는 Rust가 새 Python 인터프리터를 `-c`로 시작할 때 `_task_runtime` import보다 먼저 호출하며, `_task_runtime` 자체도 직접 import되는 경로를 위해 같은 함수를 호출한다. 반복 호출은 무효화된다.
 
 RIIR 태스크 감독 프로세스가 Linux에서 `fork`로 시작하는 upstream 태스크 프로세스는 등록 상태를 상속한다. RIIR가 직접 새 인터프리터를 시작하는 경로는 위 `-c` 경계로 덮는다.
 

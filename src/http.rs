@@ -149,20 +149,8 @@ const AIRFLOW_MOUNT: &str = "/airflow";
 
 fn start_bridge() -> PyResult<Option<AsgiBridge>> {
     Python::attach(|py| {
-        let airflow = py
-            .import("importlib.util")?
-            .call_method1("find_spec", ("airflow",))?;
-        if airflow.is_none() {
-            return Ok(None);
-        }
-        let runtime = py
-            .import("riir_airflow._core.compat_app")?
-            .call_method1("start_compat_runtime", (AIRFLOW_MOUNT,))?;
-        Ok(Some(AsgiBridge::new(
-            runtime.unbind(),
-            ASGI_BODY_LIMIT,
-            ASGI_BODY_LIMIT,
-        )))
+        let runtime = crate::compat::python::api_fastapi::start_runtime(py, AIRFLOW_MOUNT)?;
+        Ok(runtime.map(|runtime| AsgiBridge::new(runtime, ASGI_BODY_LIMIT, ASGI_BODY_LIMIT)))
     })
 }
 

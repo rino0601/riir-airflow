@@ -104,6 +104,7 @@ def test_installed_server_shared_http_routes(tmp_path, standalone_runtime):
         ("HEAD", "/missing", 404),
         ("POST", "/health//?keep=%2F", 307),
         ("POST", "/show//?keep=%2F", 404),
+        ("GET", "/airflow-other", 404),
         ("GET", "/airflow", 503),
         ("GET", "/airflow/", 503),
         ("GET", "/airflow/api/v2/dags", 503),
@@ -114,19 +115,19 @@ def test_installed_server_shared_http_routes(tmp_path, standalone_runtime):
             response = request(port, method, path)
             assert response[0] == status, (method, path, response)
         assert request(port, "GET", "/health")[2] == b'{"status":"healthy"}'
-        status, headers, body = request(port, "GET", "/airflow/api/v2/dags")
-        assert status == 503
-        assert headers["content-type"] == "text/html; charset=utf-8"
-        assert b"uv add 'riir-airflow[api-server]'" in body
-
 
 
 @pytest.mark.parametrize("shutdown_signal", [signal.SIGINT, signal.SIGTERM])
-def test_collision_and_shutdown(tmp_path, shutdown_signal):
+def test_collision_and_shutdown(tmp_path, shutdown_signal, standalone_runtime):
+    _, executable, env = standalone_runtime
     port = free_port()
-    with server(tmp_path, port) as process:
+    with server(tmp_path, port, env=env, executable=executable) as process:
         collision = subprocess.run(
-            cli(port), capture_output=True, text=True, timeout=10
+            cli(port, executable=executable),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         assert collision.returncode != 0
         assert f"Could not bind 127.0.0.1:{port}" in collision.stderr
@@ -137,7 +138,7 @@ def test_collision_and_shutdown(tmp_path, shutdown_signal):
             process.send_signal(shutdown_signal)
             assert process.wait(timeout=5) == 0
 
-    with server(tmp_path, port):
+    with server(tmp_path, port, env=env, executable=executable):
         assert request(port, "GET", "/health")[0] == 200
 
 
@@ -147,6 +148,8 @@ def test_health_available_without_airflow_in_both_modes(
 ):
     _, executable, env = standalone_runtime
     port = free_port()
+    (tmp_path / "airflow.py").write_text("raise RuntimeError('unrelated module')")
+    env = {**env, "PYTHONPATH": str(tmp_path)}
     with server(tmp_path, port, env=env, mode=mode, executable=executable):
         assert request(port, "GET", "/health")[0] == 200
         status, headers, body = request(port, "GET", "/airflow/api/v2/monitor/health")
@@ -212,10 +215,27 @@ def login(port, password):
     )
 
 
+def test_installed_airflow_initialization_error(tmp_path, isolated_airflow):
+    (tmp_path / "airflow.py").write_text(
+        "raise RuntimeError('broken Airflow installation')"
+    )
+    result = subprocess.run(
+        cli(free_port()),
+        env={**isolated_airflow, "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=STARTUP_TIMEOUT,
+    )
+    assert result.returncode != 0
+    assert "broken Airflow installation" in result.stderr
+
+
 @pytest.mark.differential
-def test_real_airflow_fallback_through_default_server(tmp_path, isolated_airflow):
+@pytest.mark.parametrize("mode", ["dev", "prod"])
+def test_real_airflow_fallback_through_default_server(tmp_path, isolated_airflow, mode):
     port = free_port()
-    with server(tmp_path, port, env=isolated_airflow, mode="prod") as process:
+    with server(tmp_path, port, env=isolated_airflow, mode=mode) as process:
+        assert request(port, "GET", "/airflow-other")[0] == 404
         denied = comparable(login(port, "wrong-password"))
         assert denied[0] == 401
         status, headers, body = comparable(login(port, "test-password"))

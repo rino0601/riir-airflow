@@ -238,7 +238,14 @@ with pytest.raises(InterruptedError):
     remote.execute(ctx)
 first = {"id": 0}
 assert store == {"driver": first}
-ctx.update(interrupt=False, statuses=["running"])
+ctx.update(interrupt=False, statuses={})
+with pytest.raises(KeyError) as missing_status:
+    remote.execute(ctx)
+assert missing_status.value.args == (0,)
+assert store == {"driver": first}
+assert ctx["jobs"] == [first]
+assert ctx["polled"] == []
+ctx.update(statuses=["running"])
 assert remote.execute(ctx) == "polled"
 ctx.update(statuses=["done"])
 assert remote.execute(ctx) == first

@@ -8,5 +8,6 @@ mod http;
 mod python;
 mod python_await;
 mod scheduler;
+mod sqlite;
 
 const HEALTH_BODY: &str = r#"{"status":"healthy"}"#;

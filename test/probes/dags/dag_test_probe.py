@@ -67,6 +67,27 @@ fatal_failure = teardown_case("fatal_failure", False, True)
 
 
 if __name__ == "__main__":
+    if os.environ["DAG_TEST_NATIVE"] == "True":
+        # Change the URL after Airflow initializes its own absolute connection.
+        key = "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"
+        original = os.environ[key]
+        for invalid in (
+            "sqlite://",
+            "sqlite:///:memory:",
+            "sqlite:///%3Amemory%3A",
+            "sqlite:///airflow.db?%75ri=YeS",
+            "sqlite:///airflow.db?uri=%31",
+            "postgresql:///airflow.db",
+        ):
+            os.environ[key] = invalid
+            try:
+                dag.test()
+            except ValueError as error:
+                assert "requires a file-backed SQLite database" in str(error)
+            else:
+                raise AssertionError(invalid)
+        os.environ[key] = "sqlite+pysqlite:///air%66low.db?uri=false"
+
     after = datetime(2026, 1, 2, tzinfo=UTC)
     result = dag.test(
         run_after=after,
@@ -78,6 +99,8 @@ if __name__ == "__main__":
     assert result.logical_date is None
     assert result.run_after == after
     assert result.conf == {"message": "hello"}
+    if os.environ["DAG_TEST_NATIVE"] == "True":
+        os.environ[key] = original
     failed = failed_dag.test(logical_date=after)
     assert failed.state == "failed"
     assert failed.logical_date == after

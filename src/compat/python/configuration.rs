@@ -1,5 +1,5 @@
 //! Startup and core reads share one live parser, including runtime mutations.
-//! Rust orders sources. The shared parser handles special options and provider defaults.
+//! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -7,12 +7,202 @@ use pyo3::{
 };
 
 const MODULE: &str = "airflow.configuration";
-const SHARED: &str = "airflow._shared.configuration.parser";
+// Configuration data from Apache Airflow 3.4.0, including its option renames.
+const RENAMES: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "dag_processor",
+        "dag_file_processor_timeout",
+        "core",
+        "dag_file_processor_timeout",
+        "3.0",
+    ),
+    (
+        "dag_processor",
+        "refresh_interval",
+        "scheduler",
+        "dag_dir_list_interval",
+        "3.0",
+    ),
+    ("api", "base_url", "webserver", "base_url", "3.0"),
+    ("api", "host", "webserver", "web_server_host", "3.0"),
+    ("api", "port", "webserver", "web_server_port", "3.0"),
+    ("api", "workers", "webserver", "workers", "3.0"),
+    (
+        "api",
+        "worker_timeout",
+        "webserver",
+        "web_server_worker_timeout",
+        "3.0",
+    ),
+    ("api", "ssl_cert", "webserver", "web_server_ssl_cert", "3.0"),
+    ("api", "ssl_key", "webserver", "web_server_ssl_key", "3.0"),
+    (
+        "api",
+        "access_logfile",
+        "webserver",
+        "access_logfile",
+        "3.0",
+    ),
+    (
+        "triggerer",
+        "capacity",
+        "triggerer",
+        "default_capacity",
+        "3.0",
+    ),
+    (
+        "api",
+        "expose_config",
+        "webserver",
+        "expose_config",
+        "3.0.1",
+    ),
+    (
+        "fab",
+        "access_denied_message",
+        "webserver",
+        "access_denied_message",
+        "3.0.2",
+    ),
+    (
+        "fab",
+        "expose_hostname",
+        "webserver",
+        "expose_hostname",
+        "3.0.2",
+    ),
+    ("fab", "navbar_color", "webserver", "navbar_color", "3.0.2"),
+    (
+        "fab",
+        "navbar_text_color",
+        "webserver",
+        "navbar_text_color",
+        "3.0.2",
+    ),
+    (
+        "fab",
+        "navbar_hover_color",
+        "webserver",
+        "navbar_hover_color",
+        "3.0.2",
+    ),
+    (
+        "fab",
+        "navbar_text_hover_color",
+        "webserver",
+        "navbar_text_hover_color",
+        "3.0.2",
+    ),
+    ("api", "secret_key", "webserver", "secret_key", "3.0.2"),
+    (
+        "api",
+        "enable_swagger_ui",
+        "webserver",
+        "enable_swagger_ui",
+        "3.0.2",
+    ),
+    (
+        "dag_processor",
+        "parsing_pre_import_modules",
+        "scheduler",
+        "parsing_pre_import_modules",
+        "3.0.4",
+    ),
+    (
+        "api",
+        "grid_view_sorting_order",
+        "webserver",
+        "grid_view_sorting_order",
+        "3.1.0",
+    ),
+    (
+        "api",
+        "log_fetch_timeout_sec",
+        "webserver",
+        "log_fetch_timeout_sec",
+        "3.1.0",
+    ),
+    (
+        "api",
+        "hide_paused_dags_by_default",
+        "webserver",
+        "hide_paused_dags_by_default",
+        "3.1.0",
+    ),
+    (
+        "core",
+        "num_dag_runs_to_retain_rendered_fields",
+        "core",
+        "max_num_rendered_ti_fields_per_task",
+        "3.2.0",
+    ),
+    ("api", "page_size", "webserver", "page_size", "3.1.0"),
+    ("api", "default_wrap", "webserver", "default_wrap", "3.1.0"),
+    (
+        "api",
+        "auto_refresh_interval",
+        "webserver",
+        "auto_refresh_interval",
+        "3.1.0",
+    ),
+    (
+        "api",
+        "require_confirmation_dag_change",
+        "webserver",
+        "require_confirmation_dag_change",
+        "3.1.0",
+    ),
+    (
+        "api",
+        "instance_name",
+        "webserver",
+        "instance_name",
+        "3.1.0",
+    ),
+    ("api", "log_config", "api", "access_logfile", "3.1.0"),
+    (
+        "scheduler",
+        "ti_metrics_interval",
+        "scheduler",
+        "running_metrics_interval",
+        "3.2.0",
+    ),
+    ("api", "fallback_page_limit", "api", "page_size", "3.2.0"),
+    (
+        "workers",
+        "missing_dag_retries",
+        "workers",
+        "missing_dag_retires",
+        "3.1.8",
+    ),
+    (
+        "core",
+        "execution_api_server_url",
+        "workers",
+        "execution_api_server_url",
+        "3.0",
+    ),
+    (
+        "database",
+        "sql_alchemy_conn",
+        "core",
+        "sql_alchemy_conn",
+        "3.0",
+    ),
+];
 
 pub(super) fn register(modules: &Bound<'_, PyDict>, loaded: &Bound<'_, PyAny>) -> PyResult<()> {
     // An embedding application may already hold references to a live conf.
     if loaded.contains(MODULE)? {
         return Ok(());
+    }
+    // Keep the exceptions child importable without running the upstream
+    // package initializer, which eagerly imports its parser.
+    let package = "airflow._shared.configuration";
+    if !loaded.contains(package)? {
+        let shared = PyModule::new(modules.py(), package)?;
+        shared.add_function(wrap_pyfunction!(_riir_exec_module, &shared)?)?;
+        modules.set_item(package, shared)?;
     }
     let m = PyModule::new(modules.py(), MODULE)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
@@ -50,14 +240,6 @@ fn get_airflow_config<'py>(
     } else {
         expand(path)
     }
-}
-
-fn template<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
-    py.import("pathlib")?
-        .getattr("Path")?
-        .call1((py.import("airflow")?.getattr("__file__")?,))?
-        .getattr("parent")?
-        .call_method1("joinpath", ("config_templates", name))
 }
 
 fn random_key(py: Python<'_>, size: usize) -> PyResult<Bound<'_, PyAny>> {
@@ -101,10 +283,30 @@ fn create_default_config_parser<'py>(
         .import("configparser")?
         .getattr("ConfigParser")?
         .call0()?;
-    py.import(SHARED)?.call_method1(
-        "configure_parser_from_configuration_description",
-        (&defaults, configuration_description, variables(py)?),
-    )?;
+    let vars = variables(py)?;
+    for (section, desc) in configuration_description.cast::<PyDict>()?.iter() {
+        defaults.call_method1("add_section", (&section,))?;
+        for (key, opt) in desc.get_item("options")?.cast::<PyDict>()?.iter() {
+            let value = opt.get_item("default")?;
+            if value.is_none()
+                || flag(&opt, "version_deprecated")?
+                || flag(&opt, "deprecation_reason")?
+            {
+                continue;
+            }
+            let mut rendered = value.str()?.into_any();
+            if value.is_instance_of::<pyo3::types::PyString>() && !flag(&opt, "is_template")? {
+                match value.call_method("format", (), Some(&vars)) {
+                    Ok(v) => rendered = v,
+                    Err(e)
+                        if e.is_instance_of::<pyo3::exceptions::PyKeyError>(py)
+                            || e.is_instance_of::<PyValueError>(py) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            defaults.call_method1("set", (&section, key, rendered))?;
+        }
+    }
     Ok(defaults)
 }
 
@@ -116,32 +318,40 @@ fn init_parser(
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
-    let yaml = template(py, "config.yml")?.call_method0("read_text")?;
+    let yaml = include_str!("../config/config.yml");
     let description = py
         .import("airflow.utils.yaml")?
         .call_method1("safe_load", (yaml,))?;
     let defaults = create_default_config_parser(py, &description)?;
-    let init = py
-        .import(SHARED)?
-        .getattr("AirflowConfigParser")?
-        .getattr("__init__")?;
-    let params = PyTuple::new(
-        py,
-        [
-            parser.clone(),
-            description,
-            defaults,
-            py.import("airflow.providers_manager")?
-                .getattr("ProvidersManager")?,
-            py.import(MODULE)?.getattr("create_default_config_parser")?,
-            template(py, "provider_config_fallback_defaults.cfg")?
-                .str()?
-                .into_any(),
-        ],
+    let base = base_parser(py)?;
+    let params = PyTuple::new(py, [parser])?;
+    base.getattr("__init__")?
+        .call(params.add(args)?.cast_into::<PyTuple>()?, kwargs)?;
+    parser.setattr("_configuration_description", description)?;
+    parser.setattr("_default_values", &defaults)?;
+    parser.setattr("_use_providers_configuration", true)?;
+    parser.setattr("_suppress_future_warnings", false)?;
+    parser.setattr("upgraded_values", PyDict::new(py))?;
+    let cfg = base.call0()?;
+    cfg.call_method1(
+        "read_string",
+        (include_str!(
+            "../config/provider_config_fallback_defaults.cfg"
+        ),),
     )?;
-    init.call(params.add(args)?.cast_into::<PyTuple>()?, kwargs)?;
+    parser.setattr("_provider_cfg_config_fallback_default_values", cfg)?;
     if let Some(config) = default_config {
-        parser.call_method1("_update_defaults_from_string", (config,))?;
+        let extra = base.call0()?;
+        extra.call_method1("read_string", (config,))?;
+        for s in extra.call_method0("sections")?.extract::<Vec<String>>()? {
+            for item in extra.call_method1("items", (&s,))?.try_iter()? {
+                let (key, value) = item?.extract::<(String, String)>()?;
+                if value.contains('{') && !is_template(parser, &s, &key)? {
+                    return Err(config_error(py,"The string config passed as default contains variables. This is not supported.".into())?);
+                }
+            }
+        }
+        defaults.call_method1("read_string", (config,))?;
     }
     let deprecated = PyDict::new(py);
     let re = py.import("re")?;
@@ -171,7 +381,7 @@ fn init_parser(
 
 #[pyfunction]
 fn load_test_config(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
-    let contents = template(py, "unit_tests.cfg")?.call_method0("read_text")?;
+    let contents = include_str!("../config/unit_tests.cfg");
     for section in parser.call_method0("sections")?.try_iter()? {
         parser.call_method1("remove_section", (section?,))?;
     }
@@ -201,6 +411,14 @@ fn load_test_config(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
 #[pyfunction]
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    if m.name()?.eq("airflow._shared.configuration") {
+        m.add(
+            "AirflowConfigException",
+            py.import("airflow._shared.configuration.exceptions")?
+                .getattr("AirflowConfigException")?,
+        )?;
+        return Ok(());
+    }
     let home = get_airflow_home(py)?;
     let path = get_airflow_config(py, &home)?;
     m.add("AIRFLOW_HOME", &home)?;
@@ -210,25 +428,83 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("TEST_DAGS_FOLDER", "dags"),
         ("TEST_PLUGINS_FOLDER", "plugins"),
     ] {
-        let tests = template(py, "config.yml")?
-            .call_method0("resolve")?
-            .getattr("parents")?
-            .get_item(2)?
-            .call_method1("joinpath", ("tests", folder))?;
         m.add(
             name,
-            if tests.call_method0("exists")?.is_truthy()? {
-                tests.str()?.into_any()
-            } else {
-                py.import("os.path")?
-                    .call_method1("join", (&home, folder))?
-            },
+            py.import("os.path")?
+                .call_method1("join", (&home, folder))?,
         )?;
     }
     let namespace = PyDict::new(py);
     namespace.set_item("__module__", MODULE)?;
+    namespace.set_item(
+        "_missing",
+        py.import("builtins")?.getattr("object")?.call0()?,
+    )?;
+    namespace.set_item(
+        "optionxform",
+        py.import("builtins")?
+            .getattr("staticmethod")?
+            .call1((wrap_pyfunction!(optionxform, m)?,))?,
+    )?;
     let method = py.import("functools")?.getattr("partialmethod")?;
     for (name, function) in [
+        ("get_default_value", wrap_pyfunction!(get_default_value, m)?),
+        ("has_option", wrap_pyfunction!(has_option, m)?),
+        ("getimport", wrap_pyfunction!(getimport, m)?),
+        ("getjson", wrap_pyfunction!(getjson, m)?),
+        ("getlist", wrap_pyfunction!(getlist, m)?),
+        ("is_template", wrap_pyfunction!(is_template, m)?),
+        (
+            "is_sensitive_option",
+            wrap_pyfunction!(is_sensitive_option, m)?,
+        ),
+        (
+            "get_mandatory_value",
+            wrap_pyfunction!(get_mandatory_value, m)?,
+        ),
+        (
+            "get_mandatory_list_value",
+            wrap_pyfunction!(get_mandatory_list_value, m)?,
+        ),
+        ("getenum", wrap_pyfunction!(getenum, m)?),
+        ("getenumlist", wrap_pyfunction!(getenumlist, m)?),
+        ("gettimedelta", wrap_pyfunction!(gettimedelta, m)?),
+        ("getsection", wrap_pyfunction!(getsection, m)?),
+        (
+            "get_sections_including_defaults",
+            wrap_pyfunction!(get_sections_including_defaults, m)?,
+        ),
+        (
+            "get_options_including_defaults",
+            wrap_pyfunction!(get_options_including_defaults, m)?,
+        ),
+        ("invalidate_cache", wrap_pyfunction!(invalidate_cache, m)?),
+        (
+            "restore_core_default_configuration",
+            wrap_pyfunction!(restore_core_default_configuration, m)?,
+        ),
+        (
+            "load_providers_configuration",
+            wrap_pyfunction!(load_providers_configuration, m)?,
+        ),
+        (
+            "make_sure_configuration_loaded",
+            wrap_pyfunction!(make_sure_configuration_loaded, m)?,
+        ),
+        (
+            "suppress_future_warnings",
+            wrap_pyfunction!(suppress_future_warnings, m)?,
+        ),
+        ("as_dict", wrap_pyfunction!(as_dict, m)?),
+        ("write", wrap_pyfunction!(write, m)?),
+        (
+            "get_from_provider_cfg_config_fallback_defaults",
+            wrap_pyfunction!(get_from_provider_cfg_config_fallback_defaults, m)?,
+        ),
+        (
+            "get_from_provider_metadata_config_fallback_defaults",
+            wrap_pyfunction!(get_from_provider_metadata_config_fallback_defaults, m)?,
+        ),
         ("get", wrap_pyfunction!(get, m)?),
         ("set", wrap_pyfunction!(set, m)?),
         ("remove_option", wrap_pyfunction!(remove_option, m)?),
@@ -242,12 +518,59 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         namespace.set_item(name, method.call1((function,))?)?;
     }
-    let base = py.import(SHARED)?.getattr("AirflowConfigParser")?;
+    let base = base_parser(py)?;
+    let aliases = PyDict::new(py);
+    for &(s, k, os, ok, v) in RENAMES {
+        aliases.set_item((s, k), (os, ok, v))?;
+    }
+    namespace.set_item("deprecated_options", aliases)?;
+    namespace.set_item("deprecated_sections", PyDict::new(py))?;
+    for (name, function) in [
+        (
+            "inversed_deprecated_options",
+            wrap_pyfunction!(inversed_deprecated_options, m)?,
+        ),
+        (
+            "inversed_deprecated_sections",
+            wrap_pyfunction!(inversed_deprecated_sections, m)?,
+        ),
+        (
+            "configuration_description",
+            wrap_pyfunction!(configuration_description, m)?,
+        ),
+        (
+            "sensitive_config_values",
+            wrap_pyfunction!(sensitive_config_values, m)?,
+        ),
+        (
+            "_provider_metadata_configuration_description",
+            wrap_pyfunction!(provider_description, m)?,
+        ),
+        (
+            "_provider_metadata_config_fallback_default_values",
+            wrap_pyfunction!(provider_defaults, m)?,
+        ),
+    ] {
+        namespace.set_item(
+            name,
+            py.import("functools")?
+                .getattr("cached_property")?
+                .call1((function,))?,
+        )?;
+    }
     let class = py.import("builtins")?.getattr("type")?.call1((
         "AirflowConfigParser",
         (base,),
         namespace,
     ))?;
+    let shared = py.import("airflow._shared.configuration")?;
+    if !shared.hasattr("AirflowConfigParser")? {
+        shared.add("AirflowConfigParser", &class)?;
+    }
+    m.add(
+        "AirflowConfigException",
+        shared.getattr("AirflowConfigException")?,
+    )?;
     m.add("AirflowConfigParser", &class)?;
     let conf = class.call0()?;
     m.add("conf", &conf)?;
@@ -307,7 +630,7 @@ fn core<'py>(py: Python<'py>, key: &str, fallback: Option<&str>) -> PyResult<Bou
     if let Some(value) = fallback {
         options.set_item("fallback", value)?;
     }
-    get(&conf, "core", key, false, true, 0, None, Some(&options))
+    conf.call_method("get", ("core", key), Some(&options))
 }
 
 #[pyfunction(signature=(parser, section, option, value=None))]
@@ -379,119 +702,81 @@ fn get<'py>(
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = parser.py();
-    let (section, key, old_section, old_key, warned): (
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        bool,
-    ) = parser
-        .call_method1(
-            "_resolve_deprecated_lookup",
-            (section, key, lookup_from_deprecated, _extra_stacklevel),
-        )?
-        .extract()?;
-    let shared = py.import(SHARED)?;
-    let missing = shared.getattr("VALUE_NOT_FOUND_SENTINEL")?;
+    let mut section = section.to_lowercase();
+    let mut key = key.to_lowercase();
+    let mut previous: Option<(String, String)> = None;
+    let mut warn =
+        !suppress_warnings && !parser.getattr("_suppress_future_warnings")?.is_truthy()?;
+    if lookup_from_deprecated {
+        let pair = (&section, &key);
+        let inverse = parser.getattr("inversed_deprecated_options")?;
+        let aliases = parser.getattr("deprecated_options")?;
+        let old_sections = parser.getattr("inversed_deprecated_sections")?;
+        let sections = parser.getattr("deprecated_sections")?;
+        if old_sections.contains(&section)? || inverse.contains(pair)? {
+            let (new_section, new_key) = if old_sections.contains(&section)? {
+                (
+                    old_sections.get_item(&section)?.extract::<String>()?,
+                    key.clone(),
+                )
+            } else {
+                inverse.get_item(pair)?.extract()?
+            };
+            if warn {
+                warn_rename(
+                    py,
+                    &section,
+                    &key,
+                    &new_section,
+                    &new_key,
+                    _extra_stacklevel,
+                )?;
+                warn = false;
+            }
+            previous = Some((section, key));
+            section = new_section;
+            key = new_key;
+        } else if sections.contains(&section)? {
+            previous = Some((
+                sections.get_item(&section)?.get_item(0)?.extract()?,
+                key.clone(),
+            ));
+        } else if aliases.contains(pair)? {
+            let alias = aliases.get_item(pair)?;
+            previous = Some((alias.get_item(0)?.extract()?, alias.get_item(1)?.extract()?));
+        }
+    }
+    let previous = previous.as_ref().map(|(s, k)| (s.as_str(), k.as_str()));
     let options = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
-    if let Some(team) = team_name {
-        options.set_item("team_name", team)?;
-    }
-    let lookup = |method: &str| {
-        parser.call_method(
-            method,
-            (
-                &old_key,
-                &old_section,
-                &key,
-                &section,
-                !warned,
-                _extra_stacklevel,
-            ),
-            Some(&options),
-        )
-    };
-
-    if team_name.is_some() || old_key.is_some() {
-        for method in ["_get_environment_variables", "_get_option_from_config_file"] {
-            let value = lookup(method)?;
-            if !value.is(&missing) {
+    let team = team_name
+        .map(|v| v.extract::<String>())
+        .transpose()?
+        .filter(|s| !s.is_empty());
+    for source in [Source::Env, Source::File, Source::Command, Source::Secret] {
+        for (s, k) in std::iter::once((section.as_str(), key.as_str())).chain(previous) {
+            if let Some(value) = source.lookup(parser, s, k, team.as_deref(), &options)? {
+                if previous == Some((s, k)) && warn {
+                    warn_rename(py, s, k, &section, &key, _extra_stacklevel)?;
+                }
                 return Ok(value);
             }
         }
-    } else {
-        let name = format!(
-            "AIRFLOW__{}__{}",
-            section.replace('.', "_").to_uppercase(),
-            key.to_uppercase()
-        );
-        let env = py.import("os")?.getattr("environ")?;
-        let value = env.call_method1("get", (&name,))?;
-        if !value.is_none() {
-            return expand(value);
-        }
-        if env.contains(format!("{name}_CMD"))? || env.contains(format!("{name}_SECRET"))? {
-            let value = lookup("_get_environment_variables")?;
-            if !value.is(&missing) {
-                return Ok(value);
-            }
-        }
-        // Read only the live configured layer, without applying fallback yet.
-        let base = py.import("configparser")?.getattr("ConfigParser")?;
-        if base
-            .call_method1("has_option", (parser, &section, &key))?
-            .is_truthy()?
-        {
-            return expand(base.call_method("get", (parser, &section, &key), Some(&options))?);
-        }
     }
-
-    for method in ["_get_option_from_commands", "_get_option_from_secrets"] {
-        let value = lookup(method)?;
-        if !value.is(&missing) {
-            return Ok(value);
-        }
-    }
-    if team_name.is_some() {
-        options.del_item("team_name")?;
-    }
+    let missing = parser.getattr("_missing")?;
     // Raw defaults escape interpolated percent signs, unlike raw file reads.
     let raw = options.call_method1("pop", ("raw", false))?.is_truthy()?;
     let fallback = options.call_method1("pop", ("fallback", &missing))?;
-    options.set_item("fallback", &missing)?;
-    let mut value = fallback;
-    for source in [
-        "_default_values",
-        "_provider_metadata_config_fallback_default_values",
-        "_provider_cfg_config_fallback_default_values",
-    ] {
-        if source != "_default_values"
-            && !parser
-                .getattr("_use_providers_configuration")?
-                .is_truthy()?
-        {
-            break;
-        }
-        let default =
-            parser
-                .getattr(source)?
-                .call_method("get", (&section, &key), Some(&options))?;
-        if !default.is(&missing) {
-            value = default;
-            break;
-        }
-    }
+    let value = get_default_value(parser, &section, &key, Some(&fallback), raw, Some(&options))?;
     if !value.is(&missing) {
-        if raw && value.is_instance_of::<pyo3::types::PyString>() {
-            value = value.call_method1("replace", ("%", "%%"))?;
-        }
         return expand(value);
     }
     if !suppress_warnings {
-        shared.getattr("log")?.call_method1(
-            "warning",
-            ("section/key [%s/%s] not found in config", &section, &key),
-        )?;
+        py.import("logging")?
+            .call_method1("getLogger", (MODULE,))?
+            .call_method1(
+                "warning",
+                ("section/key [%s/%s] not found in config", &section, &key),
+            )?;
     }
     Err(config_error(
         py,
@@ -650,9 +935,7 @@ fn getint<'py>(
 
 #[pyfunction(signature=(worker_mode=false))]
 fn get_custom_secret_backend(py: Python<'_>, worker_mode: bool) -> PyResult<Bound<'_, PyAny>> {
-    py.import(MODULE)?
-        .getattr("conf")?
-        .call_method1("_get_custom_secret_backend", (worker_mode,))
+    backend(&py.import(MODULE)?.getattr("conf")?, worker_mode)
 }
 
 #[pyfunction(signature=(default_backends=None))]
@@ -732,28 +1015,16 @@ fn mask_secrets(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
     for pair in parser.getattr("sensitive_config_values")?.try_iter()? {
         let pair = pair?;
         let pair = pair.cast::<PyTuple>()?;
-        let warnings = parser.call_method0("suppress_future_warnings")?;
-        warnings.call_method0("__enter__")?;
         let result = parser.call_method("get", pair, Some(&options));
-        warnings.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
         match result {
             Ok(value) => mask(value)?,
             Err(e) if e.matches(py, &error)? => (),
             Err(e) => return Err(e),
         }
     }
-    let shared = py.import(SHARED)?;
-    for pair in [
-        ("secrets", "backend_kwargs"),
-        ("workers", "secrets_backend_kwargs"),
-    ] {
-        let prefix = shared.call_method1("_build_kwarg_env_prefix", pair)?;
-        for value in shared
-            .call_method1("_collect_kwarg_env_vars", (prefix,))?
-            .call_method0("values")?
-            .try_iter()?
-        {
-            mask(value?)?;
+    for section in ["secrets", "workers"] {
+        for value in backend_overrides(py, section)?.values().iter() {
+            mask(value)?;
         }
     }
     Ok(())
@@ -823,7 +1094,25 @@ fn validate(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
             }
         }
     }
-    parser.call_method0("_validate_deprecated_values")?;
+    for (s, opts) in parser
+        .getattr("deprecated_values")?
+        .cast::<PyDict>()?
+        .iter()
+    {
+        for (k, pair) in opts.cast::<PyDict>()?.iter() {
+            let old = parser.call_method1("get", (&s, &k))?;
+            let new = pair
+                .get_item(0)?
+                .call_method1("sub", (pair.get_item(1)?, &old))?;
+            if new.ne(&old)? {
+                parser.getattr("upgraded_values")?.set_item((&s, &k), old)?;
+                py.import("os")?.getattr("environ")?.set_item(
+                    env_name(&s.extract::<String>()?, &k.extract::<String>()?, None),
+                    new,
+                )?;
+            }
+        }
+    }
     if let Some((scheme, rest)) = url.split_once("://")
         && matches!(scheme, "postgres" | "postgres+psycopg2" | "postgresql")
     {
@@ -837,13 +1126,1061 @@ fn validate(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
             "psycopg"
         };
         parser.getattr("upgraded_values")?.set_item(option, &url)?;
-        parser.call_method1(
-            "_update_env_var",
-            (option.0, option.1, format!("postgresql+{driver}://{rest}")),
+        py.import("os")?.getattr("environ")?.set_item(
+            "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
+            format!("postgresql+{driver}://{rest}"),
         )?;
         py.import("os")?
             .getattr("environ")?
             .call_method1("pop", ("AIRFLOW__CORE__SQL_ALCHEMY_CONN", py.None()))?;
     }
     parser.setattr("is_validated", true)
+}
+
+fn base_parser(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    py.import("configparser")?.getattr("ConfigParser")
+}
+fn flag(opt: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
+    opt.call_method1("get", (name,))?.is_truthy()
+}
+
+#[pyfunction]
+fn provider_description<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    let py = parser.py();
+    let result = PyDict::new(py);
+    let manager = py
+        .import("airflow.providers_manager")?
+        .getattr("ProvidersManager")?
+        .call0()?;
+    for pair in manager.getattr("provider_configs")?.try_iter()? {
+        result.call_method1("update", (pair?.get_item(1)?,))?;
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+fn provider_defaults<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    create_default_config_parser(
+        parser.py(),
+        &parser.getattr("_provider_metadata_configuration_description")?,
+    )
+}
+
+#[pyfunction]
+fn configuration_description<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let core = parser.getattr("_configuration_description")?;
+    if !parser
+        .getattr("_use_providers_configuration")?
+        .is_truthy()?
+    {
+        return Ok(core);
+    }
+    let copy = py.import("copy")?.getattr("deepcopy")?;
+    let result = copy.call1((core,))?;
+    let options = |s: &Bound<'py, PyAny>| {
+        result
+            .call_method1("setdefault", (s, PyDict::new(py)))?
+            .call_method1("setdefault", ("options", PyDict::new(py)))
+    };
+    for (s, meta) in parser
+        .getattr("_provider_metadata_configuration_description")?
+        .cast::<PyDict>()?
+        .iter()
+    {
+        if !result.contains(&s)? {
+            result.set_item(&s, copy.call1((&meta,))?)?;
+            continue;
+        }
+        let opts = options(&s)?;
+        for (key, value) in meta.get_item("options")?.cast::<PyDict>()?.iter() {
+            opts.call_method1("setdefault", (key, copy.call1((value,))?))?;
+        }
+    }
+    let cfg = parser.getattr("_provider_cfg_config_fallback_default_values")?;
+    for s in cfg.call_method0("sections")?.try_iter()? {
+        let s = s?;
+        let opts = options(&s)?;
+        for item in cfg.call_method1("items", (s,))?.try_iter()? {
+            let (k, v) = item?.extract::<(String, String)>()?;
+            let opt = opts.call_method1("setdefault", (&k, PyDict::new(py)))?;
+            opt.call_method1("setdefault", ("default", v))?;
+            if k.ends_with("password") || k.ends_with("secret") {
+                opt.call_method1("setdefault", ("sensitive", true))?;
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+fn sensitive_config_values(
+    parser: &Bound<'_, PyAny>,
+) -> PyResult<std::collections::HashSet<(String, String)>> {
+    let mut result = std::collections::HashSet::new();
+    for (section, meta) in parser
+        .getattr("configuration_description")?
+        .cast::<PyDict>()?
+        .iter()
+    {
+        for (key, option) in meta.get_item("options")?.cast::<PyDict>()?.iter() {
+            if flag(&option, "sensitive")? {
+                result.insert((
+                    section.extract::<String>()?.to_lowercase(),
+                    key.extract::<String>()?.to_lowercase(),
+                ));
+            }
+        }
+    }
+    let aliases = parser.getattr("deprecated_options")?;
+    let sections = parser.getattr("deprecated_sections")?;
+    for (s, k) in result.clone() {
+        if aliases.contains((&s, &k))? {
+            let old = aliases.get_item((&s, &k))?;
+            result.insert((old.get_item(0)?.extract()?, old.get_item(1)?.extract()?));
+        }
+        if sections.contains(&s)? {
+            result.insert((sections.get_item(&s)?.get_item(0)?.extract()?, k));
+        }
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+fn is_sensitive_option(parser: &Bound<'_, PyAny>, section: &str, key: &str) -> PyResult<bool> {
+    let sensitive = parser.getattr("sensitive_config_values")?;
+    let s = section.to_lowercase();
+    let k = key.to_lowercase();
+    if (s == "secrets" && k.starts_with("backend_kwarg__"))
+        || (s == "workers" && k.starts_with("secrets_backend_kwarg__"))
+    {
+        return Ok(true);
+    }
+    let name = format!("{s}__{k}");
+    let (s, k) = name
+        .rsplit_once("___")
+        .and_then(|(_, tail)| tail.split_once("__"))
+        .unwrap_or((&s, &k));
+    let base = s.rsplit('=').next().unwrap_or(s);
+    let plain = k
+        .strip_suffix("_cmd")
+        .or_else(|| k.strip_suffix("_secret"))
+        .unwrap_or(k);
+    Ok(sensitive.contains((base, k))? || sensitive.contains((base, plain))?)
+}
+
+#[pyfunction]
+fn is_template(parser: &Bound<'_, PyAny>, section: &str, key: &str) -> PyResult<bool> {
+    let desc = parser.getattr("configuration_description")?;
+    if !desc.contains(section)? {
+        return Ok(false);
+    }
+    let opts = desc.get_item(section)?.get_item("options")?;
+    Ok(opts.contains(key)? && flag(&opts.get_item(key)?, "is_template")?)
+}
+fn env_name(s: &str, k: &str, team: Option<&str>) -> String {
+    let prefix = team.map(|t| format!("{t}___")).unwrap_or_default();
+    format!("AIRFLOW__{prefix}{}__{k}", s.replace('.', "_")).to_uppercase()
+}
+fn backend_overrides<'py>(py: Python<'py>, section: &str) -> PyResult<Bound<'py, PyDict>> {
+    let key = if section == "workers" {
+        "secrets_backend_kwarg"
+    } else {
+        "backend_kwarg"
+    };
+    let prefix = env_name(section, key, None) + "__";
+    let vars = py.import("os")?.getattr("environ")?;
+    let result = PyDict::new(py);
+    for name in vars.try_iter()? {
+        let name = name?.extract::<String>()?;
+        if let Some(k) = name.strip_prefix(&prefix).filter(|k| !k.is_empty()) {
+            result.set_item(k.to_lowercase(), vars.get_item(&name)?)?;
+        }
+    }
+    Ok(result)
+}
+fn backend<'py>(parser: &Bound<'py, PyAny>, worker: bool) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let (s, k) = if worker {
+        ("workers", "secrets_backend")
+    } else {
+        ("secrets", "backend")
+    };
+    let class = parser.call_method1("getimport", (s, k))?;
+    if class.is_none() {
+        return if worker {
+            backend(parser, false)
+        } else {
+            Ok(class)
+        };
+    }
+    let kwargs = match parser.call_method1("getjson", (s, format!("{k}_kwargs"))) {
+        Ok(v) => v.cast_into::<PyDict>().unwrap_or_else(|_| PyDict::new(py)),
+        Err(e)
+            if e.matches(
+                py,
+                &py.import("airflow.exceptions")?
+                    .getattr("AirflowConfigException")?,
+            )? =>
+        {
+            PyDict::new(py)
+        }
+        Err(e) => return Err(e),
+    };
+    kwargs.call_method1("update", (backend_overrides(py, s)?,))?;
+    class.call((), Some(&kwargs))
+}
+
+fn warn_rename(
+    py: Python<'_>,
+    s: &str,
+    k: &str,
+    new_s: &str,
+    new_k: &str,
+    extra: i32,
+) -> PyResult<()> {
+    py.import("warnings")?.call_method1(
+        "warn",
+        (
+            format!("section/key [{s}/{k}] has been deprecated, use [{new_s}/{new_k}] instead"),
+            py.import("builtins")?.getattr("FutureWarning")?,
+            2 + extra,
+        ),
+    )?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Env,
+    File,
+    Command,
+    Secret,
+}
+impl Source {
+    fn lookup<'py>(
+        self,
+        parser: &Bound<'py, PyAny>,
+        s: &str,
+        k: &str,
+        team: Option<&str>,
+        options: &Bound<'py, PyDict>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let py = parser.py();
+        let env = py.import("os")?.getattr("environ")?;
+        let base = base_parser(py)?;
+        let name = env_name(s, k, team);
+        let file = |section: &str,
+                    key: &str,
+                    kwargs: Option<&Bound<'py, PyDict>>|
+         -> PyResult<Option<Bound<'py, PyAny>>> {
+            if !base
+                .call_method1("has_option", (parser, section, key))?
+                .is_truthy()?
+            {
+                return Ok(None);
+            }
+            Ok(Some(base.call_method(
+                "get",
+                (parser, section, key),
+                kwargs,
+            )?))
+        };
+        match self {
+            Self::Env if env.contains(&name)? => return Ok(Some(expand(env.get_item(&name)?)?)),
+            Self::Command | Self::Secret if team.is_some() => return Ok(None),
+            Self::File => {
+                let section = team.map(|t| format!("{t}={s}"));
+                return file(section.as_deref().unwrap_or(s), k, Some(options))?
+                    .map(expand)
+                    .transpose();
+            }
+            _ => (),
+        }
+        for suffix in ["cmd", "secret"] {
+            let value = match self {
+                Self::Env => {
+                    env.call_method1("get", (format!("{name}_{}", suffix.to_uppercase()),))?
+                }
+                Self::Command if suffix == "cmd" => match file(s, &format!("{k}_cmd"), None)? {
+                    Some(v) => v,
+                    None => continue,
+                },
+                Self::Secret if suffix == "secret" => {
+                    match file(s, &format!("{k}_secret"), None)? {
+                        Some(v) => v,
+                        None => continue,
+                    }
+                }
+                _ => continue,
+            };
+            if value.is_none()
+                || !parser
+                    .getattr("sensitive_config_values")?
+                    .contains((s, k))?
+            {
+                continue;
+            }
+            if suffix == "cmd" {
+                let args = py.import("shlex")?.call_method1("split", (value,))?;
+                let output = py
+                    .import("subprocess")?
+                    .call_method1("check_output", (args,))
+                    .map_err(|e| {
+                        config_error(py, format!("Cannot execute command for [{s}] {k}"))
+                            .unwrap_or(e)
+                    })?;
+                return Ok(Some(output.call_method1("decode", ("utf-8", "ignore"))?));
+            }
+            let client = backend(parser, false)?;
+            if !client.is_none() {
+                let secret = client.call_method1("get_config", (value,)).map_err(|e| {
+                    config_error(
+                        py,
+                        "Cannot retrieve config from alternative secrets backend".into(),
+                    )
+                    .unwrap_or(e)
+                })?;
+                if !secret.is_none() {
+                    return Ok(Some(secret));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+#[pyfunction(signature=(parser,section,key,fallback=None,raw=false,**kwargs))]
+fn get_default_value<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    fallback: Option<&Bound<'py, PyAny>>,
+    raw: bool,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let options = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    options.set_item("fallback", py.None())?;
+    let mut value = fallback
+        .cloned()
+        .unwrap_or_else(|| py.None().into_bound(py));
+    for (name, _) in layers(parser)? {
+        let v = parser
+            .getattr(name)?
+            .call_method("get", (section, key), Some(&options))?;
+        if !v.is_none() {
+            value = v;
+            break;
+        }
+    }
+    if raw && value.is_instance_of::<pyo3::types::PyString>() {
+        return value.call_method1("replace", ("%", "%%"));
+    }
+    Ok(value)
+}
+fn layers(parser: &Bound<'_, PyAny>) -> PyResult<&'static [(&'static str, &'static str)]> {
+    const LAYERS: &[(&str, &str)] = &[
+        ("_default_values", "default"),
+        (
+            "_provider_metadata_config_fallback_default_values",
+            "provider-metadata-fallback-defaults",
+        ),
+        (
+            "_provider_cfg_config_fallback_default_values",
+            "provider-cfg-fallback-defaults",
+        ),
+    ];
+    Ok(
+        if parser
+            .getattr("_use_providers_configuration")?
+            .is_truthy()?
+        {
+            LAYERS
+        } else {
+            &LAYERS[..1]
+        },
+    )
+}
+
+#[pyfunction(signature=(parser,section,option,lookup_from_deprecated=true,**kwargs))]
+fn has_option(
+    parser: &Bound<'_, PyAny>,
+    section: &str,
+    option: &str,
+    lookup_from_deprecated: bool,
+    kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<bool> {
+    let py = parser.py();
+    let opts = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    opts.set_item("fallback", py.None())?;
+    opts.set_item("lookup_from_deprecated", lookup_from_deprecated)?;
+    opts.set_item("suppress_warnings", true)?;
+    match parser.call_method("get", (section, option), Some(&opts)) {
+        Ok(v) => Ok(!v.is_none()),
+        Err(e)
+            if e.matches(
+                py,
+                &py.import("airflow.exceptions")?
+                    .getattr("AirflowConfigException")?,
+            )? =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[pyfunction(signature=(parser,section,key,**kwargs))]
+fn getimport<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let value = typed_value(parser, section, key, kwargs)?;
+    if !value.is_truthy()? {
+        return Ok(py.None().into_bound(py));
+    }
+    py.import("airflow._shared.module_loading")?
+        .call_method1("import_string", (&value,))
+        .map_err(|e| {
+            config_error(
+                py,
+                format!("The object could not be loaded. Check [{section}] {key}: {value}"),
+            )
+            .unwrap_or(e)
+        })
+}
+
+#[pyfunction(signature=(parser,section,key,fallback=None,**kwargs))]
+fn getjson<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    fallback: Option<&Bound<'py, PyAny>>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let opts = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    opts.set_item("fallback", py.None())?;
+    let value = typed_value(parser, section, key, Some(&opts))?;
+    if value.is_none() || value.eq("")? {
+        return Ok(fallback
+            .cloned()
+            .unwrap_or_else(|| py.None().into_bound(py)));
+    }
+    py.import("json")?
+        .call_method1("loads", (value,))
+        .map_err(|e| {
+            config_error(
+                py,
+                format!("Unable to parse [{section}] '{key}' as valid json"),
+            )
+            .unwrap_or(e)
+        })
+}
+
+#[pyfunction(signature=(parser,section,key,delimiter=",",**kwargs))]
+fn getlist<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    delimiter: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let value = typed_value(parser, section, key, kwargs)?;
+    if value.is_none() || value.is_instance_of::<PyList>() {
+        return Ok(value);
+    }
+    let text = value.extract::<String>()?;
+    let list = PyList::empty(parser.py());
+    if !text.is_empty() {
+        for item in text.split(delimiter) {
+            list.append(item.trim())?;
+        }
+    }
+    Ok(list.into_any())
+}
+
+#[pyfunction(signature=(parser,section,key,**kwargs))]
+fn get_mandatory_value<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    mandatory(typed_value(parser, section, key, kwargs)?, section, key)
+}
+
+#[pyfunction(signature=(parser,section,key,**kwargs))]
+fn get_mandatory_list_value<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    mandatory(
+        parser.call_method("getlist", (section, key), kwargs)?,
+        section,
+        key,
+    )
+}
+fn mandatory<'py>(v: Bound<'py, PyAny>, section: &str, key: &str) -> PyResult<Bound<'py, PyAny>> {
+    if v.is_none() {
+        return Err(PyValueError::new_err(format!(
+            "The value {section}/{key} should be set!"
+        )));
+    }
+    Ok(v)
+}
+
+#[pyfunction(signature=(parser,section,key,enum_class,**kwargs))]
+fn getenum<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    enum_class: &Bound<'py, PyAny>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let val = typed_value(parser, section, key, kwargs)?;
+    if let Ok(v) = enum_class.get_item(&val) {
+        return Ok(v);
+    }
+    if let Some(kwargs) = kwargs
+        && let Some(fallback) = kwargs.get_item("fallback")?
+        && let Ok(v) = enum_class.get_item(fallback)
+    {
+        return Ok(v);
+    }
+    Err(config_error(
+        parser.py(),
+        format!("Failed to convert [{section}] {key} to enum"),
+    )?)
+}
+
+#[pyfunction(signature=(parser,section,key,enum_class,delimiter=",",**kwargs))]
+fn getenumlist<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    enum_class: &Bound<'py, PyAny>,
+    delimiter: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyList>> {
+    let py = parser.py();
+    let opts = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    opts.call_method1("setdefault", ("fallback", PyList::empty(py)))?;
+    let list = PyList::empty(py);
+    for v in getlist(parser, section, key, delimiter, Some(&opts))?.try_iter()? {
+        if let Ok(item) = enum_class.get_item(v?) {
+            list.append(item)?;
+        }
+    }
+    Ok(list)
+}
+
+#[pyfunction(signature=(parser,section,key,fallback=None,**kwargs))]
+fn gettimedelta<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    fallback: Option<&Bound<'py, PyAny>>,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = parser.py();
+    let opts = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
+    opts.set_item("fallback", fallback)?;
+    let v = typed_value(parser, section, key, Some(&opts))?;
+    if !v.is_truthy()? {
+        return Ok(fallback
+            .cloned()
+            .unwrap_or_else(|| py.None().into_bound(py)));
+    }
+    py.import("builtins")?
+        .call_method1("int", (v,))
+        .and_then(|secs| py.import("datetime")?.call_method1("timedelta", (0, secs)))
+        .map_err(|e| config_error(py, format!("Invalid duration [{section}] {key}")).unwrap_or(e))
+}
+
+fn set_providers(parser: &Bound<'_, PyAny>, enabled: bool) -> PyResult<()> {
+    parser.setattr("_use_providers_configuration", enabled)?;
+    for key in ["configuration_description", "sensitive_config_values"] {
+        parser
+            .getattr("__dict__")?
+            .call_method1("pop", (key, parser.py().None()))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn invalidate_cache(parser: &Bound<'_, PyAny>) -> PyResult<()> {
+    for key in [
+        "inversed_deprecated_options",
+        "inversed_deprecated_sections",
+        "_provider_metadata_configuration_description",
+        "_provider_metadata_config_fallback_default_values",
+    ] {
+        parser
+            .getattr("__dict__")?
+            .call_method1("pop", (key, parser.py().None()))?;
+    }
+    set_providers(
+        parser,
+        parser
+            .getattr("_use_providers_configuration")?
+            .is_truthy()?,
+    )
+}
+
+#[pyfunction]
+fn restore_core_default_configuration(parser: &Bound<'_, PyAny>) -> PyResult<()> {
+    set_providers(parser, false)
+}
+
+#[pyfunction]
+fn load_providers_configuration(parser: &Bound<'_, PyAny>) -> PyResult<()> {
+    set_providers(parser, true)
+}
+
+#[pyclass(module = "airflow.configuration")]
+struct ConfigScope {
+    parser: Py<PyAny>,
+    providers: Option<bool>,
+    previous: bool,
+}
+#[pymethods]
+impl ConfigScope {
+    fn __enter__(&mut self, py: Python<'_>) -> PyResult<()> {
+        let parser = self.parser.bind(py);
+        if let Some(enabled) = self.providers {
+            self.previous = parser
+                .getattr("_use_providers_configuration")?
+                .is_truthy()?;
+            set_providers(parser, enabled)
+        } else {
+            self.previous = parser.getattr("_suppress_future_warnings")?.is_truthy()?;
+            parser.setattr("_suppress_future_warnings", true)
+        }
+    }
+    fn __exit__(
+        &self,
+        py: Python<'_>,
+        _ty: &Bound<'_, PyAny>,
+        _value: &Bound<'_, PyAny>,
+        _trace: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let parser = self.parser.bind(py);
+        if self.providers.is_some() {
+            set_providers(parser, self.previous)
+        } else {
+            parser.setattr("_suppress_future_warnings", self.previous)
+        }
+    }
+}
+
+#[pyfunction]
+fn make_sure_configuration_loaded(parser: Py<PyAny>, with_providers: bool) -> ConfigScope {
+    ConfigScope {
+        parser,
+        providers: Some(with_providers),
+        previous: false,
+    }
+}
+
+#[pyfunction]
+fn suppress_future_warnings(parser: Py<PyAny>) -> ConfigScope {
+    ConfigScope {
+        parser,
+        providers: None,
+        previous: false,
+    }
+}
+
+#[pyfunction]
+fn get_sections_including_defaults(parser: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+    let mut names = parser
+        .getattr("configuration_description")?
+        .call_method0("keys")?
+        .try_iter()?
+        .map(|v| v?.extract::<String>())
+        .collect::<PyResult<Vec<_>>>()?;
+    for s in parser.call_method0("sections")?.extract::<Vec<String>>()? {
+        if !names.contains(&s) {
+            names.push(s)
+        }
+    }
+    Ok(names)
+}
+
+#[pyfunction]
+fn get_options_including_defaults(
+    parser: &Bound<'_, PyAny>,
+    section: &str,
+) -> PyResult<Vec<String>> {
+    let desc = parser.getattr("configuration_description")?;
+    let mut keys = Vec::new();
+    if desc.contains(section)? {
+        for k in desc.get_item(section)?.get_item("options")?.try_iter()? {
+            keys.push(k?.extract::<String>()?);
+        }
+    }
+    if parser
+        .call_method1("has_section", (section,))?
+        .is_truthy()?
+    {
+        for k in parser
+            .call_method1("options", (section,))?
+            .extract::<Vec<String>>()?
+        {
+            if !keys.contains(&k) {
+                keys.push(k)
+            }
+        }
+    }
+    Ok(keys)
+}
+
+#[pyfunction(signature=(parser,section,team_name=None))]
+fn getsection<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    team_name: Option<&str>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let py = parser.py();
+    let name = team_name
+        .map(|t| format!("{t}={section}"))
+        .unwrap_or_else(|| section.to_string());
+    let mut keys = Vec::new();
+    let mut found = false;
+    for source in layers(parser)?
+        .iter()
+        .map(|(attr, _)| parser.getattr(*attr))
+        .chain(std::iter::once(Ok(parser.clone())))
+    {
+        let source = source?;
+        if source.call_method1("has_section", (&name,))?.is_truthy()? {
+            found = true;
+            keys.extend(
+                source
+                    .call_method1("options", (&name,))?
+                    .extract::<Vec<String>>()?,
+            );
+        }
+    }
+    if !found {
+        return Ok(None);
+    }
+    let prefix = env_name(section, "", team_name);
+    for var in py.import("os")?.getattr("environ")?.try_iter()? {
+        if let Some(key) = var?.extract::<String>()?.strip_prefix(&prefix) {
+            keys.push(key.strip_suffix("_CMD").unwrap_or(key).to_lowercase());
+        }
+    }
+    let opts = PyDict::new(py);
+    opts.set_item("team_name", team_name)?;
+    let result = PyDict::new(py);
+    let types = py.import("builtins")?;
+    for key in keys {
+        if result.contains(&key)? {
+            continue;
+        }
+        let v = parser.call_method("get", (section, &key), Some(&opts))?;
+        if let Ok(n) = types
+            .call_method1("int", (&v,))
+            .or_else(|_| types.call_method1("float", (&v,)))
+        {
+            result.set_item(key, n)?;
+        } else {
+            match v.extract::<String>()?.to_lowercase().as_str() {
+                "t" | "true" => result.set_item(key, true)?,
+                "f" | "false" => result.set_item(key, false)?,
+                _ => result.set_item(key, v)?,
+            }
+        }
+    }
+    Ok(Some(result))
+}
+
+#[pyfunction(signature=(parser,display_source=false,display_sensitive=false,raw=false,include_env=true,include_cmds=true,include_secret=true))]
+fn as_dict<'py>(
+    parser: &Bound<'py, PyAny>,
+    display_source: bool,
+    display_sensitive: bool,
+    raw: bool,
+    include_env: bool,
+    include_cmds: bool,
+    include_secret: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    if !display_sensitive && !(include_env && include_cmds && include_secret) {
+        return Err(PyValueError::new_err(
+            "If display_sensitive is false, then include_env, include_cmds, include_secret must all be set as True",
+        ));
+    }
+    let py = parser.py();
+    let result = PyDict::new(py);
+    let store = |s: &str, k: &str, mut v: Bound<'py, PyAny>, source: &str| -> PyResult<()> {
+        let opts = result.call_method1("setdefault", (s, PyDict::new(py)))?;
+        if !display_sensitive && is_sensitive_option(parser, s, k)? && v.is_truthy()? {
+            v = "< hidden >".into_pyobject(py)?.into_any();
+        } else if raw && v.is_instance_of::<pyo3::types::PyString>() {
+            v = v.call_method1("replace", ("%", "%%"))?;
+        }
+        if display_source {
+            opts.set_item(k, (v, source))
+        } else {
+            opts.set_item(k, v)
+        }
+    };
+    for layer in layers(parser)?
+        .iter()
+        .rev()
+        .map(|(attr, label)| parser.getattr(*attr).map(|v| (v, *label)))
+        .chain(std::iter::once(Ok((parser.clone(), "airflow.cfg"))))
+    {
+        let (cfg, label) = layer?;
+        for s in cfg.call_method0("sections")?.extract::<Vec<String>>()? {
+            for item in cfg.call_method1("items", (&s,))?.try_iter()? {
+                let (k, v) = item?.extract::<(String, Bound<'_, PyAny>)>()?;
+                store(&s, &k, v, label)?;
+            }
+        }
+    }
+    let env = py.import("os")?.getattr("environ")?;
+    if include_env {
+        for var in env.try_iter()? {
+            let var = var?.extract::<String>()?;
+            if let Some((s, k)) = var
+                .strip_prefix("AIRFLOW__")
+                .and_then(|v| v.split_once("__"))
+            {
+                store(
+                    &s.to_lowercase(),
+                    &k.to_lowercase(),
+                    expand(env.get_item(&var)?)?,
+                    "env var",
+                )?;
+            }
+        }
+    }
+    for pair in parser.getattr("sensitive_config_values")?.try_iter()? {
+        let (s, k) = pair?.extract::<(String, String)>()?;
+        let Some(opts) = result.get_item(&s)? else {
+            continue;
+        };
+        for (suffix, enabled, source) in [
+            ("cmd", include_cmds, Source::Command),
+            ("secret", include_secret, Source::Secret),
+        ] {
+            let key = format!("{k}_{suffix}");
+            if !enabled || !opts.contains(&key)? {
+                continue;
+            }
+            let lookup = if include_env && env.contains(env_name(&s, &key, None))? {
+                Source::Env
+            } else {
+                source
+            };
+            if let Some(v) = lookup.lookup(parser, &s, &k, None, &PyDict::new(py))? {
+                store(&s, &k, v, suffix)?;
+                opts.del_item(key)?;
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[pyfunction(signature=(parser,file,section=None,include_examples=true,include_descriptions=true,include_sources=true,include_env_vars=true,include_providers=true,comment_out_everything=false,hide_sensitive=false,extra_spacing=true,only_defaults=false,show_values=false,**_kwargs))]
+#[allow(clippy::too_many_arguments)]
+fn write(
+    parser: &Bound<'_, PyAny>,
+    file: &Bound<'_, PyAny>,
+    section: Option<&str>,
+    include_examples: bool,
+    include_descriptions: bool,
+    include_sources: bool,
+    include_env_vars: bool,
+    include_providers: bool,
+    comment_out_everything: bool,
+    hide_sensitive: bool,
+    extra_spacing: bool,
+    only_defaults: bool,
+    show_values: bool,
+    _kwargs: Option<&Bound<'_, PyDict>>,
+) -> PyResult<()> {
+    let py = parser.py();
+    let previous = parser
+        .getattr("_use_providers_configuration")?
+        .is_truthy()?;
+    set_providers(parser, include_providers)?;
+    let output = (|| -> PyResult<()> {
+        let desc = parser.getattr("configuration_description")?;
+        let sources = if include_sources {
+            Some(as_dict(parser, true, false, true, true, true, true)?)
+        } else {
+            None
+        };
+        let emit = |line: String| file.call_method1("write", (line,)).map(|_| ());
+        let comment = |meta: &Bound<'_, PyAny>, name: &str| -> PyResult<()> {
+            if flag(meta, name)? {
+                for line in meta.get_item(name)?.str()?.to_string().lines() {
+                    emit(format!("# {line}\n"))?;
+                }
+            }
+            Ok(())
+        };
+        for s in get_sections_including_defaults(parser)? {
+            if section.is_some_and(|section| section != s) {
+                continue;
+            }
+            let meta = desc.call_method1("get", (&s, PyDict::new(py)))?;
+            if include_descriptions {
+                comment(&meta, "description")?;
+            }
+            emit(format!("[{s}]\n"))?;
+            let opts = meta.call_method1("get", ("options", PyDict::new(py)))?;
+            for key in get_options_including_defaults(parser, &s)? {
+                let entry = opts.call_method1("get", (&key, PyDict::new(py)))?;
+                if include_descriptions {
+                    comment(&entry, "description")?;
+                }
+                if include_examples {
+                    comment(&entry, "example")?;
+                }
+                if include_env_vars {
+                    emit(format!("# Variable: {}\n", env_name(&s, &key, None)))?;
+                }
+                if let Some(sources) = &sources
+                    && let Some(section) = sources.get_item(&s)?
+                    && section.contains(&key)?
+                {
+                    emit(format!(
+                        "# Source: {}\n",
+                        section.get_item(&key)?.get_item(1)?
+                    ))?;
+                }
+                let value = if !show_values {
+                    py.None().into_bound(py)
+                } else if hide_sensitive && is_sensitive_option(parser, &s, &key)? {
+                    "< hidden >".into_pyobject(py)?.into_any()
+                } else if only_defaults {
+                    get_default_value(parser, &s, &key, None, true, None)?
+                } else {
+                    let options = PyDict::new(py);
+                    options.set_item("raw", true)?;
+                    options.set_item("fallback", py.None())?;
+                    parser.call_method("get", (&s, &key), Some(&options))?
+                };
+                let prefix = if comment_out_everything || value.is_none() {
+                    "# "
+                } else {
+                    ""
+                };
+                let text = if value.is_none() {
+                    String::new()
+                } else {
+                    value.str()?.to_string().replace(
+                        '\n',
+                        if comment_out_everything {
+                            "\n# "
+                        } else {
+                            "\n    "
+                        },
+                    )
+                };
+                emit(format!("{prefix}{key} = {text}\n"))?;
+                if extra_spacing {
+                    emit("\n".into())?;
+                }
+            }
+        }
+        Ok(())
+    })();
+    set_providers(parser, previous)?;
+    output
+}
+
+#[pyfunction]
+fn inversed_deprecated_options<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    let inverse = PyDict::new(parser.py());
+    for (current, old) in parser
+        .getattr("deprecated_options")?
+        .cast::<PyDict>()?
+        .iter()
+    {
+        inverse.set_item((old.get_item(0)?, old.get_item(1)?), current)?;
+    }
+    Ok(inverse)
+}
+
+#[pyfunction]
+fn inversed_deprecated_sections<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    let inverse = PyDict::new(parser.py());
+    for (current, old) in parser
+        .getattr("deprecated_sections")?
+        .cast::<PyDict>()?
+        .iter()
+    {
+        inverse.set_item(old.get_item(0)?, current)?;
+    }
+    Ok(inverse)
+}
+
+#[pyfunction]
+fn optionxform(optionstr: &str) -> &str {
+    optionstr
+}
+
+#[pyfunction(signature=(parser,section,key,**kwargs))]
+fn get_from_provider_cfg_config_fallback_defaults<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    provider_fallback(
+        parser,
+        "_provider_cfg_config_fallback_default_values",
+        section,
+        key,
+        kwargs,
+    )
+}
+
+#[pyfunction(signature=(parser,section,key,**kwargs))]
+fn get_from_provider_metadata_config_fallback_defaults<'py>(
+    parser: &Bound<'py, PyAny>,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    provider_fallback(
+        parser,
+        "_provider_metadata_config_fallback_default_values",
+        section,
+        key,
+        kwargs,
+    )
+}
+
+fn provider_fallback<'py>(
+    parser: &Bound<'py, PyAny>,
+    source: &str,
+    section: &str,
+    key: &str,
+    kwargs: Option<&Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = PyDict::new(parser.py());
+    options.set_item("fallback", parser.getattr("_missing")?)?;
+    if let Some(kwargs) = kwargs {
+        for name in ["raw", "vars"] {
+            if let Some(value) = kwargs.get_item(name)? {
+                options.set_item(name, value)?;
+            }
+        }
+    }
+    parser
+        .getattr(source)?
+        .call_method("get", (section, key), Some(&options))
 }

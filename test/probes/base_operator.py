@@ -1,4 +1,5 @@
 import sys
+from copy import deepcopy
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -100,6 +101,18 @@ with DAG(
         PythonOperator(task_id="missing")
     with pytest.raises(ValueError, match="pool slots"):
         Add(task_id="invalid", pool_slots=0)
+
+detached = Add(
+    task_id="detached", task_display_name="Detached", wait_for_downstream=True
+)
+assert detached.task_display_name == "Detached" and detached.depends_on_past
+assert detached.is_async and not detached.has_dag()
+clone = deepcopy(detached)
+assert clone == detached and hash(clone) == hash(detached)
+clone.add_inlets(["input"])
+assert clone.inlets == ["input"] and detached.inlets == []
+with pytest.raises(RuntimeError, match="outside of the Task Runner"):
+    Add(task_id="guard", allow_nested_operators=False).execute(context={})
 
 assert nodes[0].prepare_for_execution().execute(context={"value": 4}) == 5
 with pytest.raises(ValueError, match="can not be changed"):

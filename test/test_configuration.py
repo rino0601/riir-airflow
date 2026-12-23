@@ -213,3 +213,129 @@ for read, kind, invalid in (
         timeout=120,
         check=True,
     )
+
+
+def test_independent_configuration(tmp_path):
+    import sysconfig
+    from pathlib import Path
+
+    # The top-level Airflow package extends its path across all site directories.
+    # Give the child one site directory with the two upstream inputs absent.
+    site = Path(sysconfig.get_path("purelib"))
+    isolated = tmp_path / "site"
+    split = {"airflow", "airflow/_shared", "airflow/_shared/configuration"}
+    excluded = {"airflow/config_templates", "airflow/_shared/configuration/parser.py"}
+    for folder in ["", *sorted(split)]:
+        (isolated / folder).mkdir()
+        for item in (site / folder).iterdir():
+            relative = item.relative_to(site)
+            if (
+                relative.as_posix() not in split | excluded
+                and item.name != "__pycache__"
+            ):
+                (isolated / relative).symlink_to(
+                    item, target_is_directory=item.is_dir()
+                )
+
+    secrets = tmp_path / "configs.json"
+    secrets.write_text('{"probe":"from-backend"}')
+    (tmp_path / "airflow.cfg").write_text(
+        "[team_a=core]\nparallelism = 11\nfernet_key = private\n"
+        "[scheduler]\ndag_dir_list_interval = 8\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env.update(
+        AIRFLOW_HOME=str(tmp_path),
+        _AIRFLOW__AS_LIBRARY="1",
+        AIRFLOW__SECRETS__BACKEND="airflow.secrets.local_filesystem.LocalFilesystemBackend",
+        AIRFLOW__SECRETS__BACKEND_KWARGS='{"configs_file_path":"wrong.json"}',
+        AIRFLOW__SECRETS__BACKEND_KWARG__CONFIGS_FILE_PATH=str(secrets),
+        AIRFLOW__CORE__FERNET_KEY_SECRET="probe",
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            r"""
+import os
+import sys
+sys.path[sys.path.index(sys.argv[1])] = sys.argv[2]
+from riir_airflow import _bootstrap, _lowlevel
+
+# Logging and Task SDK startup have separate dependencies on templates.
+modules = _lowlevel.airflow_module_replacements()
+_bootstrap.activate({name: modules[name] for name in (
+    "airflow.configuration", "airflow.exceptions", "airflow._shared.configuration"
+)})
+from airflow import configuration, settings
+from airflow.configuration import AirflowConfigParser, conf, get_custom_secret_backend
+
+assert conf is configuration.conf is settings.conf
+assert conf.get("standard","venv_install_method") == "auto"
+assert conf.get_from_provider_metadata_config_fallback_defaults("standard","venv_install_method") == "auto"
+assert conf.get("kubernetes_executor","namespace") == "default"
+assert conf.get_from_provider_cfg_config_fallback_defaults("kubernetes_executor","namespace") == "default"
+with conf.make_sure_configuration_loaded(with_providers=False):
+    assert not conf.has_option("standard","venv_install_method")
+assert conf.has_option("standard","venv_install_method")
+assert conf.getint("core","parallelism",team_name="team_a") == 11
+os.environ["AIRFLOW__TEAM_A___CORE__PARALLELISM"]="23"
+assert conf.getsection("core",team_name="team_a")["parallelism"] == 23
+assert conf.getsection("probe") is None
+os.environ["AIRFLOW__PROBE__VALUE"]="23"
+os.environ["AIRFLOW__TEAM_A___PROBE__VALUE"]="31"
+assert conf.getsection("probe") == {"value": 23}
+assert conf.getsection("probe", team_name="team_a") == {"value": 31}
+assert conf.getint("dag_processor","refresh_interval") == 8
+conf.set("dag_processor","refresh_interval","13")
+assert conf.getint("scheduler","dag_dir_list_interval") == 13
+assert get_custom_secret_backend(worker_mode=True).get_config("probe") == "from-backend"
+assert conf.get("core","fernet_key") == "from-backend"
+os.environ["AIRFLOW__CORE__FERNET_KEY_CMD"]="printf from-command"
+assert conf.get("core","fernet_key") == "from-command"
+os.environ["AIRFLOW__CORE__FERNET_KEY"]="from-env"
+assert conf.get("core","fernet_key") == "from-env"
+os.environ["AIRFLOW__TEAM_A___CORE__FERNET_KEY"]="from-team"
+assert conf.get("core","fernet_key",team_name="team_a") == "from-team"
+view = conf.as_dict()
+assert view["team_a=core"]["fernet_key"] == "< hidden >"
+assert view["core"]["fernet_key"] == "< hidden >"
+assert "from-team" not in str(view)
+assert "team_a" not in view
+assert view["team_a=core"]["parallelism"] == "23"
+assert view["team_a=probe"]["value"] == "31"
+team = conf.as_dict(display_sensitive=True, display_source=True)["team_a=core"]
+assert team["fernet_key"] == ("from-team", "env var")
+assert team["parallelism"] == ("23", "env var")
+del os.environ["AIRFLOW__TEAM_A___CORE__FERNET_KEY"]
+os.environ["AIRFLOW__TEAM_A___CORE__FERNET_KEY_SECRET"]="probe"
+assert conf.as_dict(display_sensitive=True)["team_a=core"]["fernet_key"] == "from-backend"
+assert conf.as_dict()["team_a=core"]["fernet_key"] == "< hidden >"
+del os.environ["AIRFLOW__CORE__FERNET_KEY_CMD"]
+del os.environ["AIRFLOW__CORE__FERNET_KEY_SECRET"]
+conf.set("core", "fernet_key_cmd", "false")
+conf.set("core", "fernet_key_secret", "probe")
+def exported():
+    return conf.as_dict(display_sensitive=True, display_source=True)["core"]["fernet_key"]
+assert exported() == ("from-env", "env var")
+del os.environ["AIRFLOW__CORE__FERNET_KEY"]
+conf.set("core", "fernet_key", "direct")
+assert exported() == ("direct", "airflow.cfg")
+conf.remove_option("core", "fernet_key", remove_default=False)
+conf.set("core", "fernet_key_cmd", "printf from-file")
+assert exported() == ("from-file", "cmd")
+conf.remove_option("core", "fernet_key_cmd")
+assert exported() == ("from-backend", "secret")
+other = AirflowConfigParser("[core]\nparallelism=42")
+assert other.getint("core","parallelism") == 42
+assert other.get_default_value("core","dags_folder") == os.path.join(os.environ["AIRFLOW_HOME"],"dags")
+other.load_test_config()
+assert other.getint("core","killed_task_cleanup_time") == 5
+""",
+            str(site),
+            str(isolated),
+        ],
+        env=env,
+        timeout=120,
+        check=True,
+    )

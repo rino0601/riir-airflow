@@ -3,11 +3,11 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::compat::scheduler::{Inputs, RunFields, TaskFields};
 use crate::executor::{self, Executor, Workload};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
 
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, named_params, params,
@@ -20,10 +20,7 @@ const RUN_COLUMNS: &str = "r.id AS id, r.dag_id AS dag_id, r.run_id AS run_id,
     r.bundle_version AS bundle_version, r.logical_date AS logical_date,
     r.data_interval_start AS data_interval_start,
     r.data_interval_end AS data_interval_end, r.run_after AS run_after,
-    r.start_date AS start_date, r.end_date AS end_date, r.updated_at AS updated_at,
-    r.state AS state, r.clear_number AS clear_number, r.triggered_by AS triggered_by,
-    r.conf AS conf, r.queued_at AS queued_at, r.created_at AS created_at,
-    r.log_template_id AS log_template_id, r.context_carrier AS context_carrier,
+    r.triggered_by AS triggered_by,
     d.timetable_type AS timetable_type, d.timetable_partitioned AS timetable_partitioned,
     d.timetable_asset_gated AS timetable_asset_gated,
     d.asset_expression AS asset_expression, d.deadline AS deadline";
@@ -70,6 +67,9 @@ const NATIVE_TASK_REQUIREMENTS: &str = "NOT coalesce(d.has_task_concurrency_limi
     AND t.trigger_id IS NULL
     AND NOT coalesce(d.fail_fast, 0)";
 
+// Airflow stores the empty executor configuration as a protocol 5 pickle.
+const EMPTY_EXECUTOR_CONFIG: &[u8] = b"\x80\x05}\x94.";
+
 const SENTINEL_REGION: &str = "00000000000000000000000000000000";
 
 const UNFINISHED_TASK_STATES_SQL: &str = "'scheduled', 'queued', 'running', 'restarting',
@@ -86,181 +86,174 @@ fn is_busy(error: &rusqlite::Error) -> bool {
     )
 }
 
-fn get_optional_string(row: &rusqlite::Row<'_>, name: &str) -> Result<Option<String>, PyErr> {
-    row.get::<_, Option<String>>(name).map_err(sql_error)
+struct Timetable {
+    timetable_type: Option<String>,
+    timetable_partitioned: bool,
+    timetable_asset_gated: bool,
+    deadline: Option<String>,
+    asset_expression: Option<String>,
 }
 
-fn py_to_sql(error: PyErr) -> rusqlite::Error {
-    rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
-}
-
-fn set<'py>(dict: &Bound<'py, PyDict>, key: &str, value: impl IntoPyObject<'py>) -> PyResult<()> {
-    dict.set_item(key, value)
-}
-
-fn item<'py>(dict: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, pyo3::types::PyAny>> {
-    dict.get_item(key)?
-        .ok_or_else(|| PyValueError::new_err(format!("missing DTO field: {key}")))
-}
-
-fn optional_string(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<String>> {
-    let value = item(dict, key)?;
-    if value.is_none() {
-        Ok(None)
-    } else {
-        value.extract()
-    }
-}
-
-fn optional_i64(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<i64>> {
-    let value = item(dict, key)?;
-    if value.is_none() {
-        Ok(None)
-    } else {
-        value.extract()
-    }
-}
-
-fn bool_field(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<bool> {
-    item(dict, key)?.is_truthy()
-}
-
-fn optional_bytes(dict: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<Vec<u8>>> {
-    let value = item(dict, key)?;
-    if value.is_none() {
-        Ok(None)
-    } else {
-        value.extract()
-    }
-}
-
-fn run_dto<'py>(py: Python<'py>, row: &rusqlite::Row<'_>) -> PyResult<Bound<'py, PyDict>> {
-    let dto = PyDict::new(py);
-    set(&dto, "id", row.get::<_, i64>("id").map_err(sql_error)?)?;
-    for key in [
-        "dag_id",
-        "run_id",
-        "run_type",
-        "created_dag_version_id",
-        "bundle_version",
-        "logical_date",
-        "data_interval_start",
-        "data_interval_end",
-        "run_after",
-        "start_date",
-        "end_date",
-        "updated_at",
-        "state",
-        "triggered_by",
-        "conf",
-        "queued_at",
-        "created_at",
-        "context_carrier",
-        "timetable_type",
-        "asset_expression",
-        "deadline",
-    ] {
-        set(&dto, key, get_optional_string(row, key)?)?;
-    }
-    for key in ["backfill_id", "clear_number", "log_template_id"] {
-        set(
-            &dto,
-            key,
-            row.get::<_, Option<i64>>(key).map_err(sql_error)?,
-        )?;
-    }
-    for key in ["timetable_partitioned", "timetable_asset_gated"] {
-        set(&dto, key, row.get::<_, bool>(key).map_err(sql_error)?)?;
-    }
-    Ok(dto)
-}
-
-fn dag_dto<'py>(py: Python<'py>, row: &rusqlite::Row<'_>) -> PyResult<Bound<'py, PyDict>> {
-    let dto = PyDict::new(py);
-    for key in [
-        "dag_id",
-        "bundle_version",
-        "timetable_type",
-        "next_dagrun",
-        "next_dagrun_data_interval_start",
-        "next_dagrun_data_interval_end",
-        "next_dagrun_create_after",
-        "asset_expression",
-        "deadline",
-        "allowed_run_types",
-    ] {
-        set(&dto, key, get_optional_string(row, key)?)?;
-    }
-    for key in ["max_active_runs", "active_runs", "log_template_id"] {
-        set(
-            &dto,
-            key,
-            row.get::<_, Option<i64>>(key).map_err(sql_error)?,
-        )?;
-    }
-    for key in [
-        "timetable_partitioned",
-        "timetable_asset_gated",
-        "has_task_concurrency_limits",
-    ] {
-        set(&dto, key, row.get::<_, bool>(key).map_err(sql_error)?)?;
-    }
-    set(
-        &dto,
-        "dag_version_id",
-        get_optional_string(row, "dag_version_id")?,
-    )?;
-    Ok(dto)
-}
-
-fn transaction_query_run<'py>(
-    py: Python<'py>,
-    transaction: &rusqlite::Transaction<'_>,
-    dag_id: Option<String>,
-    logical_date: Option<String>,
-) -> rusqlite::Result<Option<Bound<'py, PyDict>>> {
-    let sql = format!(
-        "SELECT {RUN_COLUMNS} FROM dag_run AS r
-         JOIN dag AS d ON d.dag_id = r.dag_id
-         WHERE r.dag_id = ?1 AND r.logical_date = ?2 LIMIT 1"
-    );
-    transaction
-        .query_row(&sql, params![dag_id, logical_date], |row| {
-            run_dto(py, row).map_err(py_to_sql)
+impl Timetable {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            timetable_type: row.get("timetable_type")?,
+            timetable_partitioned: row.get("timetable_partitioned")?,
+            timetable_asset_gated: row.get("timetable_asset_gated")?,
+            deadline: row.get("deadline")?,
+            asset_expression: row.get("asset_expression")?,
         })
-        .optional()
+    }
+
+    fn plain(&self) -> bool {
+        !self.timetable_partitioned
+            && !self.timetable_asset_gated
+            && self.deadline.is_none()
+            && self.asset_expression.is_none()
+    }
+
+    fn periodic(&self) -> bool {
+        self.plain()
+            && matches!(
+                self.timetable_type.as_deref(),
+                Some(
+                    "CronDataIntervalTimetable"
+                        | "CronTriggerTimetable"
+                        | "DeltaDataIntervalTimetable"
+                        | "DeltaTriggerTimetable"
+                )
+            )
+    }
 }
 
-fn task_dto<'py>(py: Python<'py>, row: &rusqlite::Row<'_>) -> PyResult<Bound<'py, PyDict>> {
-    let dto = PyDict::new(py);
-    for key in [
-        "id",
-        "task_id",
-        "dag_id",
-        "run_id",
-        "dag_version_id",
-        "context_carrier",
-        "queue",
-        "bundle_name",
-        "relative_fileloc",
-        "logical_date",
-        "run_after",
-        "data_interval_start",
-        "data_interval_end",
-        "bundle_version",
-        "version_bundle_version",
-        "version_data",
-    ] {
-        set(&dto, key, get_optional_string(row, key)?)?;
+pub(crate) struct Run {
+    pub id: i64,
+    pub dag_id: String,
+    pub run_id: String,
+    pub run_type: String,
+    pub backfill_id: Option<i64>,
+    pub created_dag_version_id: Option<String>,
+    pub bundle_version: Option<String>,
+    pub logical_date: Option<String>,
+    pub data_interval_start: Option<String>,
+    pub data_interval_end: Option<String>,
+    pub run_after: String,
+    pub triggered_by: Option<String>,
+    timetable: Timetable,
+}
+
+impl Run {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            dag_id: row.get("dag_id")?,
+            run_id: row.get("run_id")?,
+            run_type: row.get("run_type")?,
+            backfill_id: row.get("backfill_id")?,
+            created_dag_version_id: row.get("created_dag_version_id")?,
+            bundle_version: row.get("bundle_version")?,
+            logical_date: row.get("logical_date")?,
+            data_interval_start: row.get("data_interval_start")?,
+            data_interval_end: row.get("data_interval_end")?,
+            run_after: row.get("run_after")?,
+            triggered_by: row.get("triggered_by")?,
+            timetable: Timetable::read(row)?,
+        })
     }
-    for key in ["try_number", "pool_slots", "priority_weight"] {
-        set(
-            &dto,
-            key,
-            row.get::<_, Option<i64>>(key).map_err(sql_error)?,
-        )?;
+}
+
+pub(crate) struct Schedule {
+    pub dag_id: String,
+    pub bundle_version: Option<String>,
+    pub dag_version_id: Option<String>,
+    pub max_active_runs: Option<i64>,
+    pub log_template_id: Option<i64>,
+    pub allowed_run_types: Option<String>,
+    pub has_task_concurrency_limits: bool,
+    timetable: Timetable,
+    pub dates: Dates,
+}
+
+impl Schedule {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            dag_id: row.get("dag_id")?,
+            bundle_version: row.get("bundle_version")?,
+            dag_version_id: row.get("dag_version_id")?,
+            max_active_runs: row.get("max_active_runs")?,
+            log_template_id: row.get("log_template_id")?,
+            allowed_run_types: row.get("allowed_run_types")?,
+            has_task_concurrency_limits: row.get("has_task_concurrency_limits")?,
+            timetable: Timetable::read(row)?,
+            dates: Dates::read(row)?,
+        })
     }
-    Ok(dto)
+}
+
+pub(crate) struct Dates {
+    pub next_dagrun: Option<String>,
+    pub next_dagrun_data_interval_start: Option<String>,
+    pub next_dagrun_data_interval_end: Option<String>,
+    pub next_dagrun_create_after: Option<String>,
+}
+
+impl Dates {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            next_dagrun: row.get("next_dagrun")?,
+            next_dagrun_data_interval_start: row.get("next_dagrun_data_interval_start")?,
+            next_dagrun_data_interval_end: row.get("next_dagrun_data_interval_end")?,
+            next_dagrun_create_after: row.get("next_dagrun_create_after")?,
+        })
+    }
+}
+
+pub(crate) struct Task {
+    pub id: String,
+    pub task_id: String,
+    pub dag_id: String,
+    pub run_id: String,
+    pub dag_version_id: Option<String>,
+    pub context_carrier: Option<String>,
+    pub queue: String,
+    pub bundle_name: String,
+    pub relative_fileloc: Option<String>,
+    pub logical_date: Option<String>,
+    pub run_after: String,
+    pub data_interval_start: Option<String>,
+    pub data_interval_end: Option<String>,
+    pub bundle_version: Option<String>,
+    pub version_bundle_version: Option<String>,
+    pub version_data: Option<String>,
+    pub try_number: i64,
+    pub pool_slots: i64,
+    pub priority_weight: Option<i64>,
+}
+
+impl Task {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: row.get("id")?,
+            task_id: row.get("task_id")?,
+            dag_id: row.get("dag_id")?,
+            run_id: row.get("run_id")?,
+            dag_version_id: row.get("dag_version_id")?,
+            context_carrier: row.get("context_carrier")?,
+            queue: row.get("queue")?,
+            bundle_name: row.get("bundle_name")?,
+            relative_fileloc: row.get("relative_fileloc")?,
+            logical_date: row.get("logical_date")?,
+            run_after: row.get("run_after")?,
+            data_interval_start: row.get("data_interval_start")?,
+            data_interval_end: row.get("data_interval_end")?,
+            bundle_version: row.get("bundle_version")?,
+            version_bundle_version: row.get("version_bundle_version")?,
+            version_data: row.get("version_data")?,
+            try_number: row.get("try_number")?,
+            pool_slots: row.get("pool_slots")?,
+            priority_weight: row.get("priority_weight")?,
+        })
+    }
 }
 
 pub fn status(database: &Path) -> rusqlite::Result<Value> {
@@ -333,17 +326,18 @@ impl NativeScheduler {
         })
     }
 
+    fn active_task(&self) -> PyResult<Option<String>> {
+        executor::active_task(&self.connection).map_err(sql_error)
+    }
+
+    fn wait_for_task(&mut self) -> PyResult<()> {
+        self.executor.wait(&mut self.connection)
+    }
+}
+
+impl NativeScheduler {
     /// Admit scheduled runs and dispatch ready work in separate SQLite transactions.
-    fn run_iteration(
-        &mut self,
-        phases: &Bound<'_, PyAny>,
-        dag_run_limit: i64,
-        create_limit: i64,
-        max_tis: i64,
-        job_id: i64,
-        now: &str,
-        create_runs: bool,
-    ) -> PyResult<usize> {
+    fn run_iteration(&mut self, inputs: &Inputs<'_>, job_id: i64, now: &str) -> PyResult<usize> {
         let lease = self.executor.available(&mut self.connection)?;
         let pending_assets: bool = self
             .connection
@@ -359,7 +353,7 @@ impl NativeScheduler {
             ));
         }
 
-        let status = self.create_scheduled_runs(phases, create_limit, job_id, now, create_runs)?;
+        let status = self.create_scheduled_runs(inputs, job_id, now)?;
         match status.as_str() {
             "fallback" => {
                 return Err(PyValueError::new_err(
@@ -370,7 +364,7 @@ impl NativeScheduler {
             _ => {}
         }
 
-        let (status, _) = self.claim_dag_runs(phases, dag_run_limit, now)?;
+        let (status, _) = self.claim_dag_runs(inputs.run_limit, now)?;
         match status.as_str() {
             "fallback" => {
                 return Err(PyValueError::new_err(
@@ -381,7 +375,7 @@ impl NativeScheduler {
             _ => {}
         }
 
-        let delegate = match self.schedule_dependencies(phases, dag_run_limit, job_id, now)? {
+        let delegate = match self.schedule_dependencies(inputs, inputs.run_limit, job_id, now)? {
             Some(delegate) => delegate,
             None => return Ok(0),
         };
@@ -393,7 +387,7 @@ impl NativeScheduler {
         let Some(lease) = lease else {
             return Ok(0);
         };
-        let (status, count) = self.claim_task(phases, max_tis, job_id, now, lease)?;
+        let (status, count) = self.claim_task(inputs, 1, job_id, now, lease)?;
         match status.as_str() {
             "fallback" => Err(PyValueError::new_err("unsupported task workload")),
             "locked" => Ok(0),
@@ -404,7 +398,7 @@ impl NativeScheduler {
     /// Rebuild the single executor slot from a queued row left by a dead job.
     fn recover_queued_workloads(
         &mut self,
-        phases: &Bound<'_, PyAny>,
+        inputs: &Inputs<'_>,
         job_id: i64,
         limit: i64,
         stale_before: &str,
@@ -412,7 +406,7 @@ impl NativeScheduler {
         let Some(lease) = self.executor.available(&mut self.connection)? else {
             return Ok(Some(0));
         };
-        let py = phases.py();
+
         let transaction = match self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -457,7 +451,7 @@ impl NativeScheduler {
                     named_params! {":job_id": job_id, ":sentinel_region": SENTINEL_REGION},
                     |row| {
                         if row.get::<_, bool>("supported")? {
-                            let dto = task_dto(py, row).map_err(py_to_sql)?;
+                            let dto = Task::read(row)?;
                             Ok(Some((dto, row.get::<_, i64>("previous_job_id")?)))
                         } else {
                             Ok(None)
@@ -479,7 +473,7 @@ impl NativeScheduler {
             transaction.commit().map_err(sql_error)?;
             return Ok(Some(0));
         }
-        let Some(workload) = prepare_workload(phases, &dto)? else {
+        let Some(workload) = prepare_workload(inputs, &transaction, &dto)? else {
             return Ok(None);
         };
         let updated = transaction
@@ -499,15 +493,6 @@ impl NativeScheduler {
         Ok(Some(usize::from(self.launch(workload, lease)?)))
     }
 
-    fn active_task(&self) -> PyResult<Option<String>> {
-        executor::active_task(&self.connection).map_err(sql_error)
-    }
-    fn wait_for_task(&mut self) -> PyResult<()> {
-        self.executor.wait(&mut self.connection)
-    }
-}
-
-impl NativeScheduler {
     fn launch(&mut self, workload: Workload, lease: File) -> PyResult<bool> {
         if let Err(err) = self.executor.launch(workload, lease) {
             eprintln!("Could not launch native task supervisor: {err}");
@@ -519,16 +504,14 @@ impl NativeScheduler {
 
     fn create_scheduled_runs(
         &mut self,
-        phases: &Bound<'_, PyAny>,
-        limit: i64,
+        inputs: &Inputs<'_>,
         job_id: i64,
         now: &str,
-        enabled: bool,
     ) -> PyResult<String> {
-        if !enabled {
+        if !inputs.create_runs {
             return Ok("committed".into());
         }
-        let py = phases.py();
+
         let transaction = match self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -539,8 +522,7 @@ impl NativeScheduler {
         };
         let sql = format!(
             "SELECT {DAG_COLUMNS}, dv.id AS dag_version_id,
-                (SELECT max(id) FROM log_template) AS log_template_id,
-                coalesce(a.num_running, 0) AS active_runs
+                (SELECT max(id) FROM log_template) AS log_template_id
              FROM dag AS d
              LEFT JOIN dag_version AS dv ON dv.id = (
                  SELECT id FROM dag_version AS v WHERE v.dag_id = d.dag_id
@@ -557,58 +539,23 @@ impl NativeScheduler {
                  AND coalesce(a.num_running, 0) < coalesce(d.max_active_runs, 0)
              ORDER BY d.next_dagrun_create_after, d.dag_id LIMIT ?2"
         );
-        let mut candidates = Vec::new();
-        {
-            let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
-            let rows = statement
-                .query_map(params![now, limit], |row| {
-                    let dto = dag_dto(py, row).map_err(py_to_sql)?;
-                    dto.set_item("job_id", job_id).map_err(py_to_sql)?;
-                    let dag_id = get_optional_string(row, "dag_id").map_err(py_to_sql)?;
-                    let next_dagrun = get_optional_string(row, "next_dagrun").map_err(py_to_sql)?;
-                    let existing = transaction_query_run(py, &transaction, dag_id, next_dagrun)?;
-                    dto.set_item("existing_run", existing).map_err(py_to_sql)?;
-                    Ok(dto)
-                })
-                .map_err(sql_error)?;
-            for row in rows {
-                let dto = row.map_err(sql_error)?;
-                let max = optional_i64(&dto, "max_active_runs")?.unwrap_or(0);
-                let active = optional_i64(&dto, "active_runs")?.unwrap_or(0);
-                let dag_id = optional_string(&dto, "dag_id")?.ok_or_else(|| {
-                    PyValueError::new_err("missing dag id in scheduled run candidate")
-                })?;
-                if max <= 0 || active >= max {
-                    transaction
-                        .execute(
-                            "UPDATE dag SET exceeds_max_non_backfill = 1 WHERE dag_id = ?1",
-                            params![dag_id],
-                        )
-                        .map_err(sql_error)?;
-                    continue;
-                }
-                candidates.push(dto);
-            }
-        }
-        if candidates.is_empty() {
-            transaction.commit().map_err(sql_error)?;
-            return Ok("committed".into());
-        }
-        let prepared =
-            phases.call_method1("prepare_scheduled_runs", (PyList::new(py, &candidates)?,))?;
-        if prepared.is_none() {
-            return Ok("fallback".into());
-        }
-        let prepared = prepared.cast::<PyList>()?;
-        for entry in prepared.iter() {
-            let entry = entry.cast::<PyDict>()?;
-            let dag_id = optional_string(entry, "dag_id")?
-                .ok_or_else(|| PyValueError::new_err("missing dag id in prepared scheduled run"))?;
-            let next_value = item(entry, "next")?;
-            let next = next_value.cast::<PyDict>()?;
-            let run = item(entry, "run")?;
-            if !run.is_none() {
-                let run = run.cast::<PyDict>()?;
+
+        let candidates = transaction
+            .prepare(&sql)
+            .map_err(sql_error)?
+            .query_map(params![now, inputs.create_limit], Schedule::read)
+            .map_err(sql_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql_error)?;
+        for candidate in candidates {
+            let dag_id = &candidate.dag_id;
+            let max = candidate.max_active_runs.unwrap_or_default();
+            let Some(prepared) = prepare_scheduled_run(inputs, &transaction, &candidate, job_id)?
+            else {
+                return Ok("fallback".into());
+            };
+            let next = prepared.dates;
+            if let Some(run) = prepared.run {
                 transaction
                     .execute(
                         "INSERT INTO dag_run (
@@ -620,31 +567,28 @@ impl NativeScheduler {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
                         ?13, ?14, ?15, 0, ?16, ?17, ?18)",
                         params![
-                            optional_string(run, "dag_id")?,
-                            optional_string(run, "queued_at")?,
-                            optional_string(run, "logical_date")?,
-                            optional_string(run, "data_interval_start")?,
-                            optional_string(run, "data_interval_end")?,
-                            optional_string(run, "run_after")?,
-                            optional_string(run, "state")?,
-                            optional_string(run, "run_id")?,
-                            optional_i64(run, "creating_job_id")?,
-                            optional_string(run, "run_type")?,
-                            optional_string(run, "triggered_by")?,
-                            optional_string(run, "conf")?,
-                            optional_i64(run, "log_template_id")?.unwrap_or(0),
-                            optional_string(run, "created_at")?,
-                            optional_string(run, "updated_at")?,
-                            optional_string(run, "bundle_version")?,
-                            optional_string(run, "context_carrier")?,
-                            optional_string(run, "created_dag_version_id")?,
+                            dag_id,
+                            run.queued_at,
+                            run.logical_date,
+                            run.data_interval_start,
+                            run.data_interval_end,
+                            run.run_after,
+                            "queued",
+                            run.run_id,
+                            job_id,
+                            "scheduled",
+                            "TIMETABLE",
+                            "{}",
+                            candidate.log_template_id.unwrap_or_default(),
+                            run.queued_at,
+                            run.queued_at,
+                            prepared.bundle_version,
+                            carrier_json(run.context_carrier),
+                            candidate.dag_version_id,
                         ],
                     )
                     .map_err(sql_error)?;
-                let tasks_value = item(entry, "tasks")?;
-                let tasks = tasks_value.cast::<PyList>()?;
-                for task in tasks.iter() {
-                    let task = task.cast::<PyDict>()?;
+                for task in prepared.tasks {
                     transaction
                         .execute(
                             "INSERT INTO task_instance (
@@ -656,27 +600,27 @@ impl NativeScheduler {
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11,
                             ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                             params![
-                                optional_string(task, "id")?,
-                                optional_string(task, "task_id")?,
-                                optional_string(task, "dag_id")?,
-                                optional_string(task, "run_id")?,
-                                optional_i64(task, "region_index")?,
-                                optional_string(task, "region_id")?,
-                                optional_i64(task, "try_number")?,
-                                optional_i64(task, "max_tries")?,
-                                optional_string(task, "hostname")?,
-                                optional_string(task, "unixname")?,
-                                optional_string(task, "queue")?,
-                                optional_string(task, "pool")?,
-                                optional_i64(task, "pool_slots")?,
-                                optional_i64(task, "priority_weight")?,
-                                optional_string(task, "operator")?,
-                                optional_string(task, "custom_operator_name")?,
-                                item(task, "is_stub")?.is_truthy()?,
-                                optional_bytes(task, "executor_config")?,
-                                optional_string(task, "task_display_name")?,
-                                optional_string(task, "dag_version_id")?,
-                                optional_string(task, "context_carrier")?,
+                                uuid::Uuid::now_v7().simple().to_string(),
+                                task.task_id,
+                                dag_id,
+                                run.run_id,
+                                -1,
+                                SENTINEL_REGION,
+                                0,
+                                task.max_tries,
+                                "",
+                                task.unixname,
+                                task.queue,
+                                task.pool,
+                                task.pool_slots,
+                                task.priority_weight,
+                                task.operator,
+                                task.custom_operator_name,
+                                task.is_stub,
+                                task.has_config.then_some(EMPTY_EXECUTOR_CONFIG),
+                                task.display_name,
+                                candidate.dag_version_id,
+                                carrier_json(task.context_carrier),
                             ],
                         )
                         .map_err(sql_error)?;
@@ -690,14 +634,6 @@ impl NativeScheduler {
                     |row| row.get(0),
                 )
                 .map_err(sql_error)?;
-            let max = candidates
-                .iter()
-                .find_map(|candidate| {
-                    (optional_string(candidate, "dag_id").ok()?.as_deref() == Some(dag_id.as_str()))
-                        .then(|| optional_i64(candidate, "max_active_runs").ok().flatten())
-                        .flatten()
-                })
-                .unwrap_or(0);
             let exceeds = max <= 0 || active >= max;
             transaction
                 .execute(
@@ -708,10 +644,10 @@ impl NativeScheduler {
                         exceeds_max_non_backfill = ?5
                      WHERE dag_id = ?6",
                     params![
-                        optional_string(next, "next_dagrun")?,
-                        optional_string(next, "next_dagrun_data_interval_start")?,
-                        optional_string(next, "next_dagrun_data_interval_end")?,
-                        optional_string(next, "next_dagrun_create_after")?,
+                        next.next_dagrun,
+                        next.next_dagrun_data_interval_start,
+                        next.next_dagrun_data_interval_end,
+                        next.next_dagrun_create_after,
                         exceeds,
                         dag_id,
                     ],
@@ -722,13 +658,7 @@ impl NativeScheduler {
         Ok("committed".into())
     }
 
-    fn claim_dag_runs(
-        &mut self,
-        phases: &Bound<'_, PyAny>,
-        limit: i64,
-        now: &str,
-    ) -> PyResult<(String, usize)> {
-        let py = phases.py();
+    fn claim_dag_runs(&mut self, limit: i64, now: &str) -> PyResult<(String, usize)> {
         let transaction = match self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -761,9 +691,7 @@ impl NativeScheduler {
         );
         let candidates = {
             let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
-            let rows = statement
-                .query_map([limit], |row| run_dto(py, row).map_err(py_to_sql))
-                .map_err(sql_error)?;
+            let rows = statement.query_map([limit], Run::read).map_err(sql_error)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?
         };
         if candidates.is_empty() {
@@ -772,14 +700,14 @@ impl NativeScheduler {
         }
 
         for candidate in &candidates {
-            if !supported_claim_run(candidate)? {
+            if !candidate.claimable() {
                 return Ok(("fallback".into(), 0));
             }
         }
 
         let mut claimed = 0;
         for candidate in candidates {
-            let id: i64 = item(&candidate, "id")?.extract()?;
+            let id: i64 = candidate.id;
             let updated = match transaction.execute(
                 "UPDATE dag_run AS r
                 SET state = 'running', start_date = ?1, end_date = NULL, updated_at = ?2
@@ -808,12 +736,11 @@ impl NativeScheduler {
 
     fn schedule_dependencies(
         &mut self,
-        phases: &Bound<'_, PyAny>,
+        inputs: &Inputs<'_>,
         limit: i64,
         job_id: i64,
         now: &str,
     ) -> PyResult<Option<Vec<i64>>> {
-        let py = phases.py();
         let transaction = match self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -833,70 +760,34 @@ impl NativeScheduler {
         );
         let candidates = {
             let mut statement = transaction.prepare(&sql).map_err(sql_error)?;
-            let rows = statement
-                .query_map([limit], |row| run_dto(py, row).map_err(py_to_sql))
-                .map_err(sql_error)?;
+            let rows = statement.query_map([limit], Run::read).map_err(sql_error)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(sql_error)?
         };
         if candidates.is_empty() {
             transaction.commit().map_err(sql_error)?;
             return Ok(Some(Vec::new()));
         }
-        let graphs = phases.call_method1(
-            "prepare_dependency_graphs",
-            (PyList::new(py, &candidates)?,),
-        )?;
-        let graphs = graphs.cast::<PyList>()?;
-        if graphs.len() != candidates.len() {
-            return Err(PyValueError::new_err(
-                "dependency graph callback returned the wrong number of entries",
-            ));
-        }
-
         let mut delegate = Vec::new();
-        'runs: for (dto, graph) in candidates.iter().zip(graphs.iter()) {
-            let run_id: i64 = item(dto, "id")?.extract()?;
-            if !supported_dependency_run(dto)? || graph.is_none() {
+        'runs: for dto in candidates {
+            let run_id = dto.id;
+            let Some(graph) = dependency_graph(inputs, &transaction, &dto)? else {
                 delegate.push(run_id);
                 continue;
-            }
-            let graph = graph.cast::<PyDict>()?;
-            let graph = dependency_graph(&graph)?;
-            let dag_id = optional_string(dto, "dag_id")?
-                .ok_or_else(|| PyValueError::new_err("missing dag id in dependency candidate"))?;
-            let run_name = optional_string(dto, "run_id")?
-                .ok_or_else(|| PyValueError::new_err("missing run id in dependency candidate"))?;
-            let version = optional_string(dto, "created_dag_version_id")?;
-            let mut tis = dependency_tis(&transaction, &dag_id, &run_name)?;
-            for ti in &mut tis {
-                if ti.state.as_deref() != Some("up_for_retry") || ti.retry_at.is_some() {
-                    continue;
-                }
-                let Some(deadline) = graph.retry_at.get(&ti.id) else {
-                    delegate.push(run_id);
-                    continue 'runs;
-                };
-                let updated = match transaction.execute(
-                    "UPDATE task_instance SET retry_at = ?1 WHERE id = ?2
-                     AND working_set IS TRUE AND state = 'up_for_retry' AND retry_at IS NULL",
-                    params![deadline, ti.id],
-                ) {
-                    Ok(updated) => updated,
-                    Err(error) if is_busy(&error) => return Ok(None),
-                    Err(error) => return Err(sql_error(error)),
-                };
-                if updated != 1 {
-                    delegate.push(run_id);
-                    continue 'runs;
-                }
-                ti.retry_at = Some(deadline.clone());
-            }
+            };
+            let dag_id = dto.dag_id;
+            let run_name = dto.run_id;
+            let version = dto.created_dag_version_id;
+            let tis = dependency_tis(&transaction, &dag_id, &run_name)?;
             let mut ti_states = HashMap::new();
             let mut propagatable = Vec::new();
             let mut premature = Vec::new();
             for ti in &tis {
                 ti_states.insert(ti.task_id.clone(), ti.state.clone());
                 let up_for_retry = ti.state.as_deref() == Some("up_for_retry");
+                if up_for_retry && ti.retry_at.is_none() {
+                    delegate.push(run_id);
+                    continue 'runs;
+                }
                 let due_retry = up_for_retry
                     && ti
                         .retry_at
@@ -904,7 +795,7 @@ impl NativeScheduler {
                         .is_some_and(|retry_at| retry_at <= now);
                 if ti.state.is_none() || due_retry {
                     propagatable.push((ti.id.clone(), ti.task_id.clone()));
-                } else if up_for_retry && ti.retry_at.is_some() {
+                } else if up_for_retry {
                     premature.push((ti.id.clone(), ti.task_id.clone()));
                 }
             }
@@ -1256,7 +1147,7 @@ impl NativeScheduler {
 
     fn claim_task(
         &mut self,
-        phases: &Bound<'_, PyAny>,
+        inputs: &Inputs<'_>,
         max_tis: i64,
         job_id: i64,
         now: &str,
@@ -1265,7 +1156,7 @@ impl NativeScheduler {
         if max_tis <= 0 {
             return Ok(("committed".into(), 0));
         }
-        let py = phases.py();
+
         let transaction = match self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1324,10 +1215,8 @@ impl NativeScheduler {
                         let supported = row.get::<_, i64>("supported")? != 0;
                         let pool: String = row.get::<_, String>("selected_pool")?;
                         let slots: i64 = row.get::<_, i64>("pool_slots")?;
-                        let dag_id: String = row.get::<_, String>("dag_id")?;
-                        let task_id: String = row.get::<_, String>("task_id")?;
-                        let dto = task_dto(py, row).map_err(py_to_sql)?;
-                        Ok((supported, pool, slots, dag_id, task_id, dto))
+                        let dto = Task::read(row)?;
+                        Ok((supported, pool, slots, dto))
                     },
                 )
                 .map_err(sql_error)?;
@@ -1335,7 +1224,7 @@ impl NativeScheduler {
             let mut found = None;
             let mut count = 0;
             for row in rows {
-                let (supported, pool, slots, _, _, dto) = row.map_err(sql_error)?;
+                let (supported, pool, slots, dto) = row.map_err(sql_error)?;
                 count += 1;
                 if !supported {
                     return Ok(("fallback".into(), 0));
@@ -1346,9 +1235,7 @@ impl NativeScheduler {
                 match pools.get(&pool) {
                     None => starved_pools.push(pool),
                     Some(&(total, open)) if (total != -1 && slots > total) || slots > open => {
-                        let dag_id: String = item(&dto, "dag_id")?.extract()?;
-                        let task_id: String = item(&dto, "task_id")?.extract()?;
-                        starved_tasks.push((dag_id, task_id));
+                        starved_tasks.push((dto.dag_id, dto.task_id));
                     }
                     Some(_) => found = Some(dto),
                 }
@@ -1363,7 +1250,7 @@ impl NativeScheduler {
             return Ok(("committed".into(), 0));
         };
 
-        let Some(workload) = prepare_workload(phases, &dto)? else {
+        let Some(workload) = prepare_workload(inputs, &transaction, &dto)? else {
             return Ok(("fallback".into(), 0));
         };
         let updated = match transaction.execute(
@@ -1391,32 +1278,13 @@ impl NativeScheduler {
     }
 }
 
-fn supported_claim_run(dto: &Bound<'_, PyDict>) -> PyResult<bool> {
-    if optional_i64(dto, "backfill_id")?.is_some() {
-        return Ok(false);
-    }
-    match optional_string(dto, "run_type")?.as_deref() {
-        Some("manual") => Ok(true),
-        Some("scheduled") => {
-            let timetable = optional_string(dto, "timetable_type")?;
-            Ok(
-                optional_string(dto, "triggered_by")?.as_deref() == Some("TIMETABLE")
-                    && matches!(
-                        timetable.as_deref(),
-                        Some(
-                            "CronDataIntervalTimetable"
-                                | "CronTriggerTimetable"
-                                | "DeltaDataIntervalTimetable"
-                                | "DeltaTriggerTimetable"
-                        )
-                    )
-                    && !bool_field(dto, "timetable_partitioned")?
-                    && !bool_field(dto, "timetable_asset_gated")?
-                    && optional_string(dto, "asset_expression")?.is_none()
-                    && optional_string(dto, "deadline")?.is_none(),
-            )
-        }
-        _ => Ok(false),
+impl Run {
+    fn claimable(&self) -> bool {
+        self.backfill_id.is_none()
+            && (self.run_type == "manual"
+                || (self.run_type == "scheduled"
+                    && self.triggered_by.as_deref() == Some("TIMETABLE")
+                    && self.timetable.periodic()))
     }
 }
 
@@ -1430,61 +1298,208 @@ struct DependencyTi {
     region_id: Option<String>,
 }
 
-fn supported_dependency_run(dto: &Bound<'_, PyDict>) -> PyResult<bool> {
-    if optional_i64(dto, "backfill_id")?.is_some()
-        || optional_string(dto, "created_dag_version_id")?.is_none()
-    {
-        return Ok(false);
-    }
-    let timetable = optional_string(dto, "timetable_type")?;
-    if !matches!(
-        timetable.as_deref(),
-        Some(
-            "NullTimetable"
-                | "CronDataIntervalTimetable"
-                | "CronTriggerTimetable"
-                | "DeltaDataIntervalTimetable"
-                | "DeltaTriggerTimetable"
-        )
-    ) || bool_field(dto, "timetable_partitioned")?
-        || bool_field(dto, "timetable_asset_gated")?
-        || optional_string(dto, "asset_expression")?.is_some()
-        || optional_string(dto, "deadline")?.is_some()
-    {
-        return Ok(false);
-    }
-    match optional_string(dto, "run_type")?.as_deref() {
-        Some("manual") => Ok(true),
-        Some("scheduled") => Ok(optional_string(dto, "triggered_by")?.as_deref()
-            == Some("TIMETABLE")
-            && timetable.as_deref() != Some("NullTimetable")),
-        _ => Ok(false),
-    }
-}
-
 struct DependencyGraph {
     upstreams: HashMap<String, Vec<String>>,
     leaves: HashSet<String>,
-    retry_at: HashMap<String, String>,
 }
 
-fn dependency_graph(entry: &Bound<'_, PyDict>) -> PyResult<DependencyGraph> {
-    let binding = item(entry, "upstreams")?;
-    let upstreams = binding.cast::<PyDict>()?;
-    let mut predecessors = HashMap::new();
-    for (task_id, parents) in upstreams.iter() {
-        predecessors.insert(task_id.extract()?, parents.extract()?);
-    }
-    let leaves: Vec<String> = item(entry, "leaves")?.extract()?;
-    let retry_at = match entry.get_item("retry_at")? {
-        Some(value) if !value.is_none() => value.extract()?,
-        _ => HashMap::new(),
+struct PreparedRun {
+    dates: Dates,
+    run: Option<RunFields>,
+    tasks: Vec<TaskFields>,
+    bundle_version: Option<String>,
+}
+
+fn carrier_json(carrier: Option<HashMap<String, String>>) -> String {
+    carrier.map_or_else(
+        || "null".into(),
+        |value| json!({"__var":value,"__type":"dict"}).to_string(),
+    )
+}
+
+fn prepare_scheduled_run(
+    inputs: &Inputs<'_>,
+    db: &Connection,
+    candidate: &Schedule,
+    job_id: i64,
+) -> PyResult<Option<PreparedRun>> {
+    let Some(version) = candidate.dag_version_id.as_deref() else {
+        return Ok(None);
     };
-    Ok(DependencyGraph {
-        upstreams: predecessors,
-        leaves: leaves.into_iter().collect(),
-        retry_at,
-    })
+    if !candidate.timetable.periodic() || candidate.has_task_concurrency_limits {
+        return Ok(None);
+    }
+    if let Some(types) = candidate
+        .allowed_run_types
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        let allowed: Value = serde_json::from_str(types).map_err(executor::error)?;
+        if !allowed.is_null()
+            && !allowed
+                .as_array()
+                .is_some_and(|types| types.iter().any(|v| v == "scheduled"))
+        {
+            return Ok(None);
+        }
+    }
+    let Some(dag) = inputs.load_dag(db, version)? else {
+        return Ok(None);
+    };
+    let schedule = dag.schedule()?;
+    if !schedule.periodic
+        || schedule.partitioned
+        || schedule.asset_gated
+        || schedule.asset_triggered
+        || !matches!(
+            schedule.module.as_str(),
+            "airflow.timetables.interval" | "airflow.timetables.trigger"
+        )
+        || dag.dynamic
+        || dag.deadline
+    {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT {RUN_COLUMNS} FROM dag_run AS r
+         JOIN dag AS d ON d.dag_id = r.dag_id
+         WHERE r.dag_id = ?1 AND r.logical_date = ?2 LIMIT 1"
+    );
+    let existing = db
+        .query_row(
+            &sql,
+            params![candidate.dag_id, candidate.dates.next_dagrun],
+            Run::read,
+        )
+        .optional()
+        .map_err(sql_error)?;
+    let bundle_version = if schedule.disable_bundle_versioning {
+        None
+    } else {
+        candidate.bundle_version.clone()
+    };
+    let Some(info) = dag.next_info(candidate)? else {
+        return Ok(None);
+    };
+    if info.partition_key || info.partition_date {
+        return Ok(None);
+    }
+    let reference = info.reference(
+        candidate,
+        existing.as_ref(),
+        job_id,
+        bundle_version.as_deref(),
+    )?;
+    let dates = reference.calculate_dates(&dag)?;
+    let mut tasks = Vec::new();
+    let run = if existing.is_some() {
+        None
+    } else {
+        for task in dag.tasks()? {
+            if task.expands {
+                return Ok(None);
+            }
+            if !reference.in_range(&task)? {
+                continue;
+            }
+            let fields = reference.task_fields(&task)?;
+            if fields.nonempty_config || fields.executor {
+                return Ok(None);
+            }
+            tasks.push(fields);
+        }
+        Some(reference.fields()?)
+    };
+    Ok(Some(PreparedRun {
+        dates,
+        run,
+        tasks,
+        bundle_version,
+    }))
+}
+
+fn dependency_graph(
+    inputs: &Inputs<'_>,
+    db: &Connection,
+    run: &Run,
+) -> PyResult<Option<DependencyGraph>> {
+    let Some(version) = run.created_dag_version_id.as_deref() else {
+        return Ok(None);
+    };
+    if !run.claimable()
+        || !(run.timetable.periodic()
+            || (run.timetable.plain()
+                && run.timetable.timetable_type.as_deref() == Some("NullTimetable")))
+    {
+        return Ok(None);
+    }
+    if run.bundle_version.as_deref().is_none_or(str::is_empty) {
+        let latest: Option<String> = db
+            .query_row(
+                "SELECT id FROM dag_version WHERE dag_id=?1 ORDER BY version_number DESC LIMIT 1",
+                [&run.dag_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        if latest.as_deref() != Some(version) {
+            return Ok(None);
+        }
+    }
+    let logical = inputs.logical_date(run.logical_date.as_deref())?;
+    if logical.future {
+        return Ok(None);
+    }
+    let Some(dag) = inputs.load_dag(db, version)? else {
+        return Ok(None);
+    };
+    let flags = dag.constraints()?;
+    if dag.dynamic
+        || dag.deadline
+        || flags.partial
+        || flags.timeout
+        || flags.task_limits
+        || flags.failure_callback
+        || flags.success_callback
+        || flags.max_failures > 0
+    {
+        return Ok(None);
+    }
+    let mut upstreams = HashMap::new();
+    let mut leaves = HashSet::new();
+    for task in dag.tasks()? {
+        if task.expands || !logical.in_range(&task)? {
+            return Ok(None);
+        }
+        let t = task.dependencies()?;
+        if !t.default_deps
+            || t.trigger_rule != "all_success"
+            || t.depends_on_past
+            || t.wait_for_downstream
+            || t.wait_for_past_depends_before_skipping
+            || t.dag_limit
+            || t.run_limit
+            || t.inherits_from_skipmixin
+            || t.can_skip_downstream
+            || t.is_empty
+            || t.setup
+            || t.teardown
+            || t.inlets
+            || t.outlets
+            || t.executor
+            || t.start_from_trigger
+            || t.start_trigger_args
+            || t.on_failure_fail_dagrun
+            || t.callbacks
+        {
+            return Ok(None);
+        }
+        if !t.downstream {
+            leaves.insert(t.id.clone());
+        }
+        upstreams.insert(t.id, t.parents);
+    }
+    Ok((!upstreams.is_empty()).then_some(DependencyGraph { upstreams, leaves }))
 }
 
 fn dependency_tis(
@@ -1517,17 +1532,36 @@ fn dependency_tis(
 }
 
 fn prepare_workload(
-    phases: &Bound<'_, PyAny>,
-    dto: &Bound<'_, PyDict>,
+    inputs: &Inputs<'_>,
+    db: &Connection,
+    task: &Task,
 ) -> PyResult<Option<Workload>> {
-    let launch = phases.call_method1("prepare_workload", (dto,))?;
-    if launch.is_none() {
+    let (Some(version), Some(path)) = (
+        task.dag_version_id.as_deref(),
+        task.relative_fileloc.as_deref().filter(|v| !v.is_empty()),
+    ) else {
+        return Ok(None);
+    };
+    let Some(dag) = inputs.load_dag(db, version)? else {
+        return Ok(None);
+    };
+    if dag.has_outlets(&task.task_id)? != Some(false) {
         return Ok(None);
     }
-    let (generation, python, payload) = launch.extract()?;
+    let data = if task
+        .bundle_version
+        .as_deref()
+        .is_some_and(|s| !s.is_empty())
+        && task.bundle_version == task.version_bundle_version
+    {
+        task.version_data.as_deref()
+    } else {
+        None
+    };
+    let (python, payload) = inputs.workload(task, version, path, data)?;
     Ok(Some(Workload {
-        id: item(dto, "id")?.extract()?,
-        generation,
+        id: task.id.clone(),
+        generation: uuid::Uuid::now_v7().simple().to_string(),
         python,
         payload,
     }))
@@ -1630,20 +1664,11 @@ impl NativeScheduler {
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .map_err(sql_error)?;
-            self.recover_queued_workloads(&inputs.phases, job_id, 1, &stale)?
+            self.recover_queued_workloads(inputs, job_id, 1, &stale)?
                 .ok_or_else(|| PyValueError::new_err("unsupported queued workload"))?;
-            self.run_iteration(
-                &inputs.phases,
-                inputs.run_limit,
-                inputs.create_limit,
-                1,
-                job_id,
-                &now,
-                inputs.create_runs,
-            )?;
+            self.run_iteration(inputs, job_id, &now)?;
             inputs
-                .phases
-                .py()
+                .python()
                 .detach(|| std::thread::sleep(Duration::from_secs(1)));
         }
         Ok(())

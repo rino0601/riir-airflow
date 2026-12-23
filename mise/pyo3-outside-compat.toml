@@ -79,8 +79,3 @@
     "visit . call ( pending )",
     "visit . call ( resume )",
 ]
-"src/scheduler.rs" = [
-    "phases . call_method1 ( \"prepare_dependency_graphs\" , ( PyList :: new ( py , & candidates ) ? , ) )",
-    "phases . call_method1 ( \"prepare_scheduled_runs\" , ( PyList :: new ( py , & candidates ) ? , ) )",
-    "phases . call_method1 ( \"prepare_workload\" , ( dto , ) )",
-]

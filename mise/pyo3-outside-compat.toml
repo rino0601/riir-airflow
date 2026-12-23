@@ -2,12 +2,6 @@
 # Additions (including changed expressions) require explicit user approval.
 # Lexical matches include existing non-PyO3 calls with the same API names.
 [calls]
-"src/asgi_bridge.rs" = [
-    "future . bind ( py ) . call_method0 ( \"cancel\" )",
-    "py . import ( \"riir_airflow._core.asgi_http\" )",
-    "py . import ( \"riir_airflow._core.asgi_http\" ) ? . call_method1 ( \"submit_http\" , ( runtime . bind ( py ) , scope , & transport , response_limit , timeout ) )",
-    "runtime . bind ( py ) . call_method0 ( \"close\" )",
-]
 "src/dag_test.rs" = [
     "dag . call_method1 ( \"get_task\" , ( & slot . task , ) )",
     "dag . call_method1 ( \"get_task\" , ( & slot . task , ) )",

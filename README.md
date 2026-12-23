@@ -34,13 +34,11 @@ See [architecture](./docs/explanation/architecture.md#airflow-python-api) for th
 
 Run `mise run examples:basic` to compare the installed Apache Airflow example DAGs with RIIR using the local DAG CLI. See [basic](examples/basic/README.md).
 
-## Serve
+## Installation and HTTP server
 
-Install `riir-airflow` and run `riir-airflow serve`. The Rust Axum listener
-serves `/health` on loopback. In `prod`, it forwards `/airflow` and its subpaths
-to Airflow in the same process for the UI, API, authentication, and API docs
-(`/airflow/docs`). The default wheel includes the runtime dependencies, so
-no extra is needed.
+- `uv add riir-airflow` installs the CLI without external Python runtime dependencies. Run `riir-airflow serve` for the loopback `/health` endpoint.
+- `uv add 'riir-airflow[compat]'` installs Python DAG and provider compatibility libraries without Apache Airflow.
+- `uv add 'riir-airflow[compat,api-server]'` also installs Apache Airflow. The same listener serves the UI, API, authentication, and API docs (`/airflow/docs`) under `/airflow` in both modes.
 
 The listener accepts `serve --port PORT`. It uses one HTTP/1 port; WebSockets,
 HTTP/2, and automatic reload are outside its support scope.

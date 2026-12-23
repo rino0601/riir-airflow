@@ -6,16 +6,25 @@ build-backend = "maturin"
 name = "riir-airflow"
 version = "0.1.0"
 description = "Add your description here"
-dependencies = [
-    "pluggy>=1.7,<2",
-    "starlette>=1.10.0",
-    "wrapt>=1.16,<3",
-]
+dependencies = []
 readme = "README.md"
 requires-python = ">=3.13"
 
 [project.optional-dependencies]
+# Airflow API 서버 및 UI 호환
 api-server = ["apache-airflow>=3.4"]
+# Python DAG 및 Provider 호환
+compat = [
+    "attrs",
+    "jinja2",
+    "pendulum",
+    "pluggy>=1.7,<2",
+    "pyjwt",
+    "python-dateutil",
+    "starlette>=1.10.0",
+    "universal-pathlib",
+    "wrapt>=1.16,<3",
+]
 
 [project.scripts]
 riir-airflow = 'riir_airflow.__main__:cli_app'

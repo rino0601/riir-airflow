@@ -4,13 +4,13 @@ apache-airflow 를 Rust 로 재작성하여, airflow 운영을 단순화 합니�
 
 하위 호환을 포기하면, 할 수 있는 선택이 있지 않을까? 라는 생각에서 시작한 실험 프로젝트 입니다.
 
-## HTTP 서버 실행
+## 설치와 HTTP 서버 실행
 
-`pip install riir-airflow` 후 `riir-airflow serve`를 실행하면 Rust Axum이
-루프백에서 `/health`를 처리합니다. 기본 휠에 실행에 필요한 의존성이 포함됩니다.
-`prod` 모드에서는 같은 프로세스의 Airflow 앱이 `/airflow` 아래에서 UI, API, 인증과
-API 문서(`/airflow/docs`)를 제공합니다. 단일 HTTP/1 포트를 사용하며
-자동 리로드는 지원하지 않습니다. 포트는 `serve --port PORT`로 지정합니다.
+- `uv add riir-airflow`는 외부 Python 런타임 의존성 없이 CLI를 설치합니다. `riir-airflow serve`를 실행하면 Rust Axum이 루프백에서 `/health`를 처리합니다.
+- `uv add 'riir-airflow[compat]'`는 Apache Airflow 없이 Python DAG와 Provider 호환 라이브러리를 설치합니다.
+- `uv add 'riir-airflow[compat,api-server]'`는 Apache Airflow도 설치합니다. 두 모드 모두 같은 프로세스에서 `/airflow` 아래에 UI, API, 인증과 API 문서(`/airflow/docs`)를 제공합니다.
+
+단일 HTTP/1 포트를 사용하며 자동 리로드는 지원하지 않습니다. 포트는 `serve --port PORT`로 지정합니다.
 
 [아키텍처와 fallback 라우팅](./docs/explanation/architecture.md)
 

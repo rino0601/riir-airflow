@@ -2183,15 +2183,21 @@ wheels = [
 name = "riir-airflow"
 version = "0.1.0"
 source = { editable = "." }
-dependencies = [
-    { name = "pluggy" },
-    { name = "starlette" },
-    { name = "wrapt" },
-]
 
 [package.optional-dependencies]
 api-server = [
     { name = "apache-airflow" },
+]
+compat = [
+    { name = "attrs" },
+    { name = "jinja2" },
+    { name = "pendulum" },
+    { name = "pluggy" },
+    { name = "pyjwt" },
+    { name = "python-dateutil" },
+    { name = "starlette" },
+    { name = "universal-pathlib" },
+    { name = "wrapt" },
 ]
 
 [package.dev-dependencies]
@@ -2206,11 +2212,17 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "apache-airflow", marker = "extra == 'api-server'", specifier = ">=3.4" },
-    { name = "pluggy", specifier = ">=1.7,<2" },
-    { name = "starlette", specifier = ">=1.10.0" },
-    { name = "wrapt", specifier = ">=1.16,<3" },
+    { name = "attrs", marker = "extra == 'compat'" },
+    { name = "jinja2", marker = "extra == 'compat'" },
+    { name = "pendulum", marker = "extra == 'compat'" },
+    { name = "pluggy", marker = "extra == 'compat'", specifier = ">=1.7,<2" },
+    { name = "pyjwt", marker = "extra == 'compat'" },
+    { name = "python-dateutil", marker = "extra == 'compat'" },
+    { name = "starlette", marker = "extra == 'compat'", specifier = ">=1.10.0" },
+    { name = "universal-pathlib", marker = "extra == 'compat'" },
+    { name = "wrapt", marker = "extra == 'compat'", specifier = ">=1.16,<3" },
 ]
-provides-extras = ["api-server"]
+provides-extras = ["api-server", "compat"]
 
 [package.metadata.requires-dev]
 dev = [

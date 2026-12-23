@@ -125,6 +125,20 @@ if sys.argv[1] == "riir":
         assert after.operator.upstream_task_ids == {"provision"}
         assert after.operator.downstream_task_ids == {"release"}
 
+    with DAG("one_sided_lifecycle", schedule=None):
+        start, end = provision(), release()
+        with end.operator as direct, start:
+            assert direct is manager
+            needs_release = work()
+        assert needs_release.operator.upstream_task_ids == {"provision"}
+        assert needs_release.operator.downstream_task_ids == {"release"}
+
+        another_start, another_end = provision(), release()
+        with another_start, another_end:
+            needs_provision = work()
+        assert needs_provision.operator.upstream_task_ids == {"provision__1"}
+        assert needs_provision.operator.downstream_task_ids == {"release__1"}
+
 for mark in (setup, teardown):
     with pytest.raises(AirflowException, match="Task groups cannot"):
         mark(task_group(lambda: None))

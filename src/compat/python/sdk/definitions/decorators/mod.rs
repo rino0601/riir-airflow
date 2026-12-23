@@ -427,6 +427,9 @@ pub mod setup_teardown {
     }
 
     fn connect(before: &Bound<'_, PyList>, after: &Bound<'_, PyList>) -> PyResult<()> {
+        if before.is(after) {
+            return Ok(());
+        }
         for task in before.iter() {
             for successor in after.iter() {
                 if !task.is(&successor) {
@@ -506,13 +509,24 @@ pub mod setup_teardown {
                 }
             }
             let peers = boundary(&tasks, setup)?;
-            let (setups, teardowns) = if setup {
+            let (mut setups, mut teardowns) = if setup {
                 (tasks, peers)
             } else {
                 (peers, tasks)
             };
+            // A one-sided manager only replaces its own side of the outer scope.
+            let parent = current(py)?;
+            if !parent.is_none() {
+                let outer = parent.cast::<Scope>()?.get();
+                if setups.is_empty() {
+                    setups = outer.setups.bind(py).clone();
+                }
+                if teardowns.is_empty() {
+                    teardowns = outer.teardowns.bind(py).clone();
+                }
+            }
             let scope = Scope {
-                parent: current(py)?.unbind(),
+                parent: parent.unbind(),
                 setups: setups.unbind(),
                 teardowns: teardowns.unbind(),
                 work: PyList::empty(py).unbind(),

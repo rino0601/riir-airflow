@@ -10,6 +10,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -28,6 +29,7 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
         AIRFLOW__WORKERS__EXECUTION_API_RETRIES="1" if scenario == "single" else "2",
         AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MIN="1",
         AIRFLOW__WORKERS__EXECUTION_API_RETRY_WAIT_MAX="1",
+        RIIR_PROCTITLE_LIVE="live-value",
         PROBE_RETRY="1" if scenario == "retry" else "0",
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__DAGS_FOLDER=str(dags),
@@ -79,6 +81,13 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
                         db.execute("SELECT task_id,state FROM task_instance")
                     ) == {"work": "running", "finish": None}
                     if scenario == "success":
+                        if sys.platform.startswith("linux"):
+                            (ti_id,) = db.execute(
+                                "SELECT id FROM task_instance WHERE task_id='work'"
+                            ).fetchone()
+                            assert (tmp_path / "supervisor").read_text() == (
+                                f"airflow supervisor: {UUID(ti_id)}"
+                            )
                         config, task_trace, run_trace = db.execute(
                             "SELECT t.executor_config,t.context_carrier,d.context_carrier "
                             "FROM task_instance t JOIN dag_run d USING(dag_id,run_id) "
@@ -146,9 +155,13 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
                     assert datetime.fromisoformat(retry_at) == datetime.fromisoformat(
                         end
                     ) + timedelta(seconds=delay)
-                    scheduler.terminate()
-                    assert scheduler.wait(timeout=30) == 0
-                    return
+                    assert (tmp_path / "attempts").read_text().splitlines() == ["1"]
+                    # Make the retry due without waiting for the policy delay.
+                    db.execute(
+                        "UPDATE task_instance SET retry_at=CURRENT_TIMESTAMP "
+                        "WHERE task_id='work' AND state='up_for_retry'"
+                    )
+                    db.commit()
                 while db.execute("SELECT state FROM dag_run").fetchone() == (
                     "running",
                 ):
@@ -171,6 +184,15 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
                 assert db.execute(
                     "SELECT count(*) FROM task_instance WHERE state='success' AND scheduled_dttm IS NOT NULL AND queued_dttm IS NOT NULL"
                 ).fetchone() == (2,)
+                if scenario == "retry":
+                    assert (tmp_path / "attempts").read_text().splitlines() == [
+                        "1",
+                        "2",
+                    ]
+                    assert db.execute(
+                        "SELECT try_number,state FROM task_instance "
+                        "WHERE task_id='work' AND working_set IS TRUE"
+                    ).fetchall() == [(2, "success")]
                 assert (tmp_path / "finished").read_text() == "done"
                 scheduler.terminate()
                 assert scheduler.wait(timeout=15) == 0

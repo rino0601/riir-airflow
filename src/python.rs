@@ -194,6 +194,7 @@ fn uuid7_hex() -> String {
 #[pymodule]
 fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::datamodels::install(m)?;
+    crate::compat::python::api_fastapi::auth::install(m)?;
     m.add_function(wrap_pyfunction!(crate::dag_test::_run_test_tasks, m)?)?;
     m.add_function(wrap_pyfunction!(crate::dag_test::_queue_inline_task, m)?)?;
     m.add_function(wrap_pyfunction!(_sqlite_path, m)?)?;

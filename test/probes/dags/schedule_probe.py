@@ -30,6 +30,21 @@ with DAG(
     )
     def work():
         import socket
+        import sys
+        from pathlib import Path
+
+        from airflow.sdk import get_current_context
+
+        home = Path(os.environ["AIRFLOW_HOME"])
+        attempt = get_current_context()["ti"].try_number
+        with (home / "attempts").open("a") as attempts:
+            attempts.write(f"{attempt}\n")
+        if attempt > 1:
+            return
+        if sys.platform.startswith("linux"):
+            cmdline = Path(f"/proc/{os.getppid()}/cmdline").read_bytes()
+            (home / "supervisor").write_bytes(cmdline.split(b"\0", 1)[0])
+            assert os.environ["RIIR_PROCTITLE_LIVE"] == "live-value"
 
         with socket.create_connection(
             ("127.0.0.1", int(os.environ["PROBE_PORT"])), timeout=60

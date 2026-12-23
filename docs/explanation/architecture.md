@@ -118,10 +118,6 @@ Starlette의 마운트는 일치한 `/airflow` 접두사를 ASGI `root_path`에 
 Airflow는 자체 UI와 API, 그리고 `/execution` 하위 앱의 라우팅을 담당합니다.
 인증이나 URL 생성에 사용하는 설정도 Airflow 앱이 관리합니다.
 
-이 서버 시작 경로는 Airflow 웹 앱을 초기화합니다.
-개발 설정의 `AsgiExecutor`는 Airflow의 `LocalExecutor`를 단일 워커로 제한합니다.
-태스크 실행과 결과 수집은 Airflow의 워크로드 처리 경로를 사용합니다.
-
 ## 스케줄러와 태스크 실행
 
 `riir-airflow scheduler`는 서버와 별도 프로세스에서 동작합니다. Rust가 SQLite
@@ -130,6 +126,8 @@ Airflow가 직렬화한 DAG와 시간표를 그대로 해석하기 위해 Python
 다음 실행 정보, 의존성 그래프와 SDK 워크로드를 준비합니다. Rust 실행기는
 로컬 슬롯을 확보하고 SDK 감독 프로세스를 시작합니다. 태스크는 실행 API를
 사용하며 종료 시 스케줄러가 감독 프로세스를 회수합니다.
+Provider의 Executor가 상속하는 `BaseExecutor`는 호환 계층에 남습니다. 스케줄러는
+Executor 인스턴스를 만들지 않고 인증 모듈에서 실행 API용 토큰 생성기를 얻습니다.
 
 ## 실제 Airflow HTTP 차분 검증
 

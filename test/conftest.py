@@ -14,10 +14,6 @@ _venv = _project_root / ".venv"
 os.environ.setdefault("SQLALCHEMY_SILENCE_UBER_WARNING", "1")
 os.environ.setdefault("AIRFLOW_HOME", str(_venv / "airflow"))
 os.environ.setdefault("AIRFLOW__LOGGING__LOGGING_LEVEL", "INFO")
-os.environ.setdefault(
-    "AIRFLOW__CORE__EXECUTOR",
-    "riir_airflow.executors.asgi_executor.AsgiExecutor",
-)
 os.environ.setdefault("AIRFLOW__CORE__DAGS_FOLDER", str(_venv / "dags"))
 os.environ.setdefault("AIRFLOW__CORE__LOAD_EXAMPLES", "False")
 

@@ -90,7 +90,6 @@ uv add 'riir-airflow[compat,api-server]'
 | `SQLALCHEMY_SILENCE_UBER_WARNING` | `1` |
 | `AIRFLOW_HOME` | `.venv/airflow` |
 | `AIRFLOW__LOGGING__LOGGING_LEVEL` | `INFO` |
-| `AIRFLOW__CORE__EXECUTOR` | `riir_airflow.executors.asgi_executor.AsgiExecutor` |
 | `AIRFLOW__CORE__DAGS_FOLDER` | `.venv/dags` |
 | `AIRFLOW__CORE__LOAD_EXAMPLES` | `False` |
 | `AIRFLOW__WEBSERVER__EXPOSE_CONFIG` | `True` |

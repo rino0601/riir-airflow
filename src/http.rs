@@ -34,8 +34,8 @@ fn json(status: StatusCode, body: impl Into<String>) -> Response {
 fn airflow_install_guidance() -> Response {
     let body = concat!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>Airflow not installed</title></head>",
-        "<body><p>Apache Airflow is not installed. Install the API server extra:</p>",
-        "<pre><code>uv add 'riir-airflow[api-server]'</code></pre></body></html>",
+        "<body><p>Apache Airflow is not installed. Install the compatibility and API server extras:</p>",
+        "<pre><code>uv add 'riir-airflow[compat,api-server]'</code></pre></body></html>",
     );
     (
         StatusCode::SERVICE_UNAVAILABLE,

@@ -35,6 +35,21 @@ def test_cli_default_mode_show(standalone_runtime, tmp_path):
     assert result.stderr == ""
 
 
+def test_dags_install_guidance(standalone_runtime, tmp_path):
+    _, cli, env = standalone_runtime
+    result = subprocess.run(
+        [str(cli), "dags", "list"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 1
+    assert "uv add 'riir-airflow[compat,api-server]'" in result.stderr
+    assert "Traceback" not in result.stderr
+
+
 def test_cli_env_mode_show(monkeypatch, capsys):
     monkeypatch.setenv("RIIR_MODE", "prod")
     monkeypatch.setattr(sys, "argv", ["riir-airflow", "show"])

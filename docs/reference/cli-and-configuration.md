@@ -27,7 +27,7 @@
 
 `serve --port PORT`로 포트를 바꿀 수 있습니다. Apache Airflow 배포 패키지가 설치되어 있으면
 Axum이 `/airflow`와 그 하위 경로를 같은 프로세스의 Airflow 앱으로 전달합니다.
-설치되어 있지 않으면 해당 요청에 503과 `uv add 'riir-airflow[api-server]'` 안내 HTML을 반환합니다.
+설치되어 있지 않으면 해당 요청에 503과 `uv add 'riir-airflow[compat,api-server]'` 안내 HTML을 반환합니다.
 UI, API, 인증과 API 문서(`/airflow/docs`)는 설치된 Airflow가 제공합니다.
 단일 HTTP/1 포트를 사용하며 WebSocket과 자동 리로드는 지원 범위 밖입니다.
 
@@ -71,11 +71,14 @@ Ctrl+C 또는 SIGTERM을 보내면 실행 중인 태스크의 종료를 기다�
 
 Rust CLI가 해석한 모드를 출력과 서버 실행에 직접 사용합니다.
 
-기본 설치에는 Apache Airflow가 포함되지 않습니다. Airflow UI/API fallback이 필요하면
-`api-server` extra를 설치합니다.
+기본 설치(`uv add riir-airflow`)는 외부 Python 런타임 의존성 없이
+`--version`, `show`, `scheduler-status`와 `serve`의 `/health`를 지원합니다.
+Python DAG와 Provider 호환 라이브러리만 추가하려면 `uv add 'riir-airflow[compat]'`를
+실행합니다. 이 구성에는 Apache Airflow가 포함되지 않습니다.
+`dags list`, `dags list-import-errors` 또는 Airflow UI/API가 필요하면 두 extra를 함께 설치합니다.
 
 ```sh
-uv add 'riir-airflow[api-server]'
+uv add 'riir-airflow[compat,api-server]'
 ```
 
 ## Airflow 환경 변수

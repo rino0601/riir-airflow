@@ -155,7 +155,7 @@ def test_health_available_without_airflow_in_both_modes(
         status, headers, body = request(port, "GET", "/airflow/api/v2/monitor/health")
         assert status == 503
         assert headers["content-type"] == "text/html; charset=utf-8"
-        assert b"uv add 'riir-airflow[api-server]'" in body
+        assert b"uv add 'riir-airflow[compat,api-server]'" in body
 
 
 @pytest.fixture

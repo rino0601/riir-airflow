@@ -132,7 +132,6 @@ def standalone_runtime(tmp_path_factory):
             "install",
             "--python",
             str(python),
-            "--no-deps",
             "--offline",
             str(Path(wheel).resolve()),
         ],

@@ -752,15 +752,25 @@ fn get<'py>(
         .map(|v| v.extract::<String>())
         .transpose()?
         .filter(|s| !s.is_empty());
-    for source in [Source::Env, Source::File, Source::Command, Source::Secret] {
-        for (s, k) in std::iter::once((section.as_str(), key.as_str())).chain(previous) {
-            if let Some(value) = source.lookup(parser, s, k, team.as_deref(), &options)? {
-                if previous == Some((s, k)) && warn {
-                    warn_rename(py, s, k, &section, &key, _extra_stacklevel)?;
-                }
-                return Ok(value);
-            }
+    let sources = Sources {
+        env: true,
+        commands: true,
+        secrets: true,
+    };
+    if let Some((value, _, renamed)) = sources.lookup(
+        parser,
+        (&section, &key),
+        previous,
+        team.as_deref(),
+        &options,
+    )? {
+        if renamed
+            && warn
+            && let Some((s, k)) = previous
+        {
+            warn_rename(py, s, k, &section, &key, _extra_stacklevel)?;
         }
+        return Ok(value);
     }
     let missing = parser.getattr("_missing")?;
     // Raw defaults escape interpolated percent signs, unlike raw file reads.
@@ -1350,9 +1360,50 @@ fn warn_rename(
     Ok(())
 }
 
+// Both live reads and exports stop at the first configured source. An
+// overridden command or secret must not be evaluated for its side effects.
+struct Sources {
+    env: bool,
+    commands: bool,
+    secrets: bool,
+}
+impl Sources {
+    fn lookup<'py>(
+        &self,
+        parser: &Bound<'py, PyAny>,
+        current: (&str, &str),
+        previous: Option<(&str, &str)>,
+        team: Option<&str>,
+        options: &Bound<'py, PyDict>,
+    ) -> PyResult<Option<(Bound<'py, PyAny>, &'static str, bool)>> {
+        for (source, enabled) in [
+            (
+                Source::Env {
+                    commands: self.commands,
+                    secrets: self.secrets,
+                },
+                self.env,
+            ),
+            (Source::File, true),
+            (Source::Command, self.commands),
+            (Source::Secret, self.secrets),
+        ] {
+            if !enabled {
+                continue;
+            }
+            for (s, k) in std::iter::once(current).chain(previous) {
+                if let Some((value, label)) = source.lookup(parser, s, k, team, options)? {
+                    return Ok(Some((value, label, previous == Some((s, k)))));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Source {
-    Env,
+    Env { commands: bool, secrets: bool },
     File,
     Command,
     Secret,
@@ -1365,7 +1416,7 @@ impl Source {
         k: &str,
         team: Option<&str>,
         options: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+    ) -> PyResult<Option<(Bound<'py, PyAny>, &'static str)>> {
         let py = parser.py();
         let env = py.import("os")?.getattr("environ")?;
         let base = base_parser(py)?;
@@ -1387,19 +1438,24 @@ impl Source {
             )?))
         };
         match self {
-            Self::Env if env.contains(&name)? => return Ok(Some(expand(env.get_item(&name)?)?)),
+            Self::Env { .. } if env.contains(&name)? => {
+                return Ok(Some((expand(env.get_item(&name)?)?, "env var")));
+            }
             Self::Command | Self::Secret if team.is_some() => return Ok(None),
             Self::File => {
                 let section = team.map(|t| format!("{t}={s}"));
                 return file(section.as_deref().unwrap_or(s), k, Some(options))?
-                    .map(expand)
+                    .map(|v| Ok((expand(v)?, "airflow.cfg")))
                     .transpose();
             }
             _ => (),
         }
         for suffix in ["cmd", "secret"] {
             let value = match self {
-                Self::Env => {
+                Self::Env { commands, secrets } => {
+                    if (suffix == "cmd" && !commands) || (suffix == "secret" && !secrets) {
+                        continue;
+                    }
                     env.call_method1("get", (format!("{name}_{}", suffix.to_uppercase()),))?
                 }
                 Self::Command if suffix == "cmd" => match file(s, &format!("{k}_cmd"), None)? {
@@ -1430,7 +1486,10 @@ impl Source {
                         config_error(py, format!("Cannot execute command for [{s}] {k}"))
                             .unwrap_or(e)
                     })?;
-                return Ok(Some(output.call_method1("decode", ("utf-8", "ignore"))?));
+                return Ok(Some((
+                    output.call_method1("decode", ("utf-8", "ignore"))?,
+                    "cmd",
+                )));
             }
             let client = backend(parser, false)?;
             if !client.is_none() {
@@ -1442,7 +1501,7 @@ impl Source {
                     .unwrap_or(e)
                 })?;
                 if !secret.is_none() {
-                    return Ok(Some(secret));
+                    return Ok(Some((secret, "secret")));
                 }
             }
         }
@@ -1869,20 +1928,34 @@ fn getsection<'py>(
             );
         }
     }
-    if !found {
-        return Ok(None);
-    }
     let prefix = env_name(section, "", team_name);
-    for var in py.import("os")?.getattr("environ")?.try_iter()? {
+    let env = py.import("os")?.getattr("environ")?;
+    for var in env.try_iter()? {
         if let Some(key) = var?.extract::<String>()?.strip_prefix(&prefix) {
-            keys.push(key.strip_suffix("_CMD").unwrap_or(key).to_lowercase());
+            let key = key.to_lowercase();
+            keys.push(key);
         }
+    }
+    if !found && keys.is_empty() {
+        return Ok(None);
     }
     let opts = PyDict::new(py);
     opts.set_item("team_name", team_name)?;
     let result = PyDict::new(py);
     let types = py.import("builtins")?;
     for key in keys {
+        let key = if let Some(plain) = key
+            .strip_suffix("_cmd")
+            .or_else(|| key.strip_suffix("_secret"))
+            && parser
+                .getattr("sensitive_config_values")?
+                .contains((section, plain))?
+            && (team_name.is_none() || env.contains(env_name(section, &key, team_name))?)
+        {
+            plain.to_owned()
+        } else {
+            key
+        };
         if result.contains(&key)? {
             continue;
         }
@@ -1964,28 +2037,30 @@ fn as_dict<'py>(
             }
         }
     }
+    let sources = Sources {
+        env: include_env,
+        commands: include_cmds,
+        secrets: include_secret,
+    };
+    let options = PyDict::new(py);
     for pair in parser.getattr("sensitive_config_values")?.try_iter()? {
         let (s, k) = pair?.extract::<(String, String)>()?;
         let Some(opts) = result.get_item(&s)? else {
             continue;
         };
-        for (suffix, enabled, source) in [
-            ("cmd", include_cmds, Source::Command),
-            ("secret", include_secret, Source::Secret),
-        ] {
-            let key = format!("{k}_{suffix}");
-            if !enabled || !opts.contains(&key)? {
-                continue;
+        let mut resolve = false;
+        for (suffix, enabled) in [("cmd", include_cmds), ("secret", include_secret)] {
+            let name = format!("{k}_{suffix}");
+            if enabled && opts.contains(&name)? {
+                opts.del_item(name)?;
+                resolve = true;
             }
-            let lookup = if include_env && env.contains(env_name(&s, &key, None))? {
-                Source::Env
-            } else {
-                source
-            };
-            if let Some(v) = lookup.lookup(parser, &s, &k, None, &PyDict::new(py))? {
-                store(&s, &k, v, suffix)?;
-                opts.del_item(key)?;
-            }
+        }
+        if resolve
+            && let Some((value, label, _)) =
+                sources.lookup(parser, (&s, &k), None, None, &options)?
+        {
+            store(&s, &k, value, label)?;
         }
     }
     Ok(result)

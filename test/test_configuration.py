@@ -281,6 +281,11 @@ assert conf.has_option("standard","venv_install_method")
 assert conf.getint("core","parallelism",team_name="team_a") == 11
 os.environ["AIRFLOW__TEAM_A___CORE__PARALLELISM"]="23"
 assert conf.getsection("core",team_name="team_a")["parallelism"] == 23
+assert conf.getsection("probe") is None
+os.environ["AIRFLOW__PROBE__VALUE"]="23"
+os.environ["AIRFLOW__TEAM_A___PROBE__VALUE"]="31"
+assert conf.getsection("probe") == {"value": 23}
+assert conf.getsection("probe", team_name="team_a") == {"value": 31}
 assert conf.getint("dag_processor","refresh_interval") == 8
 conf.set("dag_processor","refresh_interval","13")
 assert conf.getint("scheduler","dag_dir_list_interval") == 13
@@ -296,6 +301,21 @@ view = conf.as_dict()
 assert view["team_a=core"]["fernet_key"] == "< hidden >"
 assert view["core"]["fernet_key"] == "< hidden >"
 assert "from-team" not in str(view)
+del os.environ["AIRFLOW__CORE__FERNET_KEY_CMD"]
+del os.environ["AIRFLOW__CORE__FERNET_KEY_SECRET"]
+conf.set("core", "fernet_key_cmd", "false")
+conf.set("core", "fernet_key_secret", "probe")
+def exported():
+    return conf.as_dict(display_sensitive=True, display_source=True)["core"]["fernet_key"]
+assert exported() == ("from-env", "env var")
+del os.environ["AIRFLOW__CORE__FERNET_KEY"]
+conf.set("core", "fernet_key", "direct")
+assert exported() == ("direct", "airflow.cfg")
+conf.remove_option("core", "fernet_key", remove_default=False)
+conf.set("core", "fernet_key_cmd", "printf from-file")
+assert exported() == ("from-file", "cmd")
+conf.remove_option("core", "fernet_key_cmd")
+assert exported() == ("from-backend", "secret")
 other = AirflowConfigParser("[core]\nparallelism=42")
 assert other.getint("core","parallelism") == 42
 assert other.get_default_value("core","dags_folder") == os.path.join(os.environ["AIRFLOW_HOME"],"dags")

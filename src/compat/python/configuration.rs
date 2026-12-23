@@ -1261,17 +1261,17 @@ fn is_sensitive_option(parser: &Bound<'_, PyAny>, section: &str, key: &str) -> P
     let sensitive = parser.getattr("sensitive_config_values")?;
     let s = section.to_lowercase();
     let k = key.to_lowercase();
-    if (s == "secrets" && k.starts_with("backend_kwarg__"))
-        || (s == "workers" && k.starts_with("secrets_backend_kwarg__"))
-    {
-        return Ok(true);
-    }
     let name = format!("{s}__{k}");
     let (s, k) = name
         .rsplit_once("___")
         .and_then(|(_, tail)| tail.split_once("__"))
         .unwrap_or((&s, &k));
     let base = s.rsplit('=').next().unwrap_or(s);
+    if (base == "secrets" && k.starts_with("backend_kwarg__"))
+        || (base == "workers" && k.starts_with("secrets_backend_kwarg__"))
+    {
+        return Ok(true);
+    }
     let plain = k
         .strip_suffix("_cmd")
         .or_else(|| k.strip_suffix("_secret"))
@@ -2024,13 +2024,23 @@ fn as_dict<'py>(
     if include_env {
         for var in env.try_iter()? {
             let var = var?.extract::<String>()?;
-            if let Some((s, k)) = var
-                .strip_prefix("AIRFLOW__")
-                .and_then(|v| v.split_once("__"))
-            {
+            let Some(name) = var.strip_prefix("AIRFLOW__") else {
+                continue;
+            };
+            // Teams use a triple separator. Split it before the section/key
+            // pair so a team override replaces its matching INI entry.
+            let (team, option) = match name.rsplit_once("___") {
+                Some((team, tail)) if !team.is_empty() && tail.contains("__") => (Some(team), tail),
+                _ => (None, name),
+            };
+            if let Some((section, key)) = option.split_once("__") {
+                let section = match team {
+                    Some(team) => format!("{team}={section}"),
+                    None => section.to_owned(),
+                };
                 store(
-                    &s.to_lowercase(),
-                    &k.to_lowercase(),
+                    &section.to_lowercase(),
+                    &key.to_lowercase(),
                     expand(env.get_item(&var)?)?,
                     "env var",
                 )?;
@@ -2043,24 +2053,36 @@ fn as_dict<'py>(
         secrets: include_secret,
     };
     let options = PyDict::new(py);
-    for pair in parser.getattr("sensitive_config_values")?.try_iter()? {
-        let (s, k) = pair?.extract::<(String, String)>()?;
-        let Some(opts) = result.get_item(&s)? else {
-            continue;
+    let sensitive = parser.getattr("sensitive_config_values")?;
+    for (name, opts) in result.iter() {
+        let name = name.extract::<String>()?;
+        let (team, section) = match name.rsplit_once('=') {
+            Some((team, section)) => (Some(team), section),
+            None => (None, name.as_str()),
         };
-        let mut resolve = false;
-        for (suffix, enabled) in [("cmd", include_cmds), ("secret", include_secret)] {
-            let name = format!("{k}_{suffix}");
-            if enabled && opts.contains(&name)? {
-                opts.del_item(name)?;
-                resolve = true;
+        let mut resolve = std::collections::BTreeSet::new();
+        for key in opts.cast::<PyDict>()?.keys().iter() {
+            let key = key.extract::<String>()?;
+            let option = match key.rsplit_once('_') {
+                Some((option, "cmd")) if include_cmds => option,
+                Some((option, "secret")) if include_secret => option,
+                _ => continue,
+            };
+            // Only team environment variables support indirect lookups.
+            if sensitive.contains((section, option))?
+                && (team.is_none()
+                    || (include_env && env.contains(env_name(section, &key, team))?))
+            {
+                resolve.insert(option.to_owned());
+                opts.del_item(key)?;
             }
         }
-        if resolve
-            && let Some((value, label, _)) =
-                sources.lookup(parser, (&s, &k), None, None, &options)?
-        {
-            store(&s, &k, value, label)?;
+        for option in resolve {
+            if let Some((value, label, _)) =
+                sources.lookup(parser, (section, &option), None, team, &options)?
+            {
+                store(&name, &option, value, label)?;
+            }
         }
     }
     Ok(result)

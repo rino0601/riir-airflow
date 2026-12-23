@@ -301,6 +301,16 @@ view = conf.as_dict()
 assert view["team_a=core"]["fernet_key"] == "< hidden >"
 assert view["core"]["fernet_key"] == "< hidden >"
 assert "from-team" not in str(view)
+assert "team_a" not in view
+assert view["team_a=core"]["parallelism"] == "23"
+assert view["team_a=probe"]["value"] == "31"
+team = conf.as_dict(display_sensitive=True, display_source=True)["team_a=core"]
+assert team["fernet_key"] == ("from-team", "env var")
+assert team["parallelism"] == ("23", "env var")
+del os.environ["AIRFLOW__TEAM_A___CORE__FERNET_KEY"]
+os.environ["AIRFLOW__TEAM_A___CORE__FERNET_KEY_SECRET"]="probe"
+assert conf.as_dict(display_sensitive=True)["team_a=core"]["fernet_key"] == "from-backend"
+assert conf.as_dict()["team_a=core"]["fernet_key"] == "< hidden >"
 del os.environ["AIRFLOW__CORE__FERNET_KEY_CMD"]
 del os.environ["AIRFLOW__CORE__FERNET_KEY_SECRET"]
 conf.set("core", "fernet_key_cmd", "false")

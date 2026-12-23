@@ -13,7 +13,7 @@ use pyo3::prelude::*;
 use tokio::net::TcpListener;
 
 use crate::HEALTH_BODY;
-use crate::asgi_bridge::{AsgiBridge, ConnectionInfo};
+use crate::compat::asgi::{AsgiBridge, ConnectionInfo};
 
 const ASGI_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
@@ -148,10 +148,7 @@ pub(crate) async fn shutdown_signal() -> io::Result<impl Future<Output = ()>> {
 const AIRFLOW_MOUNT: &str = "/airflow";
 
 fn start_bridge() -> PyResult<Option<AsgiBridge>> {
-    Python::attach(|py| {
-        let runtime = crate::compat::python::api_fastapi::start_runtime(py, AIRFLOW_MOUNT)?;
-        Ok(runtime.map(|runtime| AsgiBridge::new(runtime, ASGI_BODY_LIMIT, ASGI_BODY_LIMIT)))
-    })
+    AsgiBridge::start(AIRFLOW_MOUNT, ASGI_BODY_LIMIT, ASGI_BODY_LIMIT)
 }
 
 async fn run(port: u16) -> PyResult<()> {

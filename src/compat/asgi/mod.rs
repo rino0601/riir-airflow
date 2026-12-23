@@ -1,5 +1,7 @@
 //! Stream Axum HTTP exchanges on the application's asyncio runtime.
 
+mod runtime;
+use runtime::Runtime;
 use std::fmt;
 use std::future::Future;
 use std::net::SocketAddr;
@@ -16,7 +18,7 @@ use percent_encoding::percent_decode_str;
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedBytes;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyInt};
 use pyo3_async_runtimes::{TaskLocals, generic};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -25,7 +27,7 @@ const FRAME_SIZE: usize = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) struct AsgiBridge {
-    runtime: Arc<Py<PyAny>>,
+    runtime: Arc<Runtime>,
     request_limit: usize,
     response_limit: usize,
     timeout: Duration,
@@ -78,24 +80,26 @@ impl IntoResponse for BridgeError {
 }
 
 impl AsgiBridge {
-    pub(crate) fn new(runtime: Py<PyAny>, request_limit: usize, response_limit: usize) -> Self {
-        Self {
+    pub(crate) fn start(
+        mount: &'static str,
+        request_limit: usize,
+        response_limit: usize,
+    ) -> PyResult<Option<Self>> {
+        Ok(Runtime::start(mount)?.map(|runtime| Self {
             runtime: Arc::new(runtime),
             request_limit,
             response_limit,
             timeout: REQUEST_TIMEOUT,
-        }
+        }))
     }
 
     /// Run alongside Axum's graceful drain after the shutdown signal.
     pub(crate) async fn close(&self) -> Result<(), BridgeError> {
         let runtime = self.runtime.clone();
-        tokio::task::spawn_blocking(move || {
-            Python::attach(|py| runtime.bind(py).call_method0("close").map(|_| ()))
-        })
-        .await
-        .map_err(|_| BridgeError::CompletionLost)?
-        .map_err(BridgeError::Python)
+        tokio::task::spawn_blocking(move || runtime.close())
+            .await
+            .map_err(|_| BridgeError::CompletionLost)?
+            .map_err(BridgeError::Python)
     }
 
     pub(crate) async fn call(
@@ -132,7 +136,10 @@ impl AsgiBridge {
                 remaining: self.request_limit,
                 finished: false,
             })),
-            pending_input: Arc::new(Mutex::new(None)),
+            response: Arc::new(tokio::sync::Mutex::new(ResponseState::new(
+                is_head,
+                response_limit,
+            ))),
             request_error: Arc::new(Mutex::new(None)),
             output: Arc::new(Mutex::new(Output {
                 head: None,
@@ -152,16 +159,13 @@ impl AsgiBridge {
                 Python::attach(|py| -> PyResult<_> {
                     let scope = scope(py, parts, version, connection)?;
                     let transport = Py::new(py, transport)?;
-                    let future = py.import("riir_airflow._core.asgi_http")?.call_method1(
-                        "submit_http",
-                        (runtime.bind(py), scope, &transport, response_limit, timeout),
-                    );
+                    let future = runtime.submit(scope, transport.clone_ref(py), timeout);
                     if let Err(error) = &future {
                         transport
                             .borrow(py)
                             .finish(Err(BridgeError::Python(error.clone_ref(py))));
                     }
-                    Ok(future?.unbind())
+                    future
                 })
             })
             .await;
@@ -173,10 +177,7 @@ impl AsgiBridge {
                     result = disconnected.wait_for(|dropped| *dropped) => result.is_ok(),
                 };
                 if cancelled {
-                    let _ = tokio::task::spawn_blocking(move || {
-                        Python::attach(|py| future.bind(py).call_method0("cancel").map(|_| ()))
-                    })
-                    .await;
+                    let _ = tokio::task::spawn_blocking(move || future.disconnect()).await;
                 }
             }
         });
@@ -319,13 +320,11 @@ impl Input {
     }
 }
 
-type RequestChunk = (Bytes, bool);
-
 #[pyclass]
 struct Transport {
     handle: Handle,
     request: Arc<tokio::sync::Mutex<Input>>,
-    pending_input: Arc<Mutex<Option<RequestChunk>>>,
+    response: Arc<tokio::sync::Mutex<ResponseState>>,
     request_error: Arc<Mutex<Option<BridgeError>>>,
     output: Arc<Mutex<Output>>,
     dropped: watch::Receiver<bool>,
@@ -358,110 +357,270 @@ impl Output {
 
 #[pymethods]
 impl Transport {
-    fn receive<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let request = self.request.clone();
-        let pending = self.pending_input.clone();
-        let request_error = self.request_error.clone();
-        let mut dropped = self.dropped.clone();
-        let mut complete = self.response_complete.subscribe();
-        let _runtime = self.handle.enter();
-        generic::future_into_py::<ServerRuntime, _, _>(py, async move {
-            if request_error.lock().unwrap().is_some() {
-                return Ok(None);
+    // Poll the input from the awaiting coroutine. Delivering the frame and returning
+    // the ASGI message happen in one poll, so cancellation cannot discard a frame.
+    async fn receive(slf: Py<Self>) -> PyResult<Py<PyDict>> {
+        let (request, errors, mut dropped, mut complete) = Python::attach(|py| {
+            let transport = slf.borrow(py);
+            (
+                transport.request.clone(),
+                transport.request_error.clone(),
+                transport.dropped.clone(),
+                transport.response_complete.subscribe(),
+            )
+        });
+        let chunk = tokio::select! {
+            biased;
+            _ = complete.wait_for(|finished| *finished) => None,
+            _ = dropped.wait_for(|dropped| *dropped) => None,
+            result = async {
+                let mut input = request.lock().await;
+                if errors.lock().unwrap().is_some() {return Ok(None);}
+                input.next().await.map(Some)
+            } => match result {
+                Ok(chunk) => chunk,
+                Err(error @ BridgeError::RequestBody(_)) => {
+                    errors.lock().unwrap().get_or_insert(error);
+                    None
+                }
+                Err(error) => {
+                    errors.lock().unwrap().get_or_insert(error);
+                    return Err(PyOSError::new_err("Could not read the HTTP request body"));
+                }
+            },
+        };
+        Python::attach(|py| {
+            let message = PyDict::new(py);
+            if let Some((bytes, more)) = chunk {
+                message.set_item("type", "http.request")?;
+                message.set_item("body", PyBytes::new(py, &bytes))?;
+                message.set_item("more_body", more)?;
+            } else {
+                message.set_item("type", "http.disconnect")?;
             }
-            tokio::select! {
-                biased;
-                _ = complete.wait_for(|finished| *finished) => Ok(None),
-                _ = dropped.wait_for(|dropped| *dropped) => Ok(None),
-                result = async {
-                    let mut input = request.lock().await;
-                    let chunk = pending.lock().unwrap().clone();
-                    if let Some(chunk) = chunk {
-                        return Ok(chunk);
-                    }
-                    let chunk = input.next().await?;
-                    // An asyncio caller can cancel its await after Hyper has yielded
-                    // a frame. Keep that frame until Python consumes the result.
-                    *pending.lock().unwrap() = Some(chunk.clone());
-                    Ok(chunk)
-                } => match result {
-                    Ok((bytes, more)) => Ok(Some((bytes.to_vec(), more))),
-                    Err(error @ BridgeError::RequestBody(_)) => {
-                        request_error.lock().unwrap().get_or_insert(error);
-                        Ok(None)
-                    }
-                    Err(error) => {
-                        request_error.lock().unwrap().get_or_insert(error);
-                        Err(PyOSError::new_err("Could not read the HTTP request body"))
-                    }
-                },
-            }
+            Ok(message.unbind())
         })
     }
 
-    fn consume_request_chunk(&self) {
-        self.pending_input.lock().unwrap().take();
+    fn send<'py>(&self, py: Python<'py>, message: Py<PyAny>) -> PyResult<Bound<'py, PyAny>> {
+        let response = self.response.clone();
+        let output = self.output.clone();
+        let errors = self.request_error.clone();
+        let complete = self.response_complete.clone();
+        let _runtime = self.handle.enter();
+        generic::future_into_py::<ServerRuntime, _, _>(py, async move {
+            let mut state = response.lock().await;
+            if let Some(error) = &state.error {
+                return Err(Python::attach(|py| error.clone_ref(py)));
+            }
+            if state.complete {
+                return Ok(());
+            }
+            let result = state.send(message, &output, &errors).await;
+            if let Err(error) = &result {
+                state.error = Some(Python::attach(|py| error.clone_ref(py)));
+            } else if state.complete {
+                complete.send_replace(true);
+            }
+            result
+        })
+    }
+}
+
+struct ResponseState {
+    is_head: bool,
+    remaining: usize,
+    sent: u64,
+    metadata_only: bool,
+    length: Option<u64>,
+    suppress_body: bool,
+    forbids_body: bool,
+    started: bool,
+    complete: bool,
+    error: Option<PyErr>,
+}
+
+impl ResponseState {
+    fn new(is_head: bool, limit: usize) -> Self {
+        Self {
+            is_head,
+            remaining: limit,
+            sent: 0,
+            metadata_only: false,
+            length: None,
+            suppress_body: false,
+            forbids_body: false,
+            started: false,
+            complete: false,
+            error: None,
+        }
     }
 
-    fn start(
-        &self,
-        status: u16,
-        headers: Vec<(PyBackedBytes, PyBackedBytes)>,
-        is_head: bool,
-    ) -> PyResult<(Option<u64>, bool, bool)> {
-        let head = response_head(status, headers, is_head).map_err(PyValueError::new_err)?;
-        let properties = (head.length, head.forbids_body, head.suppress_body);
-        self.output.lock().unwrap().head = Some(head);
-        Ok(properties)
-    }
-
-    fn send_body<'py>(
-        &self,
-        py: Python<'py>,
-        bytes: PyBackedBytes,
-        final_body: bool,
-    ) -> PyResult<Bound<'py, PyAny>> {
-        if self.request_error.lock().unwrap().is_some() {
+    async fn send(
+        &mut self,
+        message: Py<PyAny>,
+        output: &Mutex<Output>,
+        errors: &Mutex<Option<BridgeError>>,
+    ) -> PyResult<()> {
+        let Some((bytes, more)) = Python::attach(|py| self.parse(message.bind(py), output))? else {
+            return Ok(());
+        };
+        if errors.lock().unwrap().is_some() {
             return Err(PyOSError::new_err("Could not read the HTTP request body"));
         }
-        let output = self.output.clone();
+        let body = if self.suppress_body {
+            &[]
+        } else {
+            bytes.as_ref()
+        };
         let sender = {
             let mut output = output.lock().unwrap();
-            if !bytes.as_ref().is_empty() || final_body {
+            if !body.is_empty() || !more {
                 output.publish_head();
             }
             output.body_tx.clone().ok_or_else(disconnected)?
         };
-        let complete = self.response_complete.clone();
-        let _runtime = self.handle.enter();
-        generic::future_into_py::<ServerRuntime, _, _>(py, async move {
-            for chunk in bytes.as_ref().chunks(FRAME_SIZE) {
-                let slot = sender.reserve().await.map_err(|_| disconnected())?;
-                slot.send(Bytes::copy_from_slice(chunk));
-            }
-            if final_body {
-                output.lock().unwrap().finish_body(Ok(()));
-                complete.send_replace(true);
-            }
-            Ok(())
-        })
+        for chunk in body.chunks(FRAME_SIZE) {
+            let slot = sender.reserve().await.map_err(|_| disconnected())?;
+            slot.send(Bytes::copy_from_slice(chunk));
+        }
+        if !more {
+            output.lock().unwrap().finish_body(Ok(()));
+            self.complete = true;
+        }
+        Ok(())
     }
 
-    fn done(&self, error: Bound<'_, PyAny>, timed_out: bool, cancelled: bool) {
-        let result = if timed_out {
-            Err(BridgeError::Timeout)
-        } else if cancelled {
-            Err(BridgeError::Cancelled)
-        } else if error.is_none() {
-            Ok(())
-        } else {
-            Err(BridgeError::Python(PyErr::from_value(error)))
-        };
-        self.finish(result);
+    fn parse(
+        &mut self,
+        message: &Bound<'_, PyAny>,
+        output: &Mutex<Output>,
+    ) -> PyResult<Option<(PyBackedBytes, bool)>> {
+        let py = message.py();
+        let message = message
+            .cast::<PyDict>()
+            .map_err(|_| PyValueError::new_err("Expected an ASGI HTTP message dictionary"))?;
+        let event = message
+            .get_item("type")?
+            .and_then(|v| v.extract::<String>().ok());
+        match (self.started, event.as_deref()) {
+            (false, Some("http.response.start")) => {
+                let status = message
+                    .get_item("status")?
+                    .filter(|v| v.is_instance_of::<PyInt>() && !v.is_instance_of::<PyBool>())
+                    .and_then(|v| v.extract::<u16>().ok())
+                    .filter(|v| (200..=599).contains(v))
+                    .ok_or_else(|| PyValueError::new_err("Expected a final HTTP status code"))?;
+                if message
+                    .get_item("trailers")?
+                    .is_some_and(|v| !v.is(&PyBool::new(py, false)))
+                {
+                    return Err(PyValueError::new_err(
+                        "HTTP response trailers are unsupported",
+                    ));
+                }
+                let headers = message
+                    .get_item("headers")?
+                    .map(|h| parse_headers(&h))
+                    .transpose()?
+                    .unwrap_or_default();
+                let head =
+                    response_head(status, headers, self.is_head).map_err(PyValueError::new_err)?;
+                self.length = head.length;
+                self.forbids_body = head.forbids_body;
+                self.suppress_body = head.suppress_body;
+                self.metadata_only = self.is_head || status == 304;
+                self.started = true;
+                output.lock().unwrap().head = Some(head);
+                Ok(None)
+            }
+            (true, Some("http.response.body")) => {
+                let body = message
+                    .get_item("body")?
+                    .unwrap_or_else(|| PyBytes::new(py, b"").into_any());
+                let more = message.get_item("more_body")?;
+                if !body.is_exact_instance_of::<PyBytes>()
+                    || more
+                        .as_ref()
+                        .is_some_and(|v| !v.is_exact_instance_of::<PyBool>())
+                {
+                    return Err(PyValueError::new_err(
+                        "Expected bytes body and boolean more_body",
+                    ));
+                }
+                let more = more
+                    .map(|v| v.extract::<bool>())
+                    .transpose()?
+                    .unwrap_or(false);
+                let body = body.extract::<PyBackedBytes>()?;
+                let size = body.as_ref().len();
+                self.remaining = self.remaining.checked_sub(size).ok_or_else(|| {
+                    PyValueError::new_err("ASGI response body exceeds the configured limit")
+                })?;
+                self.sent += size as u64;
+                if self.forbids_body && size != 0 {
+                    return Err(PyValueError::new_err("Response status forbids a body"));
+                }
+                if let Some(length) = self.length {
+                    let metadata_only = self.sent == 0 && self.metadata_only;
+                    if self.sent > length || (!more && !metadata_only && self.sent != length) {
+                        return Err(PyValueError::new_err("Invalid response Content-Length"));
+                    }
+                }
+                Ok(Some((body, more)))
+            }
+            _ => Err(PyValueError::new_err("Unexpected ASGI HTTP response event")),
+        }
     }
 }
 
+type HeaderPair = (PyBackedBytes, PyBackedBytes);
+
+fn parse_headers(headers: &Bound<'_, PyAny>) -> PyResult<Vec<HeaderPair>> {
+    let invalid = || PyValueError::new_err("Expected byte pairs for HTTP response headers");
+    let mut pairs = Vec::new();
+    for pair in headers.try_iter().map_err(|_| invalid())? {
+        let pair = pair?;
+        let mut items = pair.try_iter().map_err(|_| invalid())?;
+        let mut next = || {
+            items
+                .next()
+                .transpose()?
+                .filter(|v| v.is_exact_instance_of::<PyBytes>())
+                .ok_or_else(invalid)?
+                .extract::<PyBackedBytes>()
+                .map_err(|_| invalid())
+        };
+        let name = next()?;
+        let value = next()?;
+        if items.next().is_some() {
+            return Err(invalid());
+        }
+        if name.as_ref().iter().any(u8::is_ascii_uppercase) {
+            return Err(PyValueError::new_err(
+                "Expected lowercase HTTP response header names",
+            ));
+        }
+        pairs.push((name, value));
+    }
+    Ok(pairs)
+}
+
 impl Transport {
+    fn check_complete(&self) -> Result<(), BridgeError> {
+        if let Ok(mut state) = self.response.try_lock() {
+            if let Some(error) = state.error.take() {
+                return Err(BridgeError::Python(error));
+            }
+            if state.complete {
+                return Ok(());
+            }
+        }
+        Err(BridgeError::Python(PyValueError::new_err(
+            "ASGI app returned without a complete HTTP response",
+        )))
+    }
+
     fn finish(&self, result: Result<(), BridgeError>) {
         self.response_complete.send_replace(true);
         let mut output = self.output.lock().unwrap();
@@ -500,16 +659,20 @@ fn address(value: SocketAddr) -> (String, u16) {
     (value.ip().to_string(), value.port())
 }
 
+fn asgi_version(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let asgi = PyDict::new(py);
+    asgi.set_item("version", "3.0")?;
+    asgi.set_item("spec_version", "2.0")?;
+    Ok(asgi)
+}
+
 fn scope<'py>(
     py: Python<'py>,
     parts: Parts,
     version: &str,
     connection: ConnectionInfo,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let asgi = PyDict::new(py);
-    asgi.set_item("version", "3.0")?;
-    asgi.set_item("spec_version", "2.0")?;
-
+    let asgi = asgi_version(py)?;
     let scope = PyDict::new(py);
     let path = parts.uri.path();
     let headers: Vec<_> = parts

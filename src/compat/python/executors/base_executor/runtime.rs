@@ -1,10 +1,6 @@
-#[cfg(target_os = "linux")]
-use std::os::unix::ffi::OsStrExt;
-use std::sync::OnceLock;
-
 use pyo3::exceptions::{PyAttributeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PySet, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PySet, PyTuple, PyType};
 
 use super::events::{register_adopted_tasks, register_queued_task};
 use super::{
@@ -46,33 +42,7 @@ pub(super) fn get_execution_api_server_url(
 
 #[pyfunction]
 pub(super) fn jwt_generator<'py>(slf: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let py = slf.py();
-    let cfg = config(py)?;
-    let tokens = py.import("airflow.api_fastapi.auth.tokens")?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("make_secret_key_if_needed", false)?;
-    let signing = tokens.call_method("get_signing_args", (), Some(&kwargs))?;
-    kwargs.clear();
-    kwargs.update(signing.cast::<PyDict>()?.as_mapping())?;
-    kwargs.set_item(
-        "valid_for",
-        cfg.call_method1("getint", ("execution_api", "jwt_expiration_time"))?,
-    )?;
-    kwargs.set_item(
-        "audience",
-        cfg.call_method1(
-            "get_mandatory_list_value",
-            ("execution_api", "jwt_audience"),
-        )?
-        .get_item(0)?,
-    )?;
-    let fallback = PyDict::new(py);
-    fallback.set_item("fallback", py.None())?;
-    kwargs.set_item(
-        "issuer",
-        cfg.call_method("get", ("api_auth", "jwt_issuer"), Some(&fallback))?,
-    )?;
-    tokens.getattr("JWTGenerator")?.call((), Some(&kwargs))
+    crate::compat::python::api_fastapi::auth::execution_jwt_generator(slf.py())
 }
 
 #[pyfunction]
@@ -399,9 +369,7 @@ pub(super) fn run_workload<'py>(
             Some(title) if title.is_truthy()? => title.extract()?,
             _ => format!("airflow supervisor: {}", workload.getattr("display_name")?),
         };
-        #[cfg(target_os = "linux")]
-        relocate_environment(py)?;
-        let _ = crate::process_title::set_title(&title);
+        super::super::set_process_title(py, &title)?;
     }
     if let Some(server) = server {
         kwargs.set_item("server", server)?;
@@ -484,24 +452,5 @@ fn copy_fields(
     for name in names {
         kwargs.set_item(name, object.getattr(*name)?)?;
     }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn relocate_environment(py: Python<'_>) -> PyResult<()> {
-    static RELOCATED: OnceLock<()> = OnceLock::new();
-    if RELOCATED.get().is_some() {
-        return Ok(());
-    }
-    let os = py.import("os")?;
-    let fsdecode = os.getattr("fsdecode")?;
-    let live = PyDict::new(py);
-    for (key, value) in std::env::vars_os() {
-        let key = fsdecode.call1((PyBytes::new(py, key.as_bytes()),))?;
-        let value = fsdecode.call1((PyBytes::new(py, value.as_bytes()),))?;
-        live.set_item(key, value)?;
-    }
-    os.getattr("environ")?.call_method1("update", (live,))?;
-    RELOCATED.set(()).ok();
     Ok(())
 }

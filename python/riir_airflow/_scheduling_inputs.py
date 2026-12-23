@@ -29,7 +29,6 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from riir_airflow import _lowlevel
 from riir_airflow._dag_test import _datetime
-from riir_airflow.executors.asgi_executor import AsgiExecutor
 
 
 def _json(value: str | None):
@@ -104,7 +103,7 @@ class SchedulingInputs:
 
     @cached_property
     def jwt_generator(self):
-        return AsgiExecutor().jwt_generator
+        return _lowlevel._execution_jwt_generator()
 
     def prepare_scheduled_runs(self, dtos: list[dict]) -> list[dict] | None:
         prepared: list[dict] = []

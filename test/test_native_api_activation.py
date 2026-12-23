@@ -1341,7 +1341,6 @@ from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import BundleInfo, ExecuteTask, TaskInstanceDTO, WorkloadType
 from airflow.executors.workloads.connection_test import TestConnection
 from airflow.utils.state import TaskInstanceState
-from riir_airflow.executors.asgi_executor import AsgiExecutor
 
 class Provider(BaseExecutor):
     supported_workload_types = frozenset({WorkloadType.EXECUTE_TASK, WorkloadType.TEST_CONNECTION})
@@ -1436,7 +1435,7 @@ print(json.dumps({
     "module": base_executor is replacements[path] is sys.modules[path],
     "class": BaseExecutor is base_executor.BaseExecutor,
     "loader": ExecutorLoader is DefiningExecutorLoader,
-    "providers": issubclass(LocalExecutor, BaseExecutor) and issubclass(AsgiExecutor, BaseExecutor),
+    "providers": issubclass(LocalExecutor, BaseExecutor),
 }))
 """
     ) == {"module": True, "class": True, "loader": True, "providers": True}

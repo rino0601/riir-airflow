@@ -121,7 +121,7 @@ def run():
     os.set_inheritable(int(lease_fd), False)
     message = json.load(sys.stdin)
     workload = ExecuteTask.model_validate(message["workload"])
-    if not _lowlevel.register_attempt(database, generation):
+    if not _lowlevel.register_attempt(database, generation, str(workload.ti.id)):
         raise SystemExit(1)
     with OutcomeClient(database, generation, workload, message["server"]) as client:
         raise SystemExit(

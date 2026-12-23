@@ -305,7 +305,12 @@ fn queued_log(
 }
 
 #[pyfunction]
-pub(crate) fn register_attempt(path: PathBuf, generation: String) -> PyResult<bool> {
+pub(crate) fn register_attempt(
+    py: Python<'_>,
+    path: PathBuf,
+    generation: String,
+    ti_id: String,
+) -> PyResult<bool> {
     let pid = getpid();
     if getpgrp() != pid {
         return Ok(false);
@@ -317,8 +322,9 @@ pub(crate) fn register_attempt(path: PathBuf, generation: String) -> PyResult<bo
     };
     let boot = boot_id()?;
     let start = own_process_start()?;
-    db.execute(
-        "UPDATE log SET extra = json_set(extra, '$.boot_id', ?1, '$.process_start', ?2,
+    let registered = db
+        .execute(
+            "UPDATE log SET extra = json_set(extra, '$.boot_id', ?1, '$.process_start', ?2,
                                           '$.process_group', ?3)
          WHERE id = ?4 AND json_extract(extra, '$.executor_id') = ?5
              AND (json_extract(extra, '$.boot_id') IS NULL OR json_extract(extra, '$.boot_id') = ?1)
@@ -326,10 +332,17 @@ pub(crate) fn register_attempt(path: PathBuf, generation: String) -> PyResult<bo
                   OR json_extract(extra, '$.process_start') = ?2)
              AND (json_extract(extra, '$.process_group') IS NULL
                   OR json_extract(extra, '$.process_group') = ?3)",
-        params![boot, start, pid.as_raw_pid(), id, generation],
-    )
-    .map(|count| count == 1)
-    .map_err(error)
+            params![boot, start, pid.as_raw_pid(), id, generation],
+        )
+        .map(|count| count == 1)
+        .map_err(error)?;
+    if registered {
+        crate::compat::python::executors::set_process_title(
+            py,
+            &format!("airflow supervisor: {ti_id}"),
+        )?;
+    }
+    Ok(registered)
 }
 
 #[pyfunction]

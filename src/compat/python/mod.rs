@@ -671,6 +671,12 @@ mod registration {
                 base_auth_manager::module(py)?,
             )?;
         }
+        if !loaded_modules.contains(decorators::setup_teardown::CONTEXT_PATH)? {
+            modules.set_item(
+                decorators::setup_teardown::CONTEXT_PATH,
+                decorators::setup_teardown::context_module(py)?,
+            )?;
+        }
         // Already imported SDK consumers may hold the upstream XComArg types.
         if !loaded_modules.contains(xcom_arg::MODULE_PATH)? {
             modules.set_item(xcom_arg::MODULE_PATH, xcom_arg::module(py)?)?;

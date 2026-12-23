@@ -1,4 +1,5 @@
 import sys
+from contextvars import copy_context
 from functools import partial
 from typing import TYPE_CHECKING, Annotated
 
@@ -68,7 +69,7 @@ with DAG("lifecycle", schedule=None) as lifecycle:
     tasks = [start]
     wrapper = context_wrapper(tasks=tasks)
     assert isinstance(wrapper, list) and wrapper == tasks and wrapper.tasks is tasks
-    with wrapper:
+    with wrapper as manager:
         first = work()
         second = work()
         first >> second
@@ -78,7 +79,8 @@ with DAG("lifecycle", schedule=None) as lifecycle:
     assert end.operator.trigger_rule == TriggerRule.ALL_DONE_SETUP_SUCCESS
     assert first.operator.upstream_task_ids == {"provision"}
     assert second.operator.downstream_task_ids == {"release"}
-    with context_wrapper([end.operator]):
+    with context_wrapper([end.operator]) as other:
+        assert other is manager
         third = work()
     assert third.operator.upstream_task_ids == {"provision"}
     assert third.operator.downstream_task_ids == {"release"}
@@ -87,6 +89,55 @@ with DAG("lifecycle", schedule=None) as lifecycle:
         context_wrapper([first]),
     ):
         pass
+
+    with pytest.raises(AirflowException, match="outside the context manager"):
+        manager.add_task(first)
+
+    with pytest.raises(RuntimeError, match="aborted"), end as single:
+        assert single is manager
+        interrupted = work()
+        raise RuntimeError("aborted")
+    assert interrupted.operator.upstream_task_ids == {"provision"}
+    assert interrupted.operator.downstream_task_ids == {"release"}
+    outside = work()
+    assert not outside.operator.upstream_task_ids
+    assert not outside.operator.downstream_task_ids
+
+if sys.argv[1] == "riir":
+    with DAG("nested_lifecycle", schedule=None):
+        outer_start, outer_end = provision(), release()
+        inner_start, inner_end = provision(), release()
+        outer_start >> outer_end
+        inner_start >> inner_end
+        with outer_start as outer:
+            isolated = copy_context().run(work)
+            with pytest.raises(RuntimeError), context_wrapper([inner_end]) as inner:
+                assert inner is outer
+                inside = work()
+                raise RuntimeError
+            after = work()
+        assert not isolated.operator.upstream_task_ids
+        assert not isolated.operator.downstream_task_ids
+        assert inner_start.operator.upstream_task_ids == {"provision"}
+        assert inner_end.operator.downstream_task_ids == {"release"}
+        assert inside.operator.upstream_task_ids == {"provision__1"}
+        assert inside.operator.downstream_task_ids == {"release__1"}
+        assert after.operator.upstream_task_ids == {"provision"}
+        assert after.operator.downstream_task_ids == {"release"}
+
+    with DAG("one_sided_lifecycle", schedule=None):
+        start, end = provision(), release()
+        with end.operator as direct, start:
+            assert direct is manager
+            needs_release = work()
+        assert needs_release.operator.upstream_task_ids == {"provision"}
+        assert needs_release.operator.downstream_task_ids == {"release"}
+
+        another_start, another_end = provision(), release()
+        with another_start, another_end:
+            needs_provision = work()
+        assert needs_provision.operator.upstream_task_ids == {"provision__1"}
+        assert needs_provision.operator.downstream_task_ids == {"release__1"}
 
 for mark in (setup, teardown):
     with pytest.raises(AirflowException, match="Task groups cannot"):

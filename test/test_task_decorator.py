@@ -16,7 +16,13 @@ def without_upstream_decorators(root):
     for excluded in ("sdk", "definitions", "decorators", None):
         target.mkdir()
         for child in source.iterdir():
-            if child.name not in (
+            if child.name == "_internal" and source.name == "definitions":
+                internal = target / child.name
+                internal.mkdir()
+                for module in child.iterdir():
+                    if module.name not in ("setup_teardown.py", "__pycache__"):
+                        (internal / module.name).symlink_to(module)
+            elif child.name not in (
                 excluded,
                 "__pycache__",
                 "setup_teardown.py",

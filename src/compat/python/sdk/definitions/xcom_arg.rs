@@ -1,3 +1,4 @@
+use super::decorators::setup_teardown::context;
 use pyo3::exceptions::{
     PyIndexError, PyKeyError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
 };
@@ -9,7 +10,6 @@ pub const MODULE_PATH: &str = "airflow.sdk.definitions.xcom_arg";
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 const MIXINS: &str = "airflow.sdk.definitions._internal.mixins";
 const TYPES: &str = "airflow.sdk.definitions._internal.types";
-const SETUP: &str = "airflow.sdk.definitions._internal.setup_teardown";
 const RETURN_KEY: &str = "return_value";
 
 fn symbol<'py>(py: Python<'py>, module: &str, name: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -305,7 +305,7 @@ fn enter<'py>(slf: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
                 .call1(("Only setup/teardown tasks can be used as context managers.",))?,
         ));
     }
-    let context = symbol(py, SETUP, "SetupTeardownContext")?;
+    let context = context(py)?;
     context.call_method1("push_setup_teardown_task", (operator,))?;
     Ok(context)
 }
@@ -318,8 +318,7 @@ fn exit(
     exc_tb: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
     let _ = (exc_type, exc_val, exc_tb);
-    symbol(slf.py(), SETUP, "SetupTeardownContext")?
-        .call_method0("set_work_task_roots_and_leaves")?;
+    context(slf.py())?.call_method0("set_work_task_roots_and_leaves")?;
     Ok(())
 }
 

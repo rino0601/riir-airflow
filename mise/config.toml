@@ -12,3 +12,6 @@ rust = { version = "1.100.0", components = ["rustfmt", "clippy"] }
 [env]
 # Python은 uv가 관리, rust는 pyo3/maturin 빌드용
 UV_PYTHON = "3.13"
+UV_LINK_MODE = "copy"
+CARGO_BUILD_JOBS = "2"
+_.source = "mise/proot.sh"

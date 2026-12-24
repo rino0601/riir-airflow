@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve the pinned tool from the project even when a fixture changes cwd.
+uv=$(cd "$(dirname "$0")/../.." && mise which uv)
+# Keep previously broken archives out of the PRoot cache, including on nested runs.
+cache=${UV_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/uv}
+if [[ $cache != */riir-proot ]]; then
+    export UV_CACHE_DIR="$cache/riir-proot"
+fi
+
+# Global options may precede a command, and even uv run can populate the cache.
+case ${1:-} in
+    python|cache|--version|--help) exec "$uv" "$@" ;;
+esac
+
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cc "$(dirname "$0")/no-hardlinks.c" -o "$dir/no-hardlinks"
+"$dir/no-hardlinks" "$uv" "$@"

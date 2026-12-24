@@ -4,7 +4,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyIterator};
 
 use super::{MODULE_PATH, airflow_error};
-use crate::python_await::{
+use crate::compat::python::async_support::{
     AsyncStep, Operation, OperationCall, await_step, continue_with_result, later, run_async,
     run_sync,
 };

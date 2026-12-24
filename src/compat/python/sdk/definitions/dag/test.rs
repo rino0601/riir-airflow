@@ -3,9 +3,23 @@ use std::collections::{HashMap, HashSet};
 
 use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PyTuple};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use serde_json::Value;
+
+use super::{Obj, attr};
+
+#[pyfunction(signature=(dag,*args,**kwargs))]
+pub(super) fn test<'p>(
+    dag: Obj<'p>,
+    args: &Bound<'p, PyTuple>,
+    kwargs: Option<&Bound<'p, PyDict>>,
+) -> PyResult<Obj<'p>> {
+    let py = dag.py();
+    let mut all = vec![dag];
+    all.extend(args.iter());
+    attr(py, "riir_airflow._dag_test", "_run_test")?.call(PyTuple::new(py, all)?, kwargs)
+}
 
 fn sql_error(error: rusqlite::Error) -> PyErr {
     PyRuntimeError::new_err(error.to_string())

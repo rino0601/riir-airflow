@@ -1,5 +1,5 @@
 use super::*;
-use crate::python_await::{
+use crate::compat::python::async_support::{
     AsyncMethods, AsyncStep, Operation, OperationCall, later, run_async, run_sync,
 };
 use pyo3::PyTypeInfo;

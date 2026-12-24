@@ -4,7 +4,9 @@ src/compat/python/api_fastapi/auth/managers/base_auth_manager/tokens.rs
 src/compat/python/api_fastapi/auth/managers/mod.rs
 src/compat/python/api_fastapi/auth/mod.rs
 src/compat/python/api_fastapi/mod.rs
+src/compat/python/async_support.rs
 src/compat/python/configuration.rs
+src/compat/python/datamodels.rs
 src/compat/python/decorators/base.rs
 src/compat/python/decorators/mod.rs
 src/compat/python/exceptions.rs
@@ -49,6 +51,7 @@ src/compat/python/sdk/definitions/dag/config.rs
 src/compat/python/sdk/definitions/dag/factory.rs
 src/compat/python/sdk/definitions/dag/graph.rs
 src/compat/python/sdk/definitions/dag/mod.rs
+src/compat/python/sdk/definitions/dag/test.rs
 src/compat/python/sdk/definitions/deadline.rs
 src/compat/python/sdk/definitions/decorators/mod.rs
 src/compat/python/sdk/definitions/decorators/task_group.rs

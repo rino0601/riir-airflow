@@ -191,7 +191,10 @@ const RENAMES: &[(&str, &str, &str, &str, &str)] = &[
     ),
 ];
 
-pub(super) fn register(modules: &Bound<'_, PyDict>, loaded: &Bound<'_, PyAny>) -> PyResult<()> {
+pub(in crate::compat) fn register(
+    modules: &Bound<'_, PyDict>,
+    loaded: &Bound<'_, PyAny>,
+) -> PyResult<()> {
     // An embedding application may already hold references to a live conf.
     if loaded.contains(MODULE)? {
         return Ok(());

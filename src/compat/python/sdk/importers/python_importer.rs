@@ -145,7 +145,7 @@ fn timeout<'py>(reference: &Obj<'py>) -> PyResult<Obj<'py>> {
         Err(e) => return Err(e),
     };
     if !seconds.is_instance_of::<PyInt>() && !seconds.is_instance_of::<PyFloat>() {
-        return Err(registry::config_error(
+        return Err(base::config_error(
             py,
             format!("Value ({seconds}) from get_dagbag_import_timeout must be int or float"),
         ));

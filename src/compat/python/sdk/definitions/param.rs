@@ -197,7 +197,7 @@ fn resolve_param_impl<'py>(
     }
 
     if let Some(error) =
-        crate::compat::python::schema::param_violation(&param.getattr("schema")?, &final_value)?
+        crate::compat::schema::param_violation(&param.getattr("schema")?, &final_value)?
     {
         if suppress.is_truthy()? {
             return Ok(py.None().into_bound(py));

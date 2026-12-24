@@ -3,7 +3,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyIterator, PyList, PyString, PyTuple, PyType};
 
-use crate::compat::python::async_support::{
+use crate::compat::async_support::{
     AsyncMethods, AsyncStep, Operation, OperationCall, later, run_async, run_sync,
 };
 
@@ -266,7 +266,7 @@ impl Lookup {
 fn log_backend_error(backend: &Bound<'_, PyAny>, error: &PyErr) -> PyResult<()> {
     let py = backend.py();
     let options = fields(py, &[("exc_info", error.value(py).as_any())])?;
-    super::super::task_logger(py)?.call_method(
+    crate::compat::logging::task_logger(py)?.call_method(
         "exception",
         (BACKEND_ERROR, backend.get_type().name()?),
         Some(&options),
@@ -302,7 +302,7 @@ impl Write {
                 match result {
                     Ok(value) if !value.bind(py).is_none() => {
                         let name = backend.bind(py).get_type().name()?;
-                        super::super::task_logger(py)?.call_method1("warning", (
+                        crate::compat::logging::task_logger(py)?.call_method1("warning", (
                             concat!(
                                 "The variable %s is defined in the %s secrets backend, which takes ",
                                 "precedence over reading from the API Server. The value from the API Server will be ",
@@ -335,7 +335,7 @@ impl Write {
                 Ok(encoded) => value = encoded.unbind(),
                 Err(error) if error.is_instance_of::<PyException>(py) => {
                     let options = fields(py, &[("exc_info", error.value(py).as_any())])?;
-                    super::super::task_logger(py)?.call_method(
+                    crate::compat::logging::task_logger(py)?.call_method(
                         "exception",
                         (error.value(py),),
                         Some(&options),

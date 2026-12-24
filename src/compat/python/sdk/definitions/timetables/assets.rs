@@ -4,7 +4,7 @@ use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict, PyModule, PyTuple, PyType};
 
-use crate::compat::python::sdk::types::native_method;
+use crate::compat::class::native_method;
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.timetables.assets";
 const ASSET_MODULE: &str = "airflow.sdk.definitions.asset";

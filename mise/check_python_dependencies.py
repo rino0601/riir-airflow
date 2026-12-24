@@ -98,29 +98,29 @@ def rust_constants(tokens):
 # by RIIR's compatibility code or passed through its literal import helpers.
 # New unresolved calls must be reviewed rather than silently ignored.
 DAG_CONFIG_IMPORT = (
-    "src/compat/python/sdk/definitions/dag/config.rs",
+    "src/compat/python/sdk/definitions/dag.rs",
     "attr",
     "module",
 )
 DYNAMIC_RUST_IMPORTS = {
     (
-        "src/compat/python/mod.rs",
+        "src/compat/providers_discovery.rs",
         "import",
         'format ! ( "{}.providers_discovery" , module . name ( ) ? )',
     ),
-    ("src/compat/python/decorators/mod.rs", "import", "target"),
-    ("src/compat/python/executors/base_executor/runtime.rs", "attr", "module"),
-    ("src/compat/python/executors/base_executor/mod.rs", "import", "module"),
-    ("src/compat/python/sdk/importers/registry.rs", "import", "path"),
+    ("src/compat/python/sdk/definitions/decorators/mod.rs", "import", "target"),
+    ("src/compat/python/executors/base_executor.rs", "attr", "module"),
+    ("src/compat/python/executors/base_executor.rs", "import", "module"),
+    ("src/compat/python/sdk/importers/base.rs", "import", "path"),
     ("src/compat/python/sdk/definitions/xcom_arg.rs", "import", "module"),
-    ("src/compat/python/sdk/definitions/mappedoperator/partial.rs", "sym", "module"),
-    ("src/compat/python/sdk/definitions/mappedoperator/mod.rs", "import", "module"),
+    ("src/compat/python/sdk/definitions/mappedoperator.rs", "sym", "module"),
+    ("src/compat/python/sdk/definitions/mappedoperator.rs", "import", "module"),
     DAG_CONFIG_IMPORT,
-    ("src/compat/python/sdk/definitions/dag/mod.rs", "import", "module"),
-    ("src/compat/python/sdk/execution_time/context/mod.rs", "import", "module"),
-    ("src/compat/python/sdk/bases/decorator/mod.rs", "import", "module"),
+    ("src/compat/python/sdk/definitions/dag.rs", "import", "module"),
+    ("src/compat/python/sdk/execution_time/context.rs", "import", "module"),
+    ("src/compat/python/sdk/bases/decorator.rs", "import", "module"),
     (
-        "src/compat/python/api_fastapi/auth/managers/base_auth_manager/mod.rs",
+        "src/compat/python/api_fastapi/auth/managers/base_auth_manager.rs",
         "import",
         "module",
     ),

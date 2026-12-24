@@ -3,7 +3,9 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{IntoPyDict, PyCFunction, PyDict};
 
-use crate::python_await::{AsyncMethods, AsyncStep, continue_with, continue_with_result};
+use crate::compat::python::async_support::{
+    AsyncMethods, AsyncStep, continue_with, continue_with_result,
+};
 
 use super::{MODULE_PATH, conf, method, object, warn};
 

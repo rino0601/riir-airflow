@@ -102,7 +102,7 @@ impl AsgiBridge {
             .map_err(BridgeError::Python)
     }
 
-    pub(crate) async fn call(
+    pub(crate) async fn dispatch(
         &self,
         request: Request<Body>,
         connection: ConnectionInfo,

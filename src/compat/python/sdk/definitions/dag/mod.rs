@@ -6,6 +6,7 @@ use pyo3::{
 mod config;
 mod factory;
 mod graph;
+pub(crate) mod test;
 use config::*;
 use factory::*;
 use graph::*;
@@ -50,6 +51,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
             $(ns.set_item(stringify!($name), prop.call1((wrap_pyfunction!($name, m)?,))?)?;)*
         }
     }
+    use self::test::test;
     methods!(
         __attrs_post_init__,
         __enter__,
@@ -241,17 +243,6 @@ fn cli(dag: Obj<'_>) -> PyResult<()> {
     Ok(())
 }
 
-#[pyfunction(signature=(dag,*args,**kwargs))]
-fn test<'p>(
-    dag: Obj<'p>,
-    args: &Bound<'p, PyTuple>,
-    kwargs: Option<&Bound<'p, PyDict>>,
-) -> PyResult<Obj<'p>> {
-    let py = dag.py();
-    let mut all = vec![dag];
-    all.extend(args.iter());
-    attr(py, "riir_airflow._dag_test", "_run_test")?.call(PyTuple::new(py, all)?, kwargs)
-}
 #[pyfunction(signature=(**kwargs))]
 fn _run_task<'p>(py: Python<'p>, kwargs: Option<&Bound<'p, PyDict>>) -> PyResult<Obj<'p>> {
     attr(py, "riir_airflow._dag_test", "_run_task")?.call((), kwargs)

@@ -114,7 +114,7 @@ async fn missing(
         server: Some(state.address),
     };
     bridge
-        .call(request, connection)
+        .dispatch(request, connection)
         .await
         .unwrap_or_else(|error| {
             eprintln!("ASGI fallback failed: {error}");

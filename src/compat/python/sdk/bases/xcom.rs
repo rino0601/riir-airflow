@@ -4,7 +4,7 @@ use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyList, PyModule, PyString, PyTuple};
 
-use crate::python_await::{AsyncMethods, AsyncStep, continue_with};
+use crate::compat::python::async_support::{AsyncMethods, AsyncStep, continue_with};
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.xcom";
 

@@ -367,7 +367,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     ] {
         module.add(name, typing.getattr(name)?)?;
     }
-    let weight_rule = crate::datamodels::class(py, "WeightRule")?;
+    let weight_rule = crate::compat::python::datamodels::class(py, "WeightRule")?;
     module.add("WeightRule", &weight_rule)?;
     module.add(
         "BaseXCom",

@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{IntoPyDict, PyCFunction, PyDict, PyList, PyModule, PyString, PyTuple};
 
-use crate::python_await::AsyncMethods;
+use crate::compat::python::async_support::AsyncMethods;
 
 pub const MODULE_PATH: &str = "airflow.api_fastapi.auth.managers.base_auth_manager";
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();

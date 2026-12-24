@@ -3,7 +3,9 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyType};
 
-use crate::python_await::{AsyncMethods, AsyncStep, Operation, later, run_async, run_sync};
+use crate::compat::python::async_support::{
+    AsyncMethods, AsyncStep, Operation, later, run_async, run_sync,
+};
 
 mod lookup;
 
@@ -399,14 +401,17 @@ fn get_uri<'py>(slf: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 #[pyfunction]
 fn aget_uri<'py>(slf: &Bound<'py, PyAny>) -> PyResult<AsyncStep<'py>> {
     let instance = slf.clone().unbind();
-    crate::python_await::continue_with(slf.call_method0("aextra_dejson")?, move |args| {
-        Ok((
-            instance
-                .bind(args.py())
-                .call_method1("_build_uri", (args.get_item(0)?,))?,
-            None,
-        ))
-    })
+    crate::compat::python::async_support::continue_with(
+        slf.call_method0("aextra_dejson")?,
+        move |args| {
+            Ok((
+                instance
+                    .bind(args.py())
+                    .call_method1("_build_uri", (args.get_item(0)?,))?,
+                None,
+            ))
+        },
+    )
 }
 
 #[pyfunction]

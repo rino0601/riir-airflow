@@ -3,7 +3,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyIterator, PyList, PyString, PyTuple, PyType};
 
-use crate::python_await::{
+use crate::compat::python::async_support::{
     AsyncMethods, AsyncStep, Operation, OperationCall, later, run_async, run_sync,
 };
 

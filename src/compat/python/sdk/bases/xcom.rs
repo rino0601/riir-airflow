@@ -4,7 +4,7 @@ use pyo3::exceptions::{PyStopIteration, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyList, PyModule, PyString, PyTuple};
 
-use crate::compat::python::async_support::{AsyncMethods, AsyncStep, continue_with};
+use crate::compat::async_support::{AsyncMethods, AsyncStep, continue_with};
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.xcom";
 
@@ -1217,7 +1217,7 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     module.setattr("UUID", uuid.getattr("UUID")?)?;
     module.setattr("uuid4", uuid.getattr("uuid4")?)?;
 
-    module.setattr("log", super::super::task_logger(py)?)?;
+    module.setattr("log", crate::compat::logging::task_logger(py)?)?;
     let namedtuple = py.import("collections")?.getattr("namedtuple")?;
     let wrapper = namedtuple.call1((XCOM_VALUE_WRAPPER, "value"))?;
     wrapper.setattr("__module__", MODULE_PATH)?;

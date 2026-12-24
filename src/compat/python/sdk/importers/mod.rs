@@ -66,9 +66,9 @@ use base::{
     _normalize_extensions, find_file_dag_definitions, get_file_suffix, handles_suffix,
     prefer_source,
 };
-mod definitions;
+
 mod python_importer;
-mod registry;
+
 mod zip_importer;
 
 #[pyfunction]

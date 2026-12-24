@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyModule, PyTuple};
 
-use crate::compat::python::sdk::types::native_method;
+use crate::compat::class::native_method;
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.timetable";
 

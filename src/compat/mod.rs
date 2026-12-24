@@ -1,4 +1,12 @@
 pub(crate) mod asgi;
+pub(crate) mod async_support;
+mod class;
 pub(crate) mod cli;
+pub(crate) mod datamodels;
+mod logging;
+pub(crate) mod process_title;
+mod providers_discovery;
 pub(crate) mod python;
+pub(crate) mod registration;
 pub(crate) mod scheduler;
+mod schema;

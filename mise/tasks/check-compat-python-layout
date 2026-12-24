@@ -1,12 +1,3 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-# Missing allowed paths are not errors: the port is still in progress.
-actual="$(find src/compat/python -type f -name '*.rs' | LC_ALL=C sort)"
-allowed="$(LC_ALL=C sort mise/compat-python-layout.txt)"
-violations="$(LC_ALL=C comm -23 <(printf '%s\n' "$actual") <(printf '%s\n' "$allowed"))"
-
-if [[ -n "$violations" ]]; then
-    printf '%s\n' 'Unapproved compat/python Rust source paths:' "$violations" >&2
-    exit 1
-fi
+exec uv run --no-project python mise/check_compat_python_layout.py

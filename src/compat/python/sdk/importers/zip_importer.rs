@@ -145,7 +145,7 @@ fn __init__(
             )?;
         }
         Some(items) if items.is_instance_of::<PyList>() => {
-            for spec in registry::specs(items, "internal_importers of ZipImporter")? {
+            for spec in base::specs(items, "internal_importers of ZipImporter")? {
                 registry.call_method1("register", (spec.build()?, spec.extensions))?;
             }
         }
@@ -155,7 +155,7 @@ fn __init__(
                 if cfg.is_instance(&base(py, "AbstractDagImporter")?)? {
                     registry.call_method1("register", (cfg, exts))?;
                 } else if cfg.is_instance_of::<PyDict>() {
-                    for spec in registry::specs(
+                    for spec in base::specs(
                         PyList::new(py, [cfg])?.as_any(),
                         &format!("internal_importers configuration for extension '{ext}'"),
                     )? {
@@ -170,7 +170,7 @@ fn __init__(
                         )?;
                     }
                 } else {
-                    return Err(registry::config_error(
+                    return Err(base::config_error(
                         py,
                         format!(
                             "Invalid internal importer configuration for extension '{ext}': expected AbstractDagImporter or dictionary, got {}.",
@@ -181,7 +181,7 @@ fn __init__(
             }
         }
         Some(items) => {
-            return Err(registry::config_error(
+            return Err(base::config_error(
                 py,
                 format!(
                     "Field 'internal_importers' must be a list or dictionary, got {}.",
@@ -369,7 +369,7 @@ fn get_source_code<'py>(
 pub(super) fn install(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add("_path_lock", py.import("threading")?.call_method0("RLock")?)?;
-    definitions::file_class(
+    base::file_class(
         m,
         &methods!(m, read_bytes, sibling, as_file, import_context),
         true,

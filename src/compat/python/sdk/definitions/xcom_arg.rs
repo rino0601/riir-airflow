@@ -1,4 +1,4 @@
-use super::decorators::setup_teardown::context;
+use super::_internal::setup_teardown::context;
 use pyo3::exceptions::{
     PyIndexError, PyKeyError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
 };

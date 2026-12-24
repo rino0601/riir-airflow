@@ -3,7 +3,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyModule, PyType};
 
-use crate::compat::python::async_support::{AsyncMethods, AsyncStep, continue_with};
+use crate::compat::async_support::{AsyncMethods, AsyncStep, continue_with};
 use crate::compat::python::sdk::definitions::connection;
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.hook";

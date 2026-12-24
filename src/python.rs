@@ -1,6 +1,6 @@
 use crate::compat::cli::cli_entry;
-use crate::compat::python::airflow_module_replacements;
-use crate::compat::python::sdk::definitions::dag::test::{_queue_inline_task, _run_test_tasks};
+use crate::compat::python::sdk::definitions::dag::{_queue_inline_task, _run_test_tasks};
+use crate::compat::registration::airflow_module_replacements;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::scheduler;
 use std::path::PathBuf;
@@ -29,7 +29,7 @@ fn uuid7_hex() -> String {
 /// A Python module implemented in Rust.
 #[pymodule]
 fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    crate::compat::python::datamodels::install(m)?;
+    crate::compat::datamodels::install(m)?;
     crate::compat::python::api_fastapi::auth::install(m)?;
     m.add_function(wrap_pyfunction!(_run_test_tasks, m)?)?;
     m.add_function(wrap_pyfunction!(_queue_inline_task, m)?)?;

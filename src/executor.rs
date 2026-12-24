@@ -337,7 +337,7 @@ pub(crate) fn register_attempt(
         .map(|count| count == 1)
         .map_err(error)?;
     if registered {
-        crate::compat::python::executors::set_process_title(
+        crate::compat::process_title::set_process_title(
             py,
             &format!("airflow supervisor: {ti_id}"),
         )?;

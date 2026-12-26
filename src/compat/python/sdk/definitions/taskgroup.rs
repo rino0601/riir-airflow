@@ -1,7 +1,7 @@
 use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict, PyList, PySet, PyString};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.taskgroup";
 const CONTEXT: &str = "airflow.sdk.definitions._internal.contextmanager";
@@ -831,67 +831,58 @@ fn alphabetical(s: Obj<'_>) -> PyResult<Vec<Obj<'_>>> {
     Ok(items.into_iter().map(|(_, child)| child).collect())
 }
 
-// Project edges from nested tasks onto the current group's direct children.
-// Cycle validation includes non-root edges that don't constrain display order.
 fn projection(
     nodes: &[Obj<'_>],
     dag: &Obj<'_>,
     groups: &Obj<'_>,
     all_edges: bool,
-) -> PyResult<Vec<Vec<usize>>> {
-    let mut indices = HashMap::new();
-    for (i, node) in nodes.iter().enumerate() {
-        indices.insert(node.getattr("node_id")?.extract::<String>()?, i);
-    }
-    let mut result = vec![];
-    for (i, node) in nodes.iter().enumerate() {
-        let ids = if all_edges && is_group(node)? {
-            // Traversing mapped roots would enforce trigger rules during cycle checks.
-            let mut ids = node
-                .getattr("upstream_task_ids")?
-                .extract::<HashSet<String>>()?;
-            ids.extend(
-                node.getattr("upstream_group_ids")?
-                    .extract::<HashSet<Option<String>>>()?
-                    .into_iter()
-                    .flatten(),
-            );
-            for task in node.call_method0("iter_tasks")?.try_iter()? {
+) -> PyResult<crate::dag_graph::Projection> {
+    let ids = nodes
+        .iter()
+        .map(|node| node.getattr("node_id")?.extract())
+        .collect::<PyResult<Vec<String>>>()?;
+    crate::dag_graph::Projection::build(
+        &ids,
+        |i| {
+            let node = &nodes[i];
+            let ids = if all_edges && is_group(node)? {
+                // Traversing mapped roots would enforce trigger rules during cycle checks.
+                let mut ids = node
+                    .getattr("upstream_task_ids")?
+                    .extract::<HashSet<String>>()?;
                 ids.extend(
-                    task?
-                        .getattr("upstream_task_ids")?
-                        .extract::<HashSet<String>>()?,
+                    node.getattr("upstream_group_ids")?
+                        .extract::<HashSet<Option<String>>>()?
+                        .into_iter()
+                        .flatten(),
                 );
-            }
-            ids
-        } else {
-            node.getattr("_topological_upstream_ids")?
-                .extract::<HashSet<String>>()?
-        };
-        let mut deps = HashSet::new();
-        for id in ids {
-            if let Some(j) = indices.get(&id) {
-                deps.insert(*j);
-                continue;
-            }
-            let mut group = groups.call_method1("get", (&id,))?;
+                for task in node.call_method0("iter_tasks")?.try_iter()? {
+                    ids.extend(
+                        task?
+                            .getattr("upstream_task_ids")?
+                            .extract::<HashSet<String>>()?,
+                    );
+                }
+                ids
+            } else {
+                node.getattr("_topological_upstream_ids")?
+                    .extract::<HashSet<String>>()?
+            };
+            Ok(ids)
+        },
+        |id| {
+            let mut group = groups.call_method1("get", (id,))?;
             if group.is_none() {
                 group = dag.call_method1("get_task", (id,))?.getattr("task_group")?;
             }
-            while !group.is_none() {
-                if let Some(key) = group.getattr("node_id")?.extract::<Option<String>>()?
-                    && let Some(j) = indices.get(&key)
-                {
-                    deps.insert(*j);
-                    break;
-                }
-                group = group.getattr("parent_group")?;
-            }
-        }
-        deps.remove(&i);
-        result.push(deps.into_iter().collect());
-    }
-    Ok(result)
+            Ok((!group.is_none()).then_some(group))
+        },
+        |group| group.getattr("node_id")?.extract(),
+        |group| {
+            let parent = group.getattr("parent_group")?;
+            Ok((!parent.is_none()).then_some(parent))
+        },
+    )
 }
 
 #[pyfunction(signature=(s,*,group_dict=None))]
@@ -904,32 +895,21 @@ fn topological<'p>(s: Obj<'p>, group_dict: Option<Obj<'p>>) -> PyResult<Obj<'p>>
             .getattr("task_group")?
             .call_method0("get_task_group_dict")?,
     };
-    let deps = projection(&nodes, &dag, &groups, false)?;
-    let order = s
-        .call_method1("_compute_pass_order", (&deps,))?
-        .extract::<Vec<usize>>()?;
-    if order.len() != nodes.len() {
-        return s.call_method1("_sort_cyclic_projection", (nodes, deps));
-    }
+    let order = projection(&nodes, &dag, &groups, false)?.order();
     Ok(PyList::new(s.py(), order.into_iter().map(|i| &nodes[i]))?.into_any())
 }
 
 #[pyfunction(signature=(s,*,group_dict))]
 fn cycles(s: Obj<'_>, group_dict: Obj<'_>) -> PyResult<Vec<Vec<String>>> {
     let nodes = children(&s)?.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-    let deps = projection(&nodes, &s.getattr("dag")?, &group_dict, true)?;
-    let components = s
-        .call_method1("_find_projection_components", (deps,))?
-        .extract::<Vec<usize>>()?;
-    let mut indices = HashMap::new();
-    let mut members: Vec<Vec<String>> = vec![];
-    for (node, c) in nodes.iter().zip(components) {
-        let i = indices.entry(c).or_insert_with(|| {
-            members.push(vec![]);
-            members.len() - 1
-        });
-        members[*i].push(node.getattr("node_id")?.extract()?);
-    }
-    members.retain(|m| m.len() > 1);
-    Ok(members)
+    projection(&nodes, &s.getattr("dag")?, &group_dict, true)?
+        .cycles()
+        .into_iter()
+        .map(|members| {
+            members
+                .into_iter()
+                .map(|i| nodes[i].getattr("node_id")?.extract())
+                .collect()
+        })
+        .collect()
 }

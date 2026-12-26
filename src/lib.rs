@@ -1,6 +1,7 @@
 mod cli;
 mod compat;
 mod dag_graph;
+mod dag_test;
 mod executor;
 mod http;
 mod process_title;

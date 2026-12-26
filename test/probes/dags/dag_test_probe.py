@@ -96,6 +96,13 @@ if __name__ == "__main__":
         mark_success_pattern="omit",
     )
     assert result.state == "success"
+    assert sorted(
+        (ti.task_id, ti.try_number, ti.state) for ti in result.get_task_instances()
+    ) == [
+        ("omit", 1, "success"),
+        ("retry_once", 2, "success"),
+        ("verify", 1, "success"),
+    ]
     assert result.logical_date is None
     assert result.run_after == after
     assert result.conf == {"message": "hello"}

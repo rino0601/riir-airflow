@@ -220,3 +220,27 @@ impl SetupTeardownContext {
         scope.finish(py)
     }
 }
+
+#[pyfunction]
+fn enter(task: Obj<'_>) -> PyResult<Obj<'_>> {
+    if !task.getattr("is_setup")?.is_truthy()? && !task.getattr("is_teardown")?.is_truthy()? {
+        return Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "Only setup/teardown tasks can be used as context managers.",
+        ));
+    }
+    SetupTeardownContext::enter(task)
+}
+
+#[pyfunction]
+fn exit(task: Obj<'_>, _kind: Obj<'_>, _value: Obj<'_>, _trace: Obj<'_>) -> PyResult<()> {
+    SetupTeardownContext::exit(task.py())
+}
+
+pub(crate) fn install_operator_context(
+    m: &Bound<'_, PyModule>,
+    ns: &Bound<'_, pyo3::types::PyDict>,
+    method: &Obj<'_>,
+) -> PyResult<()> {
+    ns.set_item("__enter__", method.call1((wrap_pyfunction!(enter, m)?,))?)?;
+    ns.set_item("__exit__", method.call1((wrap_pyfunction!(exit, m)?,))?)
+}

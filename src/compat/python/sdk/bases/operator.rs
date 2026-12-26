@@ -78,8 +78,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "prepare_for_execution",
         method.call1((wrap_pyfunction!(prepare_for_execution, m)?,))?,
     )?;
-    ns.set_item("__enter__", method.call1((wrap_pyfunction!(enter, m)?,))?)?;
-    ns.set_item("__exit__", method.call1((wrap_pyfunction!(exit, m)?,))?)?;
+    crate::compat::setup_teardown::install_operator_context(m, &ns, &method)?;
     ns.set_item("defer", method.call1((wrap_pyfunction!(defer, m)?,))?)?;
     ns.set_item(
         "resume_execution",
@@ -1680,19 +1679,4 @@ fn partial<'p>(
     args.set_item("kwargs", opts)?;
     args.set_item("params", params)?;
     mapping.getattr("OperatorPartial")?.call((), Some(&args))
-}
-
-#[pyfunction]
-fn enter(task: Obj<'_>) -> PyResult<Obj<'_>> {
-    if !task.getattr("is_setup")?.is_truthy()? && !task.getattr("is_teardown")?.is_truthy()? {
-        return Err(PyRuntimeError::new_err(
-            "Only setup/teardown tasks can be used as context managers.",
-        ));
-    }
-    SetupTeardownContext::enter(task)
-}
-
-#[pyfunction]
-fn exit(task: Obj<'_>, _kind: Obj<'_>, _value: Obj<'_>, _trace: Obj<'_>) -> PyResult<()> {
-    SetupTeardownContext::exit(task.py())
 }

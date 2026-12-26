@@ -214,15 +214,14 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
         )?;
     }
     // Operators collect work in the scope opened by XComArg or ContextWrapper.
-    // Keep one implementation across all three when providers captured SDK classes.
+    // Keep one implementation across these types when providers captured SDK classes.
     let native_scopes = !loaded_modules.contains(operator::MODULE_PATH)?
+        && !loaded_modules.contains(mappedoperator::MODULE_PATH)?
         && !loaded_modules.contains(xcom_arg::MODULE_PATH)?
         && !loaded_modules.contains(decorators::MODULE_PATH)?;
     if native_scopes {
         modules.set_item(xcom_arg::MODULE_PATH, xcom_arg::module(py)?)?;
         modules.set_item(operator::MODULE_PATH, operator::module(py)?)?;
-    }
-    if !loaded_modules.contains(mappedoperator::MODULE_PATH)? {
         modules.set_item(mappedoperator::MODULE_PATH, mappedoperator::module(py)?)?;
     }
     if !loaded_modules.contains(decorator::MODULE_PATH)? {

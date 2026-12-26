@@ -1222,69 +1222,38 @@ fn set_edge_info(
 }
 #[pyfunction]
 fn topological_sort(dag: Obj<'_>) -> PyResult<Bound<'_, PyTuple>> {
-    fn visit<'p>(group: Obj<'p>, cls: &Obj<'p>, out: &mut Vec<Obj<'p>>) -> PyResult<()> {
-        for child in group.call_method0("topological_sort")?.try_iter()? {
-            let child = child?;
-            if child.is_instance(cls)? {
-                visit(child, cls, out)?;
-            } else {
-                out.push(child)
-            }
-        }
-        Ok(())
-    }
     let py = dag.py();
-    let mut result = vec![];
-    visit(
+    let group = attr(py, "airflow.sdk.definitions.taskgroup", "TaskGroup")?;
+    let tasks = crate::dag_graph::flatten(
         dag.getattr("task_group")?,
-        &attr(py, "airflow.sdk.definitions.taskgroup", "TaskGroup")?,
-        &mut result,
+        |node| node.call_method0("topological_sort")?.try_iter(),
+        |node| node.is_instance(&group),
     )?;
-    PyTuple::new(py, result)
+    PyTuple::new(py, tasks)
 }
 #[pyfunction]
 fn check_cycle(dag: Obj<'_>) -> PyResult<()> {
     let py = dag.py();
-    let mut edges = HashMap::new();
-    let mut ids = vec![];
+    let mut tasks = vec![];
     for (key, t) in dag.getattr("task_dict")?.cast::<PyDict>()?.iter() {
         let id = key.extract::<String>()?;
-        ids.push(id.clone());
-        edges.insert(
+        tasks.push((
             id,
-            t.getattr("downstream_task_ids")?
+            t.call_method0("get_direct_relative_ids")?
                 .try_iter()?
                 .map(|id| id?.extract::<String>())
                 .collect::<PyResult<Vec<_>>>()?,
-        );
+        ));
     }
-    let mut active = HashSet::new();
-    let mut done = HashSet::new();
-    for id in &ids {
-        let mut stack = vec![(id, 0)];
-        while let Some((node, i)) = stack.pop() {
-            if done.contains(node) {
-                continue;
-            }
-            active.insert(node);
-            if let Some(next) = edges.get(node).and_then(|e| e.get(i)) {
-                if active.contains(next) {
-                    return Err(exception(
-                        py,
-                        "AirflowDagCycleException",
-                        format!(
-                            "Cycle detected in Dag: {}. Faulty task: {node}",
-                            dag.getattr("dag_id")?
-                        ),
-                    )?);
-                }
-                stack.push((node, i + 1));
-                stack.push((next, 0));
-            } else {
-                active.remove(node);
-                done.insert(node);
-            }
-        }
+    if let Some(node) = crate::dag_graph::faulty_task(&tasks) {
+        return Err(exception(
+            py,
+            "AirflowDagCycleException",
+            format!(
+                "Cycle detected in Dag: {}. Faulty task: {node}",
+                dag.getattr("dag_id")?
+            ),
+        )?);
     }
     let groups = dag
         .getattr("task_group")?

@@ -18,6 +18,7 @@ from airflow.sdk.definitions.dag import dag as defined_dag
 from airflow.sdk.exceptions import (
     AirflowDagCycleException,
     DuplicateTaskIdFound,
+    TaskGroupCycleDeprecationWarning,
     TaskNotFound,
 )
 
@@ -61,5 +62,71 @@ with graph, pytest.raises(DuplicateTaskIdFound):
     EmptyOperator(task_id="start")
 graph.check_cycle()
 graph.set_dependency("group.nested", "start")
-with pytest.raises(AirflowDagCycleException):
+with pytest.raises(
+    AirflowDagCycleException,
+    match=r"Cycle detected in Dag: assembled\. Faulty task: group\.nested",
+):
     graph.check_cycle()
+
+
+class ReverseGroup(TaskGroup):
+    def topological_sort(self, *, group_dict=None):
+        return super().topological_sort(group_dict=group_dict)[::-1]
+
+
+with DAG("passes", schedule=None) as passes:
+    end = EmptyOperator(task_id="end")
+    with ReverseGroup("middle") as middle:
+        first = EmptyOperator(task_id="first")
+        second = EmptyOperator(task_id="second")
+    start = EmptyOperator(task_id="start")
+    free = EmptyOperator(task_id="free")
+    start >> middle >> end
+
+order = passes.task_group.topological_sort(group_dict=passes.task_group_dict)
+assert all(a is b for a, b in zip(order, [start, free, middle, end], strict=True))
+assert all(
+    a is b
+    for a, b in zip(
+        passes.topological_sort(), [start, free, second, first, end], strict=True
+    )
+)
+
+with DAG("siblings", schedule=None) as siblings:
+    tail = EmptyOperator(task_id="tail")
+    with TaskGroup("left") as left:
+        with TaskGroup("nested"):
+            source = EmptyOperator(task_id="source")
+            sink = EmptyOperator(task_id="sink")
+    independent = EmptyOperator(task_id="independent")
+    with TaskGroup("right") as right:
+        bridge = EmptyOperator(task_id="bridge")
+    source >> bridge >> sink >> tail
+
+with pytest.warns(
+    TaskGroupCycleDeprecationWarning,
+    match="left and right depend on each other in a cycle",
+):
+    siblings.check_cycle()
+assert all(
+    a is b
+    for a, b in zip(
+        siblings.task_group.topological_sort(),
+        [left, right, independent, tail],
+        strict=True,
+    )
+)
+
+# An internal parent makes sink a non-root. Its external dependency still
+# participates in cycle diagnostics, but no longer constrains display order.
+source >> sink
+with pytest.warns(TaskGroupCycleDeprecationWarning, match="left and right"):
+    siblings.check_cycle()
+assert all(
+    a is b
+    for a, b in zip(
+        siblings.task_group.topological_sort(),
+        [left, independent, right, tail],
+        strict=True,
+    )
+)

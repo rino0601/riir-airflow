@@ -137,6 +137,7 @@ def test_native_xcom_coordinate_path():
             sys.executable,
             "-c",
             """
+import hashlib
 import inspect
 from uuid import UUID
 
@@ -161,6 +162,33 @@ long_coordinate = XComCoordinate("é" * 40, "run", "task", coordinate.ti_id)
 path = long_coordinate.build_path("s3://bucket/", "a/b", suffix=".json", max_length=80)
 assert len(path.encode()) <= 80
 assert path.endswith("/ti-00000000-0000-0000-0000-000000000001/a%2Fb.json")
+
+base = f"dag/run/task/ti-{coordinate.ti_id}"
+assert coordinate.build_path("/", "..") == f"{base}/%2E%2E"
+assert coordinate.build_path("", "") == base
+key = "é" * 33 + "ab"
+assert coordinate.build_path("", key) == base + "/" + "%C3%A9" * 33 + "ab"
+key += "c"
+assert coordinate.build_path("", key) == base + "/" + hashlib.sha256(key.encode()).hexdigest()
+
+tied = XComCoordinate("1234567é", "abcdefghi", "", coordinate.ti_id)
+full = f"1234567é/abcdefghi/ti-{coordinate.ti_id}/k"
+limit = len(full.encode())
+assert tied.build_path("", "k", max_length=limit) == full
+assert tied.build_path("", "k", max_length=limit - 1) == full.replace("é", "")
+assert tied.build_path("", "k", max_length=limit - 3) == full.replace("é", "").replace("hi/", "h/")
+try:
+    tied.build_path("", "k", max_length=limit - 4)
+except ValueError as error:
+    assert str(error) == f"Cannot fit an XCom path for key 'k' in {limit - 4} bytes under ''"
+else:
+    raise AssertionError("Path exceeded its byte limit")
+
+writer = XComCoordinate("dag", "run", "task")
+first = writer.build_path("", "k")
+assert first.startswith("dag/run/task/write-") and first.endswith("/k")
+assert UUID(first.split("/")[-2].removeprefix("write-")).version == 4
+assert first != writer.build_path("", "k")
 """,
         ],
         capture_output=True,

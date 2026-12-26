@@ -6,12 +6,12 @@ use pyo3::types::{PyCFunction, PyDict, PyList, PyModule, PyString, PyTuple};
 
 use crate::compat::async_support::{AsyncMethods, AsyncStep, continue_with};
 
+use crate::xcom::{self, Instance, MAX_QUOTED_KEY_LENGTH, MIN_READABLE_BYTES};
+
 pub const MODULE_PATH: &str = "airflow.sdk.bases.xcom";
 
 static XCOM_MODULE: OnceLock<Py<PyModule>> = OnceLock::new();
 
-const MAX_QUOTED_KEY_LENGTH: usize = 200;
-const MIN_READABLE_BYTES: usize = 8;
 const XCOM_VALUE_WRAPPER: &str = "_XComValueWrapper";
 
 // Defer the Airflow import until the module replacements have been installed.
@@ -107,25 +107,7 @@ fn own_coordinate<'py>(py: Python<'py>, ti: &Bound<'py, PyAny>) -> PyResult<Boun
 
 #[pyfunction(name = "_build_object_name")]
 fn build_object_name(py: Python<'_>, key: &str) -> PyResult<String> {
-    let mut quoted = String::with_capacity(key.len());
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    for byte in key.as_bytes() {
-        let safe = matches!(
-            byte,
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~'
-        );
-        if safe {
-            quoted.push(*byte as char);
-        } else {
-            quoted.push('%');
-            quoted.push(HEX[(byte >> 4) as usize] as char);
-            quoted.push(HEX[(byte & 0x0f) as usize] as char);
-        }
-    }
-    if quoted.trim_matches('.').is_empty() {
-        quoted = quoted.replace('.', "%2E");
-    }
-    if quoted.len() <= MAX_QUOTED_KEY_LENGTH {
+    if let Some(quoted) = xcom::quoted_name(key) {
         return Ok(quoted);
     }
     Ok(py
@@ -134,13 +116,6 @@ fn build_object_name(py: Python<'_>, key: &str) -> PyResult<String> {
         .call1((pyo3::types::PyBytes::new(py, key.as_bytes()),))?
         .call_method0("hexdigest")?
         .extract()?)
-}
-
-fn decode_ignore(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(value) => value.to_owned(),
-        Err(error) => String::from_utf8_lossy(&bytes[..error.valid_up_to()]).into_owned(),
-    }
 }
 
 /// Build a byte-limited storage path for the given XCom key.
@@ -156,57 +131,24 @@ fn coordinate_build_path(
     let py = slf.py();
     let ti_id = slf.getattr("ti_id")?;
     let instance = if ti_id.is_none() {
-        format!("write-{}", module_attr(py, "uuid4")?.call0()?)
+        Instance::Write(module_attr(py, "uuid4")?.call0()?.to_string())
     } else {
-        format!("ti-{}", ti_id.str()?)
+        Instance::Task(ti_id.str()?.to_string())
     };
-    let name = format!("{}{}", build_object_name(py, key)?, suffix);
-    let mut readable = vec![
+    let name = build_object_name(py, key)?;
+    let readable = [
         slf.getattr("dag_id")?.extract::<String>()?,
         slf.getattr("run_id")?.extract::<String>()?,
         slf.getattr("task_id")?.extract::<String>()?,
     ];
-    let head = prefix.strip_suffix('/').unwrap_or(prefix);
-
-    let join = |readable: &[String]| {
-        let mut parts = Vec::with_capacity(readable.len() + 3);
-        if !head.is_empty() {
-            parts.push(head.to_owned());
-        }
-        for part in readable {
-            if !part.is_empty() {
-                parts.push(part.clone());
-            }
-        }
-        if !instance.is_empty() {
-            parts.push(instance.clone());
-        }
-        if !name.is_empty() {
-            parts.push(name.clone());
-        }
-        parts.join("/")
-    };
-
-    let mut path = join(&readable);
-    while path.len() > max_length.max(0) as usize {
-        let longest = readable
-            .iter()
-            .enumerate()
-            .max_by_key(|(index, value)| (value.len(), std::cmp::Reverse(*index)))
-            .map(|(index, _)| index)
-            .unwrap_or(0);
-        let encoded = readable[longest].as_bytes();
-        if encoded.len() <= MIN_READABLE_BYTES {
-            let key_repr = PyString::new(py, key).repr()?.to_string();
-            let prefix_repr = PyString::new(py, prefix).repr()?.to_string();
-            return Err(PyValueError::new_err(format!(
-                "Cannot fit an XCom path for key {key_repr} in {max_length} bytes under {prefix_repr}"
-            )));
-        }
-        readable[longest] = decode_ignore(&encoded[..encoded.len() - 1]);
-        path = join(&readable);
+    if let Some(path) = xcom::build_path(prefix, readable, instance, name, suffix, max_length) {
+        return Ok(path);
     }
-    Ok(path)
+    let key_repr = PyString::new(py, key).repr()?.to_string();
+    let prefix_repr = PyString::new(py, prefix).repr()?.to_string();
+    Err(PyValueError::new_err(format!(
+        "Cannot fit an XCom path for key {key_repr} in {max_length} bytes under {prefix_repr}"
+    )))
 }
 
 #[pyfunction(name = "_is_preferred_over")]

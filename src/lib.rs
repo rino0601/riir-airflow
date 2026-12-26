@@ -10,5 +10,6 @@ mod scheduler;
 mod schema;
 mod sqlite;
 mod task_payload;
+mod xcom;
 
 const HEALTH_BODY: &str = r#"{"status":"healthy"}"#;

@@ -23,7 +23,7 @@ def violations():
     }
     for path in sorted(ROOT.rglob("*.rs")):
         if path not in allowed:
-            yield f"{path}: no matching Airflow 3.4.0 source"
+            yield f"{path}: outside the approved Airflow 3.4.0 layout"
             continue
         if path != ROOT / "mod.rs":
             parent = path.parent.parent if path.name == "mod.rs" else path.parent

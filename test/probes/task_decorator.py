@@ -125,6 +125,40 @@ if sys.argv[1] == "riir":
         assert after.operator.upstream_task_ids == {"provision"}
         assert after.operator.downstream_task_ids == {"release"}
 
+    with DAG("mapped_lifecycle", schedule=None):
+
+        @setup
+        def allocate(x):
+            return x
+
+        @teardown
+        def free(x):
+            return x
+
+        mapped_start = allocate.expand(x=[1]).operator
+        mapped_end = free.expand(x=[1]).operator
+        mapped_start >> mapped_end
+        with mapped_start as direct:
+            assert direct is manager
+            first_mapped_work = work()
+        with mapped_end as direct:
+            assert direct is manager
+            second_mapped_work = work()
+        for item in (first_mapped_work, second_mapped_work):
+            assert item.operator.upstream_task_ids == {"allocate"}
+            assert item.operator.downstream_task_ids == {"free"}
+
+    with DAG("operator_lifecycle", schedule=None):
+        start, end = provision(), release()
+        start >> end
+        with start.operator as direct:
+            assert direct is manager
+            middle = EmptyOperator(task_id="middle")
+        assert middle.upstream_task_ids == {"provision"}
+        assert middle.downstream_task_ids == {"release"}
+        with pytest.raises(RuntimeError, match="Only setup/teardown"), middle:
+            pass
+
     with DAG("one_sided_lifecycle", schedule=None):
         start, end = provision(), release()
         with end.operator as direct, start:

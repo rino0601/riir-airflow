@@ -1,4 +1,4 @@
-use super::_internal::setup_teardown::context;
+use crate::compat::setup_teardown::SetupTeardownContext;
 use pyo3::exceptions::{
     PyIndexError, PyKeyError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
 };
@@ -305,9 +305,7 @@ fn enter<'py>(slf: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
                 .call1(("Only setup/teardown tasks can be used as context managers.",))?,
         ));
     }
-    let context = context(py)?;
-    context.call_method1("push_setup_teardown_task", (operator,))?;
-    Ok(context)
+    SetupTeardownContext::enter(operator)
 }
 
 #[pyfunction]
@@ -318,8 +316,7 @@ fn exit(
     exc_tb: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
     let _ = (exc_type, exc_val, exc_tb);
-    context(slf.py())?.call_method0("set_work_task_roots_and_leaves")?;
-    Ok(())
+    SetupTeardownContext::exit(slf.py())
 }
 
 #[pyfunction]

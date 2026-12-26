@@ -1,4 +1,4 @@
-use super::super::_internal::setup_teardown::context;
+use crate::compat::setup_teardown::SetupTeardownContext;
 use pyo3::{
     prelude::*,
     types::{PyDict, PyFunction, PyList},
@@ -104,16 +104,13 @@ fn enter(slf: Obj<'_>) -> PyResult<Obj<'_>> {
     } else {
         operators
     };
-    let ctx = context(py)?;
-    ctx.call_method1("push_setup_teardown_task", (tasks,))?;
-    Ok(ctx)
+    SetupTeardownContext::enter(tasks.into_any())
 }
 
 #[pyfunction]
 fn exit(slf: Obj<'_>, exc_type: Obj<'_>, exc_val: Obj<'_>, exc_tb: Obj<'_>) -> PyResult<()> {
     let _ = (exc_type, exc_val, exc_tb);
-    context(slf.py())?.call_method0("set_work_task_roots_and_leaves")?;
-    Ok(())
+    SetupTeardownContext::exit(slf.py())
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

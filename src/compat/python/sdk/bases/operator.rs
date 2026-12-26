@@ -1,3 +1,4 @@
+use crate::compat::setup_teardown::SetupTeardownContext;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -77,6 +78,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "prepare_for_execution",
         method.call1((wrap_pyfunction!(prepare_for_execution, m)?,))?,
     )?;
+    crate::compat::setup_teardown::install_operator_context(m, &ns, &method)?;
     ns.set_item("defer", method.call1((wrap_pyfunction!(defer, m)?,))?)?;
     ns.set_item(
         "resume_execution",
@@ -1247,12 +1249,7 @@ fn initialize<'p>(
     }
     task.setattr("is_setup", false)?;
     task.setattr("is_teardown", false)?;
-    let setup = py
-        .import("airflow.sdk.definitions._internal.setup_teardown")?
-        .getattr("SetupTeardownContext")?;
-    if setup.getattr("active")?.is_truthy()? {
-        setup.call_method1("update_context_map", (&task,))?;
-    }
+    SetupTeardownContext::update_context_map(task.clone())?;
     if !dag.is_none() {
         task.setattr("dag", dag)?;
     }

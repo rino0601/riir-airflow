@@ -179,6 +179,7 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "expand_start_trigger_args" => trigger,
     );
     install(m, &ns)?;
+    crate::compat::setup_teardown::install_operator_context(m, &ns, &method)?;
     let mapped = class.call1((
         "MappedOperator",
         (sym(py, ABSTRACT, "AbstractOperator")?,),

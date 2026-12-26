@@ -14,7 +14,7 @@
 - RIIR 자체의 외부 Python 패키지 의존성은 `mise/python-dependencies.toml`에 기록된 범위를 넘지 않는다. 사용자의 명시적 승인 없이 허용 목록 또는 동적 import 예외를 확장하거나 검사를 우회하지 않는다. 의존성을 제거하면 허용 목록도 함께 줄인다. 빌드·개발 의존성 및 사용자 DAG·Provider·Plugin의 의존성은 제한하지 않는다.
 
 - `src/compat/` 외부의 Rust 소스에서는 Python import 및 PyO3 객체 호출을 예외 없이 금지한다. 헬퍼·별칭 등으로 `mise run check`의 호출 검사를 우회하지 않는다.
-- #290에 따라 `src/compat/python/`은 Apache Airflow 3.4.0의 `airflow-core/src/airflow/`와 `task-sdk/src/airflow/sdk/`를 하나의 `airflow/` 트리로 합친다. `foo.py`는 `foo.rs`, `foo/__init__.py`는 `foo/mod.rs`로 대응한다. `mise/compat-python-layout.txt`의 고정 커밋과 재현 명령으로 확인한 원본 경로만 사용자 승인 없이 추가·변경할 수 있다. 미포팅 원본은 없어도 된다. 임의 분할, 인라인 모듈, 경로 우회 및 구버전 별칭 전용 파일은 금지한다. 별칭은 대체 모듈에서 같은 객체로 등록한다.
+- #290, #293에 따라 `src/compat/python/`은 Apache Airflow 3.4.0의 `airflow-core/src/airflow/`와 `task-sdk/src/airflow/sdk/`를 하나의 `airflow/` 트리로 합친다. `foo.py`는 `foo.rs`, `foo/__init__.py`는 `foo/mod.rs`로 대응한다. `mise/compat-python-layout.txt`의 공개 API 및 공개 확장 계약 허용 목록을 변경하려면 사용자의 명시적 승인이 필요하다. 고정 커밋에 원본이 존재한다는 이유만으로 경로를 추가할 수 없다. 비공개 API를 사용하는 Provider를 지원하기 위해 목록을 확장하지 않는다. 미포팅 원본은 없어도 된다. 임의 분할, 인라인 모듈, 경로 우회 및 구버전 별칭 전용 파일은 금지한다. 별칭은 대체 모듈에서 같은 객체로 등록한다.
 - 원본 모듈에 대응하지 않는 공통 Python 어댑터는 `src/compat/python/` 밖의 `src/compat/`에 둔다. 호환 계층은 등록·변환·콜백 연결을 담당하며 Python에 독립적인 정책과 알고리즘은 `src/compat/` 밖에서 구현한다.
 - Rust 모듈에 하위 모듈이 있으면 `name/mod.rs`를 사용한다. `name.rs`와 `name/`을 병행하지 않으며, 하위 모듈이 없는 경우에만 `name.rs`를 사용한다.
 - 프로젝트 코드에서 Rust의 `unsafe` 사용을 절대 금지한다. 예외는 없으며, 안전한 API로 구현할 수 없다면 설계를 변경하거나 해당 작업을 보류한다.

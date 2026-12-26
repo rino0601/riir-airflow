@@ -1,3 +1,4 @@
+use crate::compat::setup_teardown::SetupTeardownContext;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -77,6 +78,8 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "prepare_for_execution",
         method.call1((wrap_pyfunction!(prepare_for_execution, m)?,))?,
     )?;
+    ns.set_item("__enter__", method.call1((wrap_pyfunction!(enter, m)?,))?)?;
+    ns.set_item("__exit__", method.call1((wrap_pyfunction!(exit, m)?,))?)?;
     ns.set_item("defer", method.call1((wrap_pyfunction!(defer, m)?,))?)?;
     ns.set_item(
         "resume_execution",
@@ -1247,12 +1250,7 @@ fn initialize<'p>(
     }
     task.setattr("is_setup", false)?;
     task.setattr("is_teardown", false)?;
-    let setup = py
-        .import("airflow.sdk.definitions._internal.setup_teardown")?
-        .getattr("SetupTeardownContext")?;
-    if setup.getattr("active")?.is_truthy()? {
-        setup.call_method1("update_context_map", (&task,))?;
-    }
+    SetupTeardownContext::update_context_map(task.clone())?;
     if !dag.is_none() {
         task.setattr("dag", dag)?;
     }
@@ -1682,4 +1680,19 @@ fn partial<'p>(
     args.set_item("kwargs", opts)?;
     args.set_item("params", params)?;
     mapping.getattr("OperatorPartial")?.call((), Some(&args))
+}
+
+#[pyfunction]
+fn enter(task: Obj<'_>) -> PyResult<Obj<'_>> {
+    if !task.getattr("is_setup")?.is_truthy()? && !task.getattr("is_teardown")?.is_truthy()? {
+        return Err(PyRuntimeError::new_err(
+            "Only setup/teardown tasks can be used as context managers.",
+        ));
+    }
+    SetupTeardownContext::enter(task)
+}
+
+#[pyfunction]
+fn exit(task: Obj<'_>, _kind: Obj<'_>, _value: Obj<'_>, _trace: Obj<'_>) -> PyResult<()> {
+    SetupTeardownContext::exit(task.py())
 }

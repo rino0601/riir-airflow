@@ -15,7 +15,6 @@ use super::python::sdk::bases::sensor;
 use super::python::sdk::bases::skipmixin;
 use super::python::sdk::bases::timetable;
 use super::python::sdk::bases::xcom;
-use super::python::sdk::definitions::_internal::setup_teardown as setup_context;
 use super::python::sdk::definitions::asset;
 use super::python::sdk::definitions::connection;
 use super::python::sdk::definitions::context;
@@ -214,15 +213,13 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
             base_auth_manager::module(py)?,
         )?;
     }
-    if !loaded_modules.contains(setup_context::MODULE_PATH)? {
-        modules.set_item(setup_context::MODULE_PATH, setup_context::module(py)?)?;
-    }
-    // Already imported SDK consumers may hold the upstream XComArg types.
-    if !loaded_modules.contains(xcom_arg::MODULE_PATH)? {
+    // Operators collect work in the scope opened by XComArg or ContextWrapper.
+    // Keep one implementation across all three when providers captured SDK classes.
+    let native_scopes = !loaded_modules.contains(operator::MODULE_PATH)?
+        && !loaded_modules.contains(xcom_arg::MODULE_PATH)?
+        && !loaded_modules.contains(decorators::MODULE_PATH)?;
+    if native_scopes {
         modules.set_item(xcom_arg::MODULE_PATH, xcom_arg::module(py)?)?;
-    }
-    // Providers may already inherit the original class. Keep that hierarchy intact.
-    if !loaded_modules.contains(operator::MODULE_PATH)? {
         modules.set_item(operator::MODULE_PATH, operator::module(py)?)?;
     }
     if !loaded_modules.contains(mappedoperator::MODULE_PATH)? {
@@ -241,10 +238,12 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
             decorators::condition::MODULE_PATH,
             decorators::condition::module(py)?,
         )?;
-        modules.set_item(
-            decorators::setup_teardown::MODULE_PATH,
-            decorators::setup_teardown::module(py)?,
-        )?;
+        if native_scopes {
+            modules.set_item(
+                decorators::setup_teardown::MODULE_PATH,
+                decorators::setup_teardown::module(py)?,
+            )?;
+        }
         modules.set_item(
             decorators::task_group::MODULE_PATH,
             decorators::task_group::module(py)?,

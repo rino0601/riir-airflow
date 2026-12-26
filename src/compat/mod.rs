@@ -10,3 +10,4 @@ pub(crate) mod python;
 pub(crate) mod registration;
 pub(crate) mod scheduler;
 mod schema;
+mod setup_teardown;

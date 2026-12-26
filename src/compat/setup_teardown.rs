@@ -1,36 +1,8 @@
-use super::super::decorators::setup_teardown::error;
+use super::python::sdk::definitions::decorators::setup_teardown::error;
 use pyo3::{prelude::*, types::PyList};
 type Obj<'py> = Bound<'py, PyAny>;
-pub const MODULE_PATH: &str = "airflow.sdk.definitions._internal.setup_teardown";
-
-pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
-    let m = PyModule::new(py, MODULE_PATH)?;
-    m.add_class::<SetupTeardownContext>()?;
-    Ok(m)
-}
-
-pub(crate) fn context(py: Python<'_>) -> PyResult<Obj<'_>> {
-    // A provider imported before activation already holds the SDK class.
-    py.import(MODULE_PATH)?.getattr("SetupTeardownContext")
-}
-
-#[pyclass(module = "airflow.sdk.definitions._internal.setup_teardown")]
-struct SetupTeardownContext;
-
 #[pyclass]
-struct Active;
-
-#[pymethods]
-impl Active {
-    fn __get__(
-        &self,
-        py: Python<'_>,
-        _instance: Option<Obj<'_>>,
-        _owner: Option<Obj<'_>>,
-    ) -> PyResult<bool> {
-        Ok(!current(py)?.is_none())
-    }
-}
+pub(crate) struct SetupTeardownContext;
 
 fn stack(py: Python<'_>) -> PyResult<Obj<'_>> {
     py.get_type::<SetupTeardownContext>().getattr("_scope")
@@ -152,18 +124,33 @@ impl Scope {
 #[pymethods]
 impl SetupTeardownContext {
     #[classattr]
-    fn active() -> Active {
-        Active
-    }
-
-    #[classattr]
     fn _scope(py: Python<'_>) -> PyResult<Obj<'_>> {
         py.import("contextvars")?
             .call_method1("ContextVar", ("setup_teardown",))
     }
 
     #[staticmethod]
-    fn push_setup_teardown_task(operator: Obj<'_>) -> PyResult<()> {
+    fn add_task(task: Obj<'_>) -> PyResult<()> {
+        let py = task.py();
+        if current(py)?.is_none() {
+            return Err(error(
+                py,
+                "Cannot add task to context outside the context manager.",
+            )?);
+        }
+        let plain = py
+            .import("airflow.sdk.definitions.xcom_arg")?
+            .getattr("PlainXComArg")?;
+        Self::update_context_map(if task.is_instance(&plain)? {
+            task.getattr("operator")?
+        } else {
+            task
+        })
+    }
+}
+
+impl SetupTeardownContext {
+    pub(crate) fn enter(operator: Obj<'_>) -> PyResult<Obj<'_>> {
         let py = operator.py();
         let tasks = if let Ok(list) = operator.cast::<PyList>() {
             list.get_slice(0, list.len())
@@ -202,11 +189,10 @@ impl SetupTeardownContext {
             work: PyList::empty(py).unbind(),
         };
         stack(py)?.call_method1("set", (scope,))?;
-        Ok(())
+        Ok(py.get_type::<Self>().into_any())
     }
 
-    #[staticmethod]
-    fn update_context_map(task: Obj<'_>) -> PyResult<()> {
+    pub(crate) fn update_context_map(task: Obj<'_>) -> PyResult<()> {
         let py = task.py();
         let state = current(py)?;
         if state.is_none() || marked(&task, "is_setup")? || marked(&task, "is_teardown")? {
@@ -226,27 +212,7 @@ impl SetupTeardownContext {
         Ok(())
     }
 
-    #[staticmethod]
-    fn add_task(task: Obj<'_>) -> PyResult<()> {
-        let py = task.py();
-        if current(py)?.is_none() {
-            return Err(error(
-                py,
-                "Cannot add task to context outside the context manager.",
-            )?);
-        }
-        let plain = py
-            .import("airflow.sdk.definitions.xcom_arg")?
-            .getattr("PlainXComArg")?;
-        Self::update_context_map(if task.is_instance(&plain)? {
-            task.getattr("operator")?
-        } else {
-            task
-        })
-    }
-
-    #[staticmethod]
-    fn set_work_task_roots_and_leaves(py: Python<'_>) -> PyResult<()> {
+    pub(crate) fn exit(py: Python<'_>) -> PyResult<()> {
         let state = current(py)?;
         let scope = state.cast::<Scope>()?.get();
         // Restore first so a rejected edge cannot leak this scope.

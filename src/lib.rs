@@ -7,6 +7,7 @@ mod http;
 mod process_title;
 mod python;
 mod scheduler;
+mod schema;
 mod sqlite;
 mod task_payload;
 

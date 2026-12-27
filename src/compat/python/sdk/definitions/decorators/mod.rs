@@ -28,18 +28,13 @@ impl TaskDecoratorCollection {
                 name.into_pyobject(py)?.repr()?
             )));
         }
-        let decorators = py
-            .import(MODULE_PATH)?
-            .getattr("ProvidersManagerTaskRuntime")?
-            .call0()?
-            .getattr("taskflow_decorators")?;
-        if !decorators.contains(name)? {
-            return Err(PyAttributeError::new_err(format!(
-                "task decorator {} not found",
-                name.into_pyobject(py)?.repr()?
-            )));
+        if let Some(decorator) = crate::compat::provider_runtime::decorator(py, name)? {
+            return Ok(decorator);
         }
-        decorators.get_item(name)
+        Err(PyAttributeError::new_err(format!(
+            "task decorator {} not found",
+            name.into_pyobject(py)?.repr()?
+        )))
     }
 
     #[pyo3(signature = (*args, **kwargs))]
@@ -89,11 +84,6 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "task_group",
         py.import(task_group::MODULE_PATH)?.getattr("task_group")?,
-    )?;
-    m.add(
-        "ProvidersManagerTaskRuntime",
-        py.import("airflow.sdk.providers_manager_runtime")?
-            .getattr("ProvidersManagerTaskRuntime")?,
     )?;
     let class = py.get_type::<TaskDecoratorCollection>();
     for name in ["run_if", "skip_if"] {

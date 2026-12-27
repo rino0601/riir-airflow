@@ -17,10 +17,7 @@ fn initialize(collector: &Bound<'_, PyAny>) -> PyResult<()> {
     }
     collector.setattr(
         "_asset_factories",
-        py.import("airflow.sdk.providers_manager_runtime")?
-            .getattr("ProvidersManagerTaskRuntime")?
-            .call0()?
-            .getattr("asset_factories")?,
+        crate::compat::provider_runtime::factories(py)?,
     )
 }
 

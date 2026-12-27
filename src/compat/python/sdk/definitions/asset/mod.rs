@@ -17,11 +17,7 @@ fn normalizer<'py>(py: Python<'py>, scheme: &str) -> PyResult<Bound<'py, PyAny>>
     if scheme == "file" {
         return py.import(MODULE_PATH)?.getattr("normalize_noop");
     }
-    py.import("airflow.sdk.providers_manager_runtime")?
-        .getattr("ProvidersManagerTaskRuntime")?
-        .call0()?
-        .getattr("asset_uri_handlers")?
-        .call_method1("get", (scheme,))
+    crate::compat::provider_runtime::handler(py, scheme)
 }
 
 #[pyfunction]

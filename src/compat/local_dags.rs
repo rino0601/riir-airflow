@@ -1,0 +1,201 @@
+use crate::local_dags::{LocalDags, discovery_scope};
+use pyo3::exceptions::PyException;
+use pyo3::prelude::*;
+use pyo3::types::PyDict;
+use std::path::PathBuf;
+
+type Obj<'py> = Bound<'py, PyAny>;
+
+fn record(scan: &mut LocalDags, bundle: &Obj<'_>, error: &Obj<'_>) -> PyResult<()> {
+    scan.import_error(
+        &bundle.getattr("path")?.extract::<PathBuf>()?,
+        &error.getattr("source_reference")?.extract::<String>()?,
+        error.getattr("stacktrace")?.extract()?,
+        error.getattr("message")?.extract()?,
+    );
+    Ok(())
+}
+
+fn policies(dag: &Obj<'_>) -> PyResult<()> {
+    let py = dag.py();
+    let settings = py.import("airflow.settings")?;
+    settings.call_method1("dag_policy", (dag,))?;
+    for task in dag.getattr("tasks")?.try_iter()? {
+        let task = task?;
+        if task.hasattr("end_from_trigger")?
+            && task.getattr("end_from_trigger")?.is_truthy()?
+            && py
+                .import("airflow.listeners.listener")?
+                .call_method0("get_listener_manager")?
+                .getattr("has_listeners")?
+                .is_truthy()?
+        {
+            return Err(PyErr::from_value(py.import("airflow.exceptions")?.getattr("AirflowException")?.call1((
+                "Listeners are not supported with end_from_trigger=True for deferrable operators. Task %s in DAG %s has end_from_trigger=True with listeners from plugins. Set end_from_trigger=False to use listeners.",
+                task.getattr("task_id")?, dag.getattr("dag_id")?,
+            ))?));
+        }
+        settings.call_method1("task_policy", (task,))?;
+    }
+    Ok(())
+}
+
+fn validate(dag: &Obj<'_>, path: &str) -> PyResult<()> {
+    let py = dag.py();
+    dag.setattr("fileloc", path)?;
+    dag.setattr("relative_fileloc", path)?;
+    dag.setattr("bundle_name", py.None())?;
+    dag.call_method0("validate")?;
+    let exceptions = py.import("airflow.exceptions")?;
+    for task in dag.getattr("tasks")?.try_iter()? {
+        let task = task?;
+        let name = task.getattr("executor")?;
+        if name.is_truthy()? {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("validate_teams", false)?;
+            kwargs.set_item("team_name", py.None())?;
+            if let Err(err) = py
+                .import("airflow.executors.executor_loader")?
+                .getattr("ExecutorLoader")?
+                .call_method("lookup_executor_name_by_str", (&name,), Some(&kwargs))
+            {
+                let unknown = exceptions.getattr("UnknownExecutorException")?;
+                if !err.value(py).is_instance(&unknown)? {
+                    return Err(err);
+                }
+                let id = task.getattr("task_id")?;
+                return Err(PyErr::from_value(unknown.call1((format!("Task '{id}' specifies executor '{name}', which is not available. Make sure it is listed in your [core] executor configuration, or update the task's executor to use one of the configured executors."),))?));
+            }
+        }
+    }
+    dag.call_method0("check_cycle")?;
+    dag.call_method0("resolve_template_files")?;
+    dag.setattr(
+        "last_loaded",
+        py.import("airflow._shared.timezones.timezone")?
+            .call_method0("utcnow")?,
+    )?;
+    if let Err(err) = policies(dag) {
+        let value = err.value(py);
+        if !err.is_instance_of::<PyException>(py)
+            || value.is_instance(&exceptions.getattr("AirflowClusterPolicyViolation")?)?
+            || value.is_instance(&exceptions.getattr("AirflowClusterPolicySkipDag")?)?
+        {
+            return Err(err);
+        }
+        return Err(PyErr::from_value(
+            exceptions
+                .getattr("AirflowClusterPolicyError")?
+                .call1((value,))?,
+        ));
+    }
+    Ok(())
+}
+
+fn import(
+    scan: &mut LocalDags,
+    importer: &Obj<'_>,
+    item: &Obj<'_>,
+    bundle: &Obj<'_>,
+    path: String,
+) -> PyResult<()> {
+    let py = item.py();
+    let token = item.getattr("freshness_token")?.extract::<String>()?;
+    if !scan.needs_import(&path, &token) {
+        return Ok(());
+    }
+    let result = importer.call_method1("import_definition", (item, bundle))?;
+    for error in result.getattr("errors")?.try_iter()? {
+        record(scan, bundle, &error?)?;
+    }
+    for warning in result.getattr("warnings")?.try_iter()? {
+        let w = warning?;
+        let line = w
+            .getattr("line_number")?
+            .extract::<Option<i64>>()?
+            .unwrap_or_default();
+        py.import("warnings")?.call_method1(
+            "warn_explicit",
+            (
+                w.getattr("message")?,
+                py.import("builtins")?.getattr("UserWarning")?,
+                w.getattr("source_reference")?,
+                line,
+            ),
+        )?;
+    }
+    let skip = py
+        .import("airflow.exceptions")?
+        .getattr("AirflowClusterPolicySkipDag")?;
+    for dag in result.getattr("dags")?.try_iter()? {
+        let dag = dag?;
+        match validate(&dag, &path) {
+            Ok(()) => scan.accept(
+                dag.getattr("dag_id")?.extract()?,
+                dag.getattr("fileloc")?.extract()?,
+            ),
+            Err(err) if err.value(py).is_instance(&skip)? => continue,
+            Err(err) if err.is_instance_of::<PyException>(py) => {
+                scan.rejected(
+                    &path,
+                    err.get_type(py).name()?.to_str()?,
+                    &err.value(py).to_string(),
+                );
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    scan.imported(path, token);
+    Ok(())
+}
+
+pub(super) fn collect(py: Python<'_>) -> PyResult<LocalDags> {
+    super::provider_runtime::core_registry(py)?;
+    let mut scan = LocalDags::default();
+    let folder = py.import("airflow.settings")?.getattr("DAGS_FOLDER")?;
+    let bundle_type = py
+        .import("airflow.dag_processing.bundles.local")?
+        .getattr("LocalDagBundle")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("name", "dags-folder")?;
+    kwargs.set_item("path", folder)?;
+    let bundle = bundle_type.call((), Some(&kwargs))?;
+    let root = bundle.getattr("path")?.extract::<PathBuf>()?;
+    let Some(scope) = discovery_scope(&root) else {
+        return Ok(scan);
+    };
+    kwargs.set_item("path", scope)?;
+    let scoped = bundle_type.call((), Some(&kwargs))?;
+    let sdk = py.import("airflow.sdk.importers")?;
+    let registry = sdk.call_method0("get_importer_registry")?;
+    let error = sdk.getattr("DagImportError")?;
+    let options = PyDict::new(py);
+    options.set_item(
+        "safe_mode",
+        py.import("airflow.configuration")?
+            .getattr("conf")?
+            .call_method1("getboolean", ("core", "DAG_DISCOVERY_SAFE_MODE"))?,
+    )?;
+    for pair in registry
+        .call_method("list_dag_definitions", (&scoped,), Some(&options))?
+        .try_iter()?
+    {
+        let (importer, item) = pair?.extract::<(Obj<'_>, Obj<'_>)>()?;
+        if item.is_instance(&error)? {
+            record(&mut scan, &scoped, &item)?;
+            continue;
+        }
+        let path = item.repr()?.extract::<String>()?;
+        if scope != root && std::path::Path::new(&path) != root {
+            continue;
+        }
+        if let Err(err) = import(&mut scan, &importer, &item, &bundle, path) {
+            if !err.is_instance_of::<PyException>(py) {
+                return Err(err);
+            }
+            py.import("logging")?
+                .call_method1("error", (err.value(py),))?;
+        }
+    }
+    Ok(scan)
+}

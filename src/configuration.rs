@@ -1,4 +1,28 @@
-//! Precedence of Airflow configuration overrides and defaults.
+//! Airflow configuration names and precedence of overrides and defaults.
+
+const ENV_PREFIX: &str = "AIRFLOW__";
+
+pub(crate) fn env_name(section: &str, key: &str, team: Option<&str>) -> String {
+    let prefix = team.map(|t| format!("{t}___")).unwrap_or_default();
+    format!("{ENV_PREFIX}{prefix}{}__{key}", section.replace('.', "_")).to_uppercase()
+}
+
+/// Return the INI section (including any team) and option for configuration exports.
+pub(crate) fn parse_env_name(var: &str) -> Option<(String, String)> {
+    let name = var.strip_prefix(ENV_PREFIX)?;
+    // A triple separator can also be a section separator followed by a leading underscore.
+    let (team, option) = match name.rsplit_once("___") {
+        Some((team, tail)) if !team.is_empty() && tail.contains("__") => (Some(team), tail),
+        _ => (None, name),
+    };
+    let (section, key) = option.split_once("__")?;
+    let section = match team {
+        Some(team) => format!("{team}={section}"),
+        None => section.to_owned(),
+    };
+    Some((section.to_lowercase(), key.to_lowercase()))
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum DefaultLayer {
     Core,

@@ -307,6 +307,18 @@ os.environ["AIRFLOW__PROBE__VALUE"]="23"
 os.environ["AIRFLOW__TEAM_A___PROBE__VALUE"]="31"
 assert conf.getsection("probe") == {"value": 23}
 assert conf.getsection("probe", team_name="team_a") == {"value": 31}
+os.environ["PROBE_ROOT"] = "/data"
+os.environ["AIRFLOW__A___B___MY_SECTION__PATH__NAME"] = "$PROBE_ROOT/file"
+assert conf.get("My.Section", "Path__Name", team_name="a___b") == "/data/file"
+os.environ["AIRFLOW__PROBE___FLAG"] = "yes"
+os.environ["AIRFLOW__Mixed__Case"] = "export"
+os.environ["AIRFLOW__INCOMPLETE"] = "ignored"
+export = conf.as_dict(display_source=True)
+assert export["a___b=my_section"]["path__name"] == ("/data/file", "env var")
+assert export["probe"]["_flag"] == ("yes", "env var")
+assert export["mixed"]["case"] == ("export", "env var")
+assert "incomplete" not in export
+
 assert conf.getint("dag_processor","refresh_interval") == 8
 conf.set("dag_processor","refresh_interval","13")
 assert conf.getint("scheduler","dag_dir_list_interval") == 13

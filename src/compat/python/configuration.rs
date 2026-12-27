@@ -1,6 +1,8 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
-use crate::configuration::{Aliases, DefaultLayer, Defaults, Method, Names, Source, Sources};
+use crate::configuration::{
+    Aliases, DefaultLayer, Defaults, Method, Names, Source, Sources, env_name, parse_env_name,
+};
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -1292,10 +1294,6 @@ fn is_template(parser: &Bound<'_, PyAny>, section: &str, key: &str) -> PyResult<
     let opts = desc.get_item(section)?.get_item("options")?;
     Ok(opts.contains(key)? && flag(&opts.get_item(key)?, "is_template")?)
 }
-fn env_name(s: &str, k: &str, team: Option<&str>) -> String {
-    let prefix = team.map(|t| format!("{t}___")).unwrap_or_default();
-    format!("AIRFLOW__{prefix}{}__{k}", s.replace('.', "_")).to_uppercase()
-}
 fn backend_overrides<'py>(py: Python<'py>, section: &str) -> PyResult<Bound<'py, PyDict>> {
     let key = if section == "workers" {
         "secrets_backend_kwarg"
@@ -1967,26 +1965,8 @@ fn as_dict<'py>(
     if include_env {
         for var in env.try_iter()? {
             let var = var?.extract::<String>()?;
-            let Some(name) = var.strip_prefix("AIRFLOW__") else {
-                continue;
-            };
-            // Teams use a triple separator. Split it before the section/key
-            // pair so a team override replaces its matching INI entry.
-            let (team, option) = match name.rsplit_once("___") {
-                Some((team, tail)) if !team.is_empty() && tail.contains("__") => (Some(team), tail),
-                _ => (None, name),
-            };
-            if let Some((section, key)) = option.split_once("__") {
-                let section = match team {
-                    Some(team) => format!("{team}={section}"),
-                    None => section.to_owned(),
-                };
-                store(
-                    &section.to_lowercase(),
-                    &key.to_lowercase(),
-                    expand(env.get_item(&var)?)?,
-                    "env var",
-                )?;
+            if let Some((section, key)) = parse_env_name(&var) {
+                store(&section, &key, expand(env.get_item(&var)?)?, "env var")?;
             }
         }
     }

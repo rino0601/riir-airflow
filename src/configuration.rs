@@ -1,5 +1,7 @@
 //! Airflow configuration names, value parsing and precedence of overrides and defaults.
 
+use std::collections::HashSet;
+
 const ENV_PREFIX: &str = "AIRFLOW__";
 
 pub(crate) fn parse_boolean(text: &str) -> Result<bool, String> {
@@ -169,6 +171,67 @@ impl Sources {
 }
 
 type OwnedKey = (String, String);
+
+#[derive(Default)]
+pub(crate) struct SensitiveOptions(HashSet<OwnedKey>);
+
+impl SensitiveOptions {
+    pub fn record<E>(
+        &mut self,
+        sensitive: bool,
+        name: impl FnOnce() -> Result<OwnedKey, E>,
+    ) -> Result<(), E> {
+        if sensitive {
+            let (section, key) = name()?;
+            self.0.insert((section.to_lowercase(), key.to_lowercase()));
+        }
+        Ok(())
+    }
+
+    /// Expand only names declared in metadata. Aliases do not chain.
+    pub fn with_aliases<E>(
+        self,
+        previous_option: impl Fn(Key<'_>) -> Result<Option<OwnedKey>, E>,
+        previous_section: impl Fn(&str) -> Result<Option<String>, E>,
+    ) -> Result<HashSet<OwnedKey>, E> {
+        let mut result = HashSet::new();
+        for (section, key) in self.0 {
+            if let Some(old) = previous_option((&section, &key))? {
+                result.insert(old);
+            }
+            if let Some(old) = previous_section(&section)? {
+                result.insert((old, key.clone()));
+            }
+            result.insert((section, key));
+        }
+        Ok(result)
+    }
+}
+
+pub(crate) fn is_sensitive_option<E>(
+    section: &str,
+    key: &str,
+    contains: impl Fn(Key<'_>) -> Result<bool, E>,
+) -> Result<bool, E> {
+    let s = section.to_lowercase();
+    let k = key.to_lowercase();
+    let name = format!("{s}__{k}");
+    let (s, k) = name
+        .rsplit_once("___")
+        .and_then(|(_, tail)| tail.split_once("__"))
+        .unwrap_or((&s, &k));
+    let base = s.rsplit('=').next().unwrap_or(s);
+    if (base == "secrets" && k.starts_with("backend_kwarg__"))
+        || (base == "workers" && k.starts_with("secrets_backend_kwarg__"))
+    {
+        return Ok(true);
+    }
+    let plain = k
+        .strip_suffix("_cmd")
+        .or_else(|| k.strip_suffix("_secret"))
+        .unwrap_or(k);
+    Ok(contains((base, k))? || contains((base, plain))?)
+}
 
 pub(crate) trait Aliases<E> {
     fn has_old_section(&self, section: &str) -> Result<bool, E>;

@@ -361,6 +361,19 @@ view = conf.as_dict()
 assert view["team_a=core"]["fernet_key"] == "< hidden >"
 assert view["core"]["fernet_key"] == "< hidden >"
 assert "from-team" not in str(view)
+assert view["secrets"]["backend_kwarg__configs_file_path"] == "< hidden >"
+assert conf.is_sensitive_option("TEAM_A___CORE", "FERNET_KEY_CMD")
+assert conf.is_sensitive_option("team_a=workers", "secrets_backend_kwarg__token")
+assert not conf.is_sensitive_option("workers", "backend_kwarg__token")
+assert not conf.is_sensitive_option("core", "parallelism_secret")
+assert conf.is_sensitive_option("core", "sql_alchemy_conn_secret")
+output = StringIO()
+conf.write(output, section="core", show_values=True, hide_sensitive=True)
+assert "fernet_key = < hidden >" in output.getvalue().splitlines()
+assert "from-env" not in output.getvalue()
+from airflow._shared.secrets_masker import redact
+conf.mask_secrets()
+assert redact("value from-env") == "value ***"
 assert "team_a" not in view
 assert view["team_a=core"]["parallelism"] == "23"
 assert view["team_a=probe"]["value"] == "31"
@@ -384,11 +397,21 @@ del os.environ["AIRFLOW__CORE__FERNET_KEY"]
 conf.set("core", "fernet_key", "direct")
 assert exported() == ("direct", "airflow.cfg")
 conf.remove_option("core", "fernet_key", remove_default=False)
+from airflow.exceptions import AirflowConfigException
+try:
+    conf.get("core", "fernet_key")
+except AirflowConfigException as error:
+    assert str(error) == "Cannot execute command for [core] fernet_key"
+else:
+    raise AssertionError("failed command did not raise")
 conf.set("core", "fernet_key_cmd", "printf from-file")
 assert exported() == ("from-file", "cmd")
 conf.remove_option("core", "fernet_key_cmd")
 assert exported() == ("from-backend", "secret")
 other = AirflowConfigParser("[core]\nparallelism=42")
+other.deprecated_sections = {"core": ("legacy", "3.0")}
+assert other.is_sensitive_option("legacy", "fernet_key_secret")
+assert not other.is_sensitive_option("legacy", "sql_alchemy_conn")
 assert other.getint("core","parallelism") == 42
 assert other.get_default_value("core","dags_folder") == os.path.join(os.environ["AIRFLOW_HOME"],"dags")
 other.load_test_config()

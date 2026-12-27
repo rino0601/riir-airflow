@@ -342,6 +342,44 @@ assert priority.get_options_including_defaults("kubernetes_executor").count("nam
 output = StringIO()
 priority.write(output, section="kubernetes_executor", only_defaults=True, show_values=True)
 assert output.getvalue().splitlines().count("namespace = custom") == 1
+ini = AirflowConfigParser()
+ini.read_string("[sample]\nmessage = first\n    second")
+with ini.make_sure_configuration_loaded(with_providers=False):
+    ini.configuration_description["sample"] = {
+        "description": "A\nB",
+        "options": {"message": {"description": "Text", "example": "one\ntwo"}},
+    }
+sample = dict(section="sample", include_providers=False)
+output = StringIO()
+ini.write(output, show_values=True, **sample)
+assert output.getvalue() == (
+    "# A\n# B\n[sample]\n# Text\n# one\n# two\n# Variable: AIRFLOW__SAMPLE__MESSAGE\n"
+    "# Source: airflow.cfg\nmessage = first\n    second\n\n"
+), output.getvalue()
+compact = dict(**sample, include_sources=False, include_env_vars=False,
+               include_examples=False, include_descriptions=False, extra_spacing=False)
+output = StringIO()
+ini.write(output, **compact)
+assert output.getvalue() == "[sample]\n# message = \n"
+output = StringIO()
+ini.write(output, show_values=True, comment_out_everything=True, **compact)
+assert output.getvalue() == "[sample]\n# message = first\n# second\n"
+
+class Interrupted(StringIO):
+    def write(self, text):
+        if text == "# two\n":
+            raise OSError("interrupted")
+        return super().write(text)
+
+output = Interrupted()
+try:
+    ini.write(output, **sample)
+except OSError as error:
+    assert str(error) == "interrupted"
+else:
+    raise AssertionError("write error swallowed")
+assert output.getvalue() == "# A\n# B\n[sample]\n# Text\n# one\n"
+assert "standard" in ini.configuration_description
 assert conf.getint("core","parallelism",team_name="team_a") == 11
 os.environ["AIRFLOW__TEAM_A___CORE__PARALLELISM"]="23"
 assert conf.getsection("core",team_name="team_a")["parallelism"] == 23

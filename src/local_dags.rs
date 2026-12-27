@@ -46,14 +46,19 @@ impl LocalDags {
         );
     }
 
-    pub(crate) fn accept(&mut self, id: String, path: String) {
+    pub(crate) fn parsed(&self) -> Vec<&String> {
+        self.versions.keys().collect()
+    }
+
+    pub(crate) fn accept(&mut self, id: String, path: String) -> bool {
         if let Some(existing) = self.dags.get(&id).filter(|existing| **existing != path) {
             let error = format!(
                 "AirflowDagDuplicatedIdException: Ignoring DAG {id} from {path} - also found in {existing}"
             );
             self.errors.insert(path, error);
-            return;
+            return false;
         }
         self.dags.insert(id, path);
+        true
     }
 }

@@ -1,0 +1,19 @@
+from airflow.sdk import DAG, importers
+
+
+class BundleImporter(importers.AbstractDagImporter[importers.FileDagDefinition]):
+    supported_extensions = ["sample"]
+
+    def can_handle(self, definition):
+        return True
+
+    def list_dag_definitions(self, bundle, *, safe_mode=True):
+        yield importers.FilesystemDagDefinition(bundle.path / "extra.sample")
+
+    def import_definition(self, definition, bundle):
+        return importers.DagImportResult(
+            definition, dags=[DAG(f"{bundle.name}_extra", schedule=None)]
+        )
+
+    def get_source_code(self, definition, dag_id=None):
+        return importers.DagSourceCode(f"source of {dag_id}", "text")

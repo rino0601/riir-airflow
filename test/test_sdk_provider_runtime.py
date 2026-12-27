@@ -112,3 +112,58 @@ def test_sdk_provider_lookup(tmp_path, mode):
         timeout=90,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_asset_in_provider_metadata(tmp_path):
+    # Make the provider available only after upstream configuration has loaded.
+    providers = tmp_path / "extensions"
+    providers.mkdir()
+    dist = providers / "nested_asset-1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: nested-asset\nVersion: 1\n")
+    (dist / "entry_points.txt").write_text(
+        "[apache_airflow_provider]\ninfo = nested_asset:info\n"
+    )
+    (providers / "nested_asset.py").write_text(
+        dedent("""
+            from airflow.sdk import Asset
+
+            def info():
+                source = Asset(uri="nested://host/path")
+                return {
+                    "package-name": "nested-asset",
+                    "name": "Nested asset",
+                    "description": source.uri,
+                    "task-decorators": [{"name": "nested", "class-name": "nested_asset.decorator"}],
+                    "asset-uris": [{"schemes": ["nested"], "handler": "nested_asset.normalize"}],
+                }
+
+            def decorator():
+                return "ready"
+
+            def normalize(parts):
+                return parts._replace(path="/normalized")
+        """)
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            dedent("""
+                import sys
+                from riir_airflow import _bootstrap
+                _bootstrap.activate()
+                from airflow.sdk import Asset, task
+                sys.path.insert(0, sys.argv[1])
+                assert task.nested() == "ready"
+                assert Asset(uri="nested://host/path").normalized_uri == "nested://host/normalized"
+            """),
+            str(providers),
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "AIRFLOW_HOME": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

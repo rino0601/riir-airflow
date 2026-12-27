@@ -5,25 +5,38 @@ use pyo3::{
     sync::PyOnceLock,
     types::PyDict,
 };
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, thread::LocalKey};
+
+thread_local! {
+    static DISCOVERING: RefCell<()> = const { RefCell::new(()) };
+    static LOADING_ASSETS: RefCell<()> = const { RefCell::new(()) };
+    static LOADING_HOOKS: RefCell<()> = const { RefCell::new(()) };
+}
 
 // Provider callbacks can import other SDK consumers. Publish only complete
 // results and never hold an initialization lock across a Python import.
 fn cached<'a, T>(
     py: Python<'_>,
     cache: &'a PyOnceLock<T>,
+    loading: &'static LocalKey<RefCell<()>>,
     initialize: impl FnOnce() -> PyResult<T>,
-) -> PyResult<&'a T> {
+) -> PyResult<Option<&'a T>> {
     if let Some(value) = cache.get(py) {
-        return Ok(value);
+        return Ok(Some(value));
     }
-    let value = initialize()?;
-    Ok(cache.get_or_init(py, || value))
+    loading.with(|state| {
+        // A recursive lookup sees no registration yet. Never cache that miss.
+        let Ok(_guard) = state.try_borrow_mut() else {
+            return Ok(None);
+        };
+        let value = initialize()?;
+        Ok(Some(cache.get_or_init(py, || value)))
+    })
 }
 
-fn registry(py: Python<'_>) -> PyResult<&'static Registry> {
+fn registry(py: Python<'_>) -> PyResult<Option<&'static Registry>> {
     static REGISTRY: PyOnceLock<Registry> = PyOnceLock::new();
-    cached(py, &REGISTRY, || {
+    cached(py, &REGISTRY, &DISCOVERING, || {
         let validator = provider_runtime::validator().map_err(PyValueError::new_err)?;
         Ok(Registry::new(super::providers_discovery::runtime_metadata(
             py, &validator,
@@ -55,7 +68,7 @@ pub(super) fn decorator<'py>(py: Python<'py>, name: &str) -> PyResult<Option<Bou
     if let Some(value) = cache.get_item(name)? {
         return Ok(Some(value));
     }
-    let Some(path) = registry(py)?.decorators.get(name) else {
+    let Some(path) = registry(py)?.and_then(|r| r.decorators.get(name)) else {
         return Ok(None);
     };
     let value = load(py, path)?;
@@ -68,10 +81,13 @@ struct Assets {
     factories: Py<PyDict>,
 }
 
-fn assets(py: Python<'_>) -> PyResult<&'static Assets> {
+fn assets(py: Python<'_>) -> PyResult<Option<&'static Assets>> {
     static ASSETS: PyOnceLock<Assets> = PyOnceLock::new();
-    cached(py, &ASSETS, || {
-        let assets = registry(py)?.assets(|path| optional(py, path))?;
+    let Some(registry) = registry(py)? else {
+        return Ok(None);
+    };
+    cached(py, &ASSETS, &LOADING_ASSETS, || {
+        let assets = registry.assets(|path| optional(py, path))?;
         Ok(Assets {
             handlers: assets.handlers.into_pyobject(py)?.unbind(),
             factories: assets.factories.into_pyobject(py)?.unbind(),
@@ -80,15 +96,19 @@ fn assets(py: Python<'_>) -> PyResult<&'static Assets> {
 }
 
 pub(super) fn handler<'py>(py: Python<'py>, scheme: &str) -> PyResult<Bound<'py, PyAny>> {
-    Ok(assets(py)?
-        .handlers
-        .bind(py)
-        .get_item(scheme)?
-        .unwrap_or_else(|| py.None().into_bound(py)))
+    if let Some(assets) = assets(py)?
+        && let Some(value) = assets.handlers.bind(py).get_item(scheme)?
+    {
+        return Ok(value);
+    }
+    Ok(py.None().into_bound(py))
 }
 
-pub(super) fn factories(py: Python<'_>) -> PyResult<&Bound<'_, PyDict>> {
-    Ok(assets(py)?.factories.bind(py))
+pub(super) fn factories(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    Ok(match assets(py)? {
+        Some(assets) => assets.factories.bind(py).clone(),
+        None => PyDict::new(py),
+    })
 }
 
 fn hook_class<'py>(py: Python<'py>, path: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -105,13 +125,19 @@ fn hook_class<'py>(py: Python<'py>, path: &str) -> PyResult<Option<Bound<'py, Py
 
 pub(super) fn hook<'py>(py: Python<'py>, name: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
     static HOOKS: PyOnceLock<HashMap<String, HookTarget>> = PyOnceLock::new();
-    let hooks = cached(py, &HOOKS, || {
-        registry(py)?.hooks(|path| {
+    let Some(registry) = registry(py)? else {
+        return Ok(None);
+    };
+    let Some(hooks) = cached(py, &HOOKS, &LOADING_HOOKS, || {
+        registry.hooks(|path| {
             hook_class(py, path)?
                 .map(|class| class.getattr("conn_type")?.extract())
                 .transpose()
         })
-    })?;
+    })?
+    else {
+        return Ok(None);
+    };
     let path = match hooks.get(name) {
         Some(HookTarget::Class(path)) => path,
         Some(HookTarget::Placeholder) => {

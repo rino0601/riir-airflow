@@ -2,7 +2,7 @@
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
 use crate::configuration::{
     Aliases, DefaultLayer, Defaults, Method, Names, PostgresUpgrade, Source, Sources, env_name,
-    minimum_sqlite_version, parse_env_name, validation_rules,
+    minimum_sqlite_version, parse_boolean, parse_env_name, parse_list, validation_rules,
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -841,16 +841,9 @@ fn getboolean(
     let value = typed_value(parser, section, key, kwargs)?
         .str()?
         .extract::<String>()?;
-    let normalized = value
-        .split('#')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_lowercase();
-    match normalized.as_str() {
-        "t" | "true" | "1" => Ok(true),
-        "f" | "false" | "0" => Ok(false),
-        _ => Err(config_error(
+    match parse_boolean(&value) {
+        Ok(parsed) => Ok(parsed),
+        Err(normalized) => Err(config_error(
             py,
             format!(
                 r#"Failed to convert value to bool. Please check "{key}" key in "{section}" section. Current value: "{normalized}"."#
@@ -1557,13 +1550,7 @@ fn getlist<'py>(
         return Ok(value);
     }
     let text = value.extract::<String>()?;
-    let list = PyList::empty(parser.py());
-    if !text.is_empty() {
-        for item in text.split(delimiter) {
-            list.append(item.trim())?;
-        }
-    }
-    Ok(list.into_any())
+    Ok(PyList::new(parser.py(), parse_list(&text, delimiter))?.into_any())
 }
 
 #[pyfunction(signature=(parser,section,key,**kwargs))]

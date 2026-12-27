@@ -156,6 +156,7 @@ def test_typed_configuration(tmp_path, native):
             """
 import os
 import sys
+from enum import Enum
 
 if sys.argv[1] == "riir":
     from riir_airflow import _bootstrap
@@ -168,6 +169,21 @@ for value in (True, 1, " T ", "TrUe # comment"):
     assert conf.getboolean(section="Core", key="Probe", fallback=value) is True
 for value in (False, 0, " f ", "FALSE#comment"):
     assert conf.getboolean("Core", "Probe", fallback=value) is False
+
+assert conf.getlist("Core", "Probe", fallback=None) is None
+items = [" A ", "B"]
+assert conf.getlist("Core", "Probe", fallback=items) is items
+assert conf.getlist("Core", "Probe", fallback="") == []
+assert conf.getlist("Core", "Probe", fallback="  ") == [""]
+assert conf.getlist("Core", "Probe", fallback=", A # literal ,, B ,") == ["", "A # literal", "", "B", ""]
+if sys.argv[1] == "riir":
+    assert conf.getlist("Core", "Probe", delimiter="", fallback="ab") == ["", "a", "b", ""]
+
+Choice = Enum("Choice", "A B")
+assert conf.getenumlist("Core", "Probe", Choice) == []
+conf.set("core", "probe", " B ::unknown:::: A :: B ")
+assert conf.getenumlist("Core", "Probe", Choice, delimiter="::") == [Choice.B, Choice.A, Choice.B]
+conf.remove_option("core", "probe")
 
 assert conf.getint("Core", "Probe", fallback="1.2e1") == 12
 assert conf.getint("Core", "Probe", fallback=str(2**100 + 1)) == 2**100 + 1

@@ -434,6 +434,17 @@ os.environ["AIRFLOW__CORE__FERNET_KEY"]="from-env"
 assert conf.get("core","fernet_key") == "from-env"
 os.environ["AIRFLOW__TEAM_A___CORE__FERNET_KEY"]="from-team"
 assert conf.get("core","fernet_key",team_name="team_a") == "from-team"
+for flag in ("include_env", "include_cmds", "include_secret"):
+    try:
+        conf.as_dict(**{flag: False})
+    except ValueError as exc:
+        assert str(exc) == "If display_sensitive is false, then include_env, include_cmds, include_secret must all be set as True"
+    else:
+        raise AssertionError(flag)
+os.environ["AIRFLOW__CORE__FERNET_KEY"] = "50%"
+assert conf.as_dict(raw=True, display_source=True)["core"]["fernet_key"] == ("< hidden >", "env var")
+assert conf.as_dict(raw=True, display_sensitive=True)["core"]["fernet_key"] == "50%%"
+os.environ["AIRFLOW__CORE__FERNET_KEY"] = "from-env"
 view = conf.as_dict()
 assert view["team_a=core"]["fernet_key"] == "< hidden >"
 assert view["core"]["fernet_key"] == "< hidden >"

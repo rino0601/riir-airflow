@@ -1,9 +1,9 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
 use crate::configuration::{
-    Aliases, DefaultLayer, Defaults, IniOutput, Metadata, Method, Names, PostgresUpgrade, Source,
-    Sources, env_name, minimum_sqlite_version, parse_boolean, parse_env_name, parse_list,
-    validation_rules,
+    Aliases, DefaultLayer, Defaults, DictOutput, DictValue, IniOutput, Metadata, Method, Names,
+    PostgresUpgrade, Source, Sources, env_name, minimum_sqlite_version, parse_boolean,
+    parse_env_name, parse_list, validation_rules,
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -1840,21 +1840,29 @@ fn as_dict<'py>(
     include_cmds: bool,
     include_secret: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
-    if !display_sensitive && !(include_env && include_cmds && include_secret) {
-        return Err(PyValueError::new_err(
-            "If display_sensitive is false, then include_env, include_cmds, include_secret must all be set as True",
-        ));
-    }
+    let sources = Sources {
+        env: include_env,
+        commands: include_cmds,
+        secrets: include_secret,
+    };
+    let output = DictOutput::new(&sources, display_source, display_sensitive, raw)
+        .map_err(PyValueError::new_err)?;
     let py = parser.py();
     let result = PyDict::new(py);
-    let store = |s: &str, k: &str, mut v: Bound<'py, PyAny>, source: &str| -> PyResult<()> {
+    let store = |s: &str, k: &str, v: Bound<'py, PyAny>, source: &str| -> PyResult<()> {
         let opts = result.call_method1("setdefault", (s, PyDict::new(py)))?;
-        if !display_sensitive && is_sensitive_option(parser, s, k)? && v.is_truthy()? {
-            v = "< hidden >".into_pyobject(py)?.into_any();
-        } else if raw && v.is_instance_of::<pyo3::types::PyString>() {
-            v = v.call_method1("replace", ("%", "%%"))?;
-        }
-        if display_source {
+        let (presentation, source) = output.present(
+            source,
+            || is_sensitive_option(parser, s, k),
+            || v.is_truthy(),
+            || v.is_instance_of::<pyo3::types::PyString>(),
+        )?;
+        let v = match presentation {
+            DictValue::Original => v,
+            DictValue::Mask(mask) => mask.into_pyobject(py)?.into_any(),
+            DictValue::Escape(from, to) => v.call_method1("replace", (from, to))?,
+        };
+        if let Some(source) = source {
             opts.set_item(k, (v, source))
         } else {
             opts.set_item(k, v)
@@ -1875,7 +1883,7 @@ fn as_dict<'py>(
         }
     }
     let env = py.import("os")?.getattr("environ")?;
-    if include_env {
+    if sources.env {
         for var in env.try_iter()? {
             let var = var?.extract::<String>()?;
             if let Some((section, key)) = parse_env_name(&var) {
@@ -1883,11 +1891,6 @@ fn as_dict<'py>(
             }
         }
     }
-    let sources = Sources {
-        env: include_env,
-        commands: include_cmds,
-        secrets: include_secret,
-    };
     let options = PyDict::new(py);
     let sensitive = parser.getattr("sensitive_config_values")?;
     for (name, opts) in result.iter() {

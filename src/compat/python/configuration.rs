@@ -1,8 +1,8 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
 use crate::configuration::{
-    Aliases, DefaultLayer, Defaults, Method, Names, PostgresUpgrade, Source, Sources, env_name,
-    minimum_sqlite_version, parse_boolean, parse_env_name, parse_list, validation_rules,
+    Aliases, DefaultLayer, Defaults, Metadata, Method, Names, PostgresUpgrade, Source, Sources,
+    env_name, minimum_sqlite_version, parse_boolean, parse_env_name, parse_list, validation_rules,
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -1144,48 +1144,56 @@ fn provider_defaults<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyA
     )
 }
 
+impl Metadata for Bound<'_, PyAny> {
+    type Error = PyErr;
+    fn deep_copy(&self) -> PyResult<Self> {
+        self.py().import("copy")?.call_method1("deepcopy", (self,))
+    }
+    fn entries(&self) -> PyResult<Vec<(String, Self)>> {
+        self.cast::<PyDict>()?
+            .iter()
+            .map(|(k, v)| Ok((k.extract()?, v)))
+            .collect()
+    }
+    fn contains_key(&self, key: &str) -> PyResult<bool> {
+        self.contains(key)
+    }
+    fn child(&self, key: &str) -> PyResult<Self> {
+        self.get_item(key)
+    }
+    fn ensure_child(&self, key: &str) -> PyResult<Self> {
+        self.call_method1("setdefault", (key, PyDict::new(self.py())))
+    }
+    fn insert_child(&self, key: &str, value: Self) -> PyResult<()> {
+        self.set_item(key, value)
+    }
+    fn set_default(&self, value: String) -> PyResult<()> {
+        self.set_item("default", value)
+    }
+    fn mark_sensitive(&self) -> PyResult<()> {
+        self.set_item("sensitive", true)
+    }
+}
+
 #[pyfunction]
 fn configuration_description<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let py = parser.py();
-    let core = parser.getattr("_configuration_description")?;
-    if !defaults(parser)?.providers {
-        return Ok(core);
-    }
-    let copy = py.import("copy")?.getattr("deepcopy")?;
-    let result = copy.call1((core,))?;
-    let options = |s: &Bound<'py, PyAny>| {
-        result
-            .call_method1("setdefault", (s, PyDict::new(py)))?
-            .call_method1("setdefault", ("options", PyDict::new(py)))
-    };
-    for (s, meta) in parser
-        .getattr("_provider_metadata_configuration_description")?
-        .cast::<PyDict>()?
-        .iter()
-    {
-        if !result.contains(&s)? {
-            result.set_item(&s, copy.call1((&meta,))?)?;
-            continue;
-        }
-        let opts = options(&s)?;
-        for (key, value) in meta.get_item("options")?.cast::<PyDict>()?.iter() {
-            opts.call_method1("setdefault", (key, copy.call1((value,))?))?;
-        }
-    }
-    let cfg = parser.getattr("_provider_cfg_config_fallback_default_values")?;
-    for s in cfg.call_method0("sections")?.try_iter()? {
-        let s = s?;
-        let opts = options(&s)?;
-        for item in cfg.call_method1("items", (s,))?.try_iter()? {
-            let (k, v) = item?.extract::<(String, String)>()?;
-            let opt = opts.call_method1("setdefault", (&k, PyDict::new(py)))?;
-            opt.call_method1("setdefault", ("default", v))?;
-            if k.ends_with("password") || k.ends_with("secret") {
-                opt.call_method1("setdefault", ("sensitive", true))?;
-            }
-        }
-    }
-    Ok(result)
+    defaults(parser)?.description(
+        parser.getattr("_configuration_description")?,
+        || parser.getattr("_provider_metadata_configuration_description"),
+        || {
+            let cfg = parser.getattr("_provider_cfg_config_fallback_default_values")?;
+            cfg.call_method0("sections")?
+                .try_iter()?
+                .map(|section| {
+                    let section = section?;
+                    Ok((
+                        section.extract()?,
+                        cfg.call_method1("items", (section,))?.extract()?,
+                    ))
+                })
+                .collect()
+        },
+    )
 }
 
 #[pyfunction]

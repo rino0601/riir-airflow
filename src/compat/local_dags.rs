@@ -92,16 +92,25 @@ fn validate(dag: &Obj<'_>, path: &str) -> PyResult<()> {
     Ok(())
 }
 
+fn reject(scan: &mut LocalDags, path: &str, err: &PyErr, py: Python<'_>) -> PyResult<()> {
+    scan.rejected(
+        path,
+        err.get_type(py).name()?.to_str()?,
+        &err.value(py).to_string(),
+    );
+    Ok(())
+}
+
 fn import(
     scan: &mut LocalDags,
     importer: &Obj<'_>,
     item: &Obj<'_>,
     bundle: &Obj<'_>,
-    path: String,
+    path: &str,
 ) -> PyResult<()> {
     let py = item.py();
     let token = item.getattr("freshness_token")?.extract::<String>()?;
-    if !scan.needs_import(&path, &token) {
+    if !scan.needs_import(path, &token) {
         return Ok(());
     }
     let result = importer.call_method1("import_definition", (item, bundle))?;
@@ -129,23 +138,19 @@ fn import(
         .getattr("AirflowClusterPolicySkipDag")?;
     for dag in result.getattr("dags")?.try_iter()? {
         let dag = dag?;
-        match validate(&dag, &path) {
+        match validate(&dag, path) {
             Ok(()) => scan.accept(
                 dag.getattr("dag_id")?.extract()?,
                 dag.getattr("fileloc")?.extract()?,
             ),
             Err(err) if err.value(py).is_instance(&skip)? => continue,
             Err(err) if err.is_instance_of::<PyException>(py) => {
-                scan.rejected(
-                    &path,
-                    err.get_type(py).name()?.to_str()?,
-                    &err.value(py).to_string(),
-                );
+                reject(scan, path, &err, py)?;
             }
             Err(err) => return Err(err),
         }
     }
-    scan.imported(path, token);
+    scan.imported(path.to_owned(), token);
     Ok(())
 }
 
@@ -189,12 +194,11 @@ pub(super) fn collect(py: Python<'_>) -> PyResult<LocalDags> {
         if scope != root && std::path::Path::new(&path) != root {
             continue;
         }
-        if let Err(err) = import(&mut scan, &importer, &item, &bundle, path) {
+        if let Err(err) = import(&mut scan, &importer, &item, &bundle, &path) {
             if !err.is_instance_of::<PyException>(py) {
                 return Err(err);
             }
-            py.import("logging")?
-                .call_method1("error", (err.value(py),))?;
+            reject(&mut scan, &path, &err, py)?;
         }
     }
     Ok(scan)

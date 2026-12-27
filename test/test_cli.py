@@ -130,7 +130,7 @@ def test_cli_invalid_serve_mode(monkeypatch, capsys, mode):
     assert capsys.readouterr().out == INVALID_MODE + "\n"
 
 
-def test_local_dag_collection_without_dagbag(tmp_path):
+def test_local_dag_collection(tmp_path):
     folder = tmp_path / "dags"
     folder.mkdir()
 
@@ -138,16 +138,8 @@ def test_local_dag_collection_without_dagbag(tmp_path):
         result = subprocess.run(
             [
                 sys.executable,
-                "-c",
-                """
-import sys
-from riir_airflow import _bootstrap
-from riir_airflow.__main__ import cli_app
-
-_bootstrap.activate()
-sys.modules["airflow.dag_processing.dagbag"] = None
-cli_app()
-""",
+                "-m",
+                "riir_airflow",
                 "dags",
                 command,
                 "--output",
@@ -188,7 +180,10 @@ cli_app()
         """
 from airflow.exceptions import AirflowClusterPolicySkipDag, AirflowClusterPolicyViolation
 
-__all__ = ["dag_policy", "task_policy"]
+__all__ = ["dag_policy", "task_policy", "get_dagbag_import_timeout"]
+
+def get_dagbag_import_timeout(dag_file_path):
+    return "invalid" if str(dag_file_path).endswith("timeout.py") else 30
 
 def dag_policy(dag):
     if dag.dag_id == "skip":
@@ -200,6 +195,8 @@ def task_policy(task):
 """
     )
     (folder / "skip.py").write_text(source.format("skip"))
+    timeout = folder / "timeout.py"
+    timeout.write_text(source.format("timeout"))
     rejected = folder / "rejected.py"
     cycle = folder / "cycle.py"
     operator = "from airflow.providers.standard.operators.empty import EmptyOperator\n"
@@ -235,7 +232,9 @@ with dag:
         str(folder / "invalid.zip"),
         str(cycle),
         str(rejected),
+        str(timeout),
     }
+    assert "AirflowConfigException" in errors[str(timeout)]
     assert "AirflowDagCycleException" in errors[str(cycle)]
     assert errors[str(rejected)] == "AirflowClusterPolicyViolation: blocked"
     assert "ValueError: broken source" in errors[str(broken)]

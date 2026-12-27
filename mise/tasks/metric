@@ -1,0 +1,119 @@
+#!/usr/bin/env python
+"""Report changes in porting debt and recent file overlap."""
+
+import os
+import subprocess
+from collections import Counter
+from pathlib import Path
+
+HISTORY_SIZE = 5
+COMPAT_WEIGHT = 1
+PYTHON_WEIGHT = 3
+OVERLAP_WEIGHT = 10
+
+
+def git(*args: str) -> bytes:
+    return subprocess.check_output(["git", *args])
+
+
+def paths(output: bytes) -> set[str]:
+    return {os.fsdecode(path) for path in output.split(b"\0") if path}
+
+
+def is_compat(path: str) -> bool:
+    return path.startswith("src/compat/")
+
+
+def is_runtime_python(path: str) -> bool:
+    return path.startswith(("python/", "src/")) and path.endswith(".py")
+
+
+def current_changes(base: str) -> dict[str, int]:
+    changes = {}
+    # Compare against the worktree, including committed, staged and unstaged changes.
+    output = git(
+        "diff",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        base,
+        "--",
+    )
+    for entry in output.split(b"\0"):
+        if not entry:
+            continue
+        added, removed, name = entry.split(b"\t", 2)
+        # Binary and mode-only changes still contribute to file overlap.
+        changes[os.fsdecode(name)] = int(added) - int(removed) if added != b"-" else 0
+
+    for name in paths(git("ls-files", "--others", "--exclude-standard", "-z")):
+        delta = 0
+        if is_compat(name) or is_runtime_python(name):
+            path = Path(name)
+            if not path.is_symlink() and path.is_file():
+                content = path.read_bytes()
+                if b"\0" not in content:
+                    # Match Git's LF-based line count, including an unterminated last line.
+                    delta = content.count(b"\n") + int(
+                        bool(content) and not content.endswith(b"\n")
+                    )
+        # A staged deletion followed by an untracked recreation has two contributions.
+        changes[name] = changes.get(name, 0) + delta
+    return changes
+
+
+def recent_changes(base: str) -> tuple[int, Counter[str]]:
+    # Main uses squash merges: each first-parent transition represents one PR.
+    commits = (
+        git("rev-list", "--first-parent", f"--max-count={HISTORY_SIZE + 1}", base)
+        .decode()
+        .splitlines()
+    )
+    counts: Counter[str] = Counter()
+    # Do not count the entire tree at the root or shallow-clone boundary as a PR.
+    for commit, parent in zip(commits[:-1], commits[1:], strict=True):
+        counts.update(
+            paths(
+                git("diff", "--name-only", "-z", "--no-renames", parent, commit, "--")
+            )
+        )
+    return len(commits) - 1, counts
+
+
+def main() -> None:
+    os.chdir(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
+    try:
+        base = git("merge-base", "HEAD", "origin/main").decode().strip()
+    except subprocess.CalledProcessError:
+        raise SystemExit(
+            "metric: origin/main merge-base unavailable; fetch main history first."
+        ) from None
+
+    changes = current_changes(base)
+    history_size, recent = recent_changes(base)
+    compat = sum(delta for path, delta in changes.items() if is_compat(path))
+    python = sum(delta for path, delta in changes.items() if is_runtime_python(path))
+    overlap = sum(recent[path] for path in changes)
+    compat_points = -COMPAT_WEIGHT * compat
+    python_points = -PYTHON_WEIGHT * python
+    overlap_points = -OVERLAP_WEIGHT * overlap
+
+    print(f"Base: {base}")
+    print(f"Recent main PRs: {history_size}/{HISTORY_SIZE}")
+    print(f"{'Metric':<24}{'Change':>10}{'Points':>10}")
+    print(f"{'Compat lines':<24}{compat:>+10d}{compat_points:>+10d}")
+    print(f"{'Python runtime lines':<24}{python:>+10d}{python_points:>+10d}")
+    print(f"{'Repeated file changes':<24}{overlap:>10d}{overlap_points:>+10d}")
+    print(f"Change score: {compat_points + python_points + overlap_points:+d}")
+
+    print("\nRecent file hotspots (* changed now):")
+    for path, count in sorted(recent.items(), key=lambda item: (-item[1], item[0])):
+        if count > 1 or path in changes:
+            marker = "*" if path in changes else " "
+            print(f"  {count}/{history_size} {marker} {path}")
+
+
+if __name__ == "__main__":
+    main()

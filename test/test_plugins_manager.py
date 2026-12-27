@@ -103,6 +103,11 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         def invalid_info():
             return {**provider_info(), "package-name": "invalid-provider", "filesystems": [1]}
 
+        def missing_name():
+            info = provider_info()
+            del info["package-name"]
+            return info
+
         def provider_info():
             return {
                 "package-name": "example-provider",
@@ -126,7 +131,9 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
     (dist / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: Example.-_Provider\nVersion: 1.0\n"
         "Project-URL: Home, https://example.org\n"
-        "Project-URL: Documentation, https://example.org/docs,1\n"
+        "Project-URL: Documentation\n"
+        "Project-URL: doCumentation  , https://example.org/docs,1\n"
+        "Project-URL: Documentation, https://example.org/later\n"
     )
     (dist / "entry_points.txt").write_text(
         dedent("""
@@ -135,6 +142,7 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         duplicate = provider_plugins:Duplicate
 
         [apache_airflow_provider]
+        missing_name = provider_metadata:missing_name
         provider_info = provider_metadata:provider_info
         """)
     )
@@ -242,3 +250,44 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["airflow", "riir"])
+def test_provider_declared_name_must_match_normalized_distribution(tmp_path, native):
+    dist = tmp_path / "sample_provider-1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: Sample_Provider\nVersion: 1.0\n")
+    (dist / "entry_points.txt").write_text(
+        "[apache_airflow_provider]\nprovider_info = sample_provider:info\n"
+    )
+    (tmp_path / "sample_provider.py").write_text(
+        dedent("""
+        def info():
+            return {
+                "package-name": "sample_provider",
+                "name": "Sample",
+                "description": "Sample provider",
+                "versions": ["1.0"],
+            }
+        """)
+    )
+    activation = (
+        "from riir_airflow import _bootstrap\n_bootstrap.activate()\n" if native else ""
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            activation + "from airflow.providers_manager import ProvidersManager\n"
+            "ProvidersManager().providers",
+        ],
+        env=os.environ | {"AIRFLOW_HOME": str(tmp_path), "PYTHONPATH": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode != 0
+    assert result.stderr.rstrip().endswith(
+        "ValueError: The package 'sample-provider' from packaging information "
+        "sample_provider do not match. Please make sure they are aligned"
+    ), result.stderr

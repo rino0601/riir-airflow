@@ -1,3 +1,4 @@
+use crate::providers_discovery::{self, PackageNameError, normalize_distribution_name};
 use pyo3::{
     exceptions::{PyException, PyValueError},
     prelude::*,
@@ -49,32 +50,10 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 fn documentation_url(metadata: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
     let urls = metadata.call_method1("get_all", ("Project-URL",))?;
-    if !urls.is_none() {
-        for entry in urls.try_iter()? {
-            let value = entry?.extract::<String>()?;
-            if let Some((key, url)) = value.split_once(',')
-                && key.trim().eq_ignore_ascii_case("documentation")
-            {
-                return Ok(Some(url.trim().to_owned()));
-            }
-        }
+    if urls.is_none() {
+        return Ok(None);
     }
-    Ok(None)
-}
-
-// PEP 503 collapses each run of distribution name separators to one hyphen.
-fn normalize_distribution_name(name: &str) -> String {
-    let mut normalized = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if matches!(ch, '-' | '_' | '.') {
-            if !normalized.ends_with('-') {
-                normalized.push('-');
-            }
-        } else {
-            normalized.push(ch.to_ascii_lowercase());
-        }
-    }
-    normalized
+    providers_discovery::documentation_url(urls.try_iter()?.map(|entry| entry?.extract()))
 }
 
 #[pyfunction(pass_module, signature=(provider_dict, provider_schema_validator, incompatibility_reason=None))]
@@ -154,17 +133,20 @@ fn discover_all_providers_from_packages(
                 continue;
             }
             let declared = info.call_method1("get", ("package-name",))?;
-            if !declared.is_truthy()? {
-                log.call_method1(
-                    "warning",
-                    ("Skipping provider %s without package-name", &name),
-                )?;
-                continue;
-            }
-            if !declared.eq(&name)? {
-                return Err(PyValueError::new_err(format!(
-                    "The package '{name}' from packaging information {declared} do not match. Please make sure they are aligned"
-                )));
+            match providers_discovery::validate_package_name(&name, declared.extract()?) {
+                Ok(()) => {}
+                Err(PackageNameError::Missing) => {
+                    log.call_method1(
+                        "warning",
+                        ("Skipping provider %s without package-name", &name),
+                    )?;
+                    continue;
+                }
+                Err(PackageNameError::Mismatch) => {
+                    return Err(PyValueError::new_err(format!(
+                        "The package '{name}' from packaging information {declared} do not match. Please make sure they are aligned"
+                    )));
+                }
             }
             info.set_item("documentation-url", documentation_url(&metadata)?)?;
             // Loading an external provider can itself trigger registration.

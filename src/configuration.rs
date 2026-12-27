@@ -239,3 +239,83 @@ impl Names {
         Ok(result.map(|(value, _, _)| value))
     }
 }
+
+pub(crate) struct ValidationRule {
+    pub section: &'static str,
+    pub key: &'static str,
+    allowed: &'static [&'static str],
+}
+
+impl ValidationRule {
+    pub fn accepts(&self, value: &str) -> bool {
+        self.allowed.contains(&value)
+    }
+
+    pub fn error(&self, repr: impl std::fmt::Display) -> String {
+        format!(
+            "`[{}] {}` should not be {repr}. Possible values: {}.",
+            self.section,
+            self.key,
+            self.allowed.join(", ")
+        )
+    }
+}
+
+pub(crate) fn validation_rules() -> impl Iterator<Item = ValidationRule> {
+    let levels = &[
+        "CRITICAL", "FATAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG",
+    ][..];
+    [
+        (
+            "core",
+            "default_task_weight_rule",
+            &["absolute", "downstream", "upstream"][..],
+        ),
+        ("core", "dag_ignore_file_syntax", &["regexp", "glob"]),
+        (
+            "dag_processor",
+            "file_parsing_sort_mode",
+            &["modified_time", "random_seeded_by_host", "alphabetical"],
+        ),
+        ("logging", "logging_level", levels),
+        ("logging", "fab_logging_level", levels),
+        ("logging", "celery_logging_level", levels),
+        ("logging", "uvicorn_logging_level", levels),
+        ("logging", "gunicorn_logging_level", levels),
+        (
+            "webserver",
+            "analytical_tool",
+            &["google_analytics", "metarouter", "segment", "matomo", ""],
+        ),
+        (
+            "api",
+            "grid_view_sorting_order",
+            &["topological", "hierarchical_alphabetical"],
+        ),
+        ("logging", "dag_processor_log_target", &["file", "stdout"]),
+    ]
+    .into_iter()
+    .map(|(section, key, allowed)| ValidationRule {
+        section,
+        key,
+        allowed,
+    })
+}
+
+pub(crate) fn minimum_sqlite_version(url: &str) -> Option<(u8, u8, u8)> {
+    url.contains("sqlite").then_some((3, 15, 0))
+}
+
+pub(crate) struct PostgresUpgrade<'a>(&'a str);
+
+impl<'a> PostgresUpgrade<'a> {
+    pub fn from_url(url: &'a str) -> Option<Self> {
+        let (scheme, rest) = url.split_once("://")?;
+        matches!(scheme, "postgres" | "postgres+psycopg2" | "postgresql").then_some(Self(rest))
+    }
+
+    pub fn url(&self, has_psycopg: bool) -> String {
+        let driver = if has_psycopg { "psycopg" } else { "psycopg2" };
+        format!("postgresql+{driver}://{}", self.0)
+    }
+}

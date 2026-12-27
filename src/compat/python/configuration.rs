@@ -1,7 +1,8 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
 use crate::configuration::{
-    Aliases, DefaultLayer, Defaults, Method, Names, Source, Sources, env_name, parse_env_name,
+    Aliases, DefaultLayer, Defaults, Method, Names, PostgresUpgrade, Source, Sources, env_name,
+    minimum_sqlite_version, parse_env_name, validation_rules,
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -1053,63 +1054,26 @@ fn mask_secrets(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
 fn validate(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
     let option = ("database", "sql_alchemy_conn");
     let url = parser.call_method1("get", option)?.extract::<String>()?;
-    if url.contains("sqlite")
+    if let Some(minimum) = minimum_sqlite_version(&url)
         && py
             .import("sqlite3")?
             .getattr("sqlite_version_info")?
-            .lt((3, 15, 0))?
+            .lt(minimum)?
     {
         return Err(config_error(
             py,
             "error: SQLite C library too old (< 3.15.0).".into(),
         )?);
     }
-    let levels = &[
-        "CRITICAL", "FATAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG",
-    ][..];
-    for (section, key, allowed) in [
-        (
-            "core",
-            "default_task_weight_rule",
-            &["absolute", "downstream", "upstream"][..],
-        ),
-        ("core", "dag_ignore_file_syntax", &["regexp", "glob"]),
-        (
-            "dag_processor",
-            "file_parsing_sort_mode",
-            &["modified_time", "random_seeded_by_host", "alphabetical"],
-        ),
-        ("logging", "logging_level", levels),
-        ("logging", "fab_logging_level", levels),
-        ("logging", "celery_logging_level", levels),
-        ("logging", "uvicorn_logging_level", levels),
-        ("logging", "gunicorn_logging_level", levels),
-        (
-            "webserver",
-            "analytical_tool",
-            &["google_analytics", "metarouter", "segment", "matomo", ""],
-        ),
-        (
-            "api",
-            "grid_view_sorting_order",
-            &["topological", "hierarchical_alphabetical"],
-        ),
-        ("logging", "dag_processor_log_target", &["file", "stdout"]),
-    ] {
+    for rule in validation_rules() {
+        let (section, key) = (rule.section, rule.key);
         if parser
             .call_method1("has_option", (section, key))?
             .is_truthy()?
         {
             let value = parser.call_method1("get", (section, key))?;
-            if value.is_truthy()? && !allowed.contains(&value.extract::<&str>()?) {
-                return Err(config_error(
-                    py,
-                    format!(
-                        "`[{section}] {key}` should not be {}. Possible values: {}.",
-                        value.repr()?,
-                        allowed.join(", ")
-                    ),
-                )?);
+            if value.is_truthy()? && !rule.accepts(value.extract::<&str>()?) {
+                return Err(config_error(py, rule.error(value.repr()?))?);
             }
         }
     }
@@ -1132,22 +1096,15 @@ fn validate(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
             }
         }
     }
-    if let Some((scheme, rest)) = url.split_once("://")
-        && matches!(scheme, "postgres" | "postgres+psycopg2" | "postgresql")
-    {
-        let driver = if py
+    if let Some(upgrade) = PostgresUpgrade::from_url(&url) {
+        let has_psycopg = !py
             .import("importlib.util")?
             .call_method1("find_spec", ("psycopg",))?
-            .is_none()
-        {
-            "psycopg2"
-        } else {
-            "psycopg"
-        };
+            .is_none();
         parser.getattr("upgraded_values")?.set_item(option, &url)?;
         py.import("os")?.getattr("environ")?.set_item(
             "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
-            format!("postgresql+{driver}://{rest}"),
+            upgrade.url(has_psycopg),
         )?;
         py.import("os")?
             .getattr("environ")?

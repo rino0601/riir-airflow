@@ -35,6 +35,7 @@ uuid = { version = "1", features = ["v7"] }
 jsonschema = { version = "0.67", default-features = false, features = ["arbitrary-precision", "idna"] }
 speedate = "0.17"
 sha1 = "0.10"
+pep440_rs = "0.7.3"
 
 [dev-dependencies]
 tempfile = "3"

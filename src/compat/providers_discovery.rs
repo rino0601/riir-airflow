@@ -78,12 +78,27 @@ fn discover_all_providers_from_packages(
 
 type Metadata = std::collections::BTreeMap<String, serde_json::Value>;
 
+#[pyfunction]
+pub(super) fn incompatibility_reason(dist: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+    let name = normalize_distribution_name(dist.getattr("metadata")?.get_item("Name")?.extract()?);
+    providers_discovery::incompatibility_reason(
+        &name,
+        || dist.getattr("version")?.extract(),
+        || {
+            dist.call_method1("read_text", ("direct_url.json",))?
+                .extract()
+        },
+        PyValueError::new_err,
+    )
+}
+
 pub(super) fn runtime_metadata(
     py: Python<'_>,
     validator: &crate::schema::Validator,
+    check: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<Metadata> {
     let mut providers = Metadata::new();
-    discover(py, validator, None, Target::Runtime(&mut providers))?;
+    discover(py, validator, check, Target::Runtime(&mut providers))?;
     Ok(providers)
 }
 

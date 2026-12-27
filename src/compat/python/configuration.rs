@@ -1126,15 +1126,15 @@ fn flag(opt: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
 #[pyfunction]
 fn provider_description<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
     let py = parser.py();
-    let result = PyDict::new(py);
-    let manager = py
-        .import("airflow.providers_manager")?
-        .getattr("ProvidersManager")?
-        .call0()?;
-    for pair in manager.getattr("provider_configs")?.try_iter()? {
-        result.call_method1("update", (pair?.get_item(1)?,))?;
-    }
-    Ok(result)
+    let Some(registry) = crate::compat::provider_runtime::core_registry(py)? else {
+        return Ok(PyDict::new(py));
+    };
+    let config = serde_json::to_string(&registry.config)
+        .map_err(|err| PyValueError::new_err(err.to_string()))?;
+    Ok(py
+        .import("json")?
+        .call_method1("loads", (config,))?
+        .cast_into()?)
 }
 
 #[pyfunction]

@@ -74,10 +74,7 @@ fn run_scheduler_status(py: Python<'_>, database: OsString) -> PyResult<()> {
 }
 
 fn collect_local_dags(py: Python<'_>) -> PyResult<(Bound<'_, PyDict>, Bound<'_, PyDict>)> {
-    py.import("airflow.providers_manager")?
-        .getattr("ProvidersManager")?
-        .call0()?
-        .call_method0("initialize_providers_configuration")?;
+    super::provider_runtime::core_registry(py)?;
     let bag = py
         .import("airflow.dag_processing.dagbag")?
         .getattr("DagBag")?

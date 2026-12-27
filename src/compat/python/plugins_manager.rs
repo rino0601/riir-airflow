@@ -1,4 +1,4 @@
-use pyo3::exceptions::{PyAttributeError, PyException, PyImportError, PyOSError, PyValueError};
+use pyo3::exceptions::{PyAttributeError, PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyAny, PyDict, PyFrozenSet, PyList, PyModule, PySet, PyString, PyTuple, PyType};
@@ -121,41 +121,35 @@ fn source_key<'py>(plugin: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 }
 
 fn load_provider_plugins<'py>(
-    providers: &Bound<'py, PyModule>,
     shared: &Bound<'py, PyModule>,
     log: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyList>> {
-    let py = providers.py();
-    let manager = providers.getattr("ProvidersManager")?.call0()?;
-    manager.call_method0("initialize_providers_plugins")?;
+    let py = shared.py();
+    let plugins = PyList::empty(py);
+    let Some(registry) = crate::compat::provider_runtime::core_registry(py)? else {
+        return Ok(plugins);
+    };
     let import_string = py.import(MODULE_LOADING)?.getattr("import_string")?;
     let valid = shared.getattr("is_valid_plugin")?;
-    let plugins = PyList::empty(py);
-    for provider in manager.getattr("plugins")?.try_iter()? {
-        let provider = provider?;
-        let plugin_class = provider.getattr("plugin_class")?;
-        let loaded = (|| {
-            let plugin = import_string.call1((&plugin_class,))?;
-            if valid.call1((&plugin,))?.is_truthy()? {
-                plugins.append(plugin)?;
-            } else {
-                log.call_method1(
-                    "warning",
-                    ("Plugin %s is not a valid plugin", provider.getattr("name")?),
+    for (path, name, _) in &registry.plugins {
+        let plugin = match import_string.call1((path,)) {
+            Ok(plugin) if plugin.is_truthy()? => plugin,
+            Ok(_) => continue,
+            Err(error) if error.is_instance_of::<PyException>(py) => {
+                log_error(
+                    log,
+                    "Failed to load provider plugin %s",
+                    PyString::new(py, path).as_any(),
+                    &error,
                 )?;
+                continue;
             }
-            Ok::<_, PyErr>(())
-        })();
-        if let Err(error) = loaded {
-            if !error.is_instance_of::<PyImportError>(py) {
-                return Err(error);
-            }
-            log_error(
-                log,
-                "Failed to load provider plugin %s",
-                &plugin_class,
-                &error,
-            )?;
+            Err(error) => return Err(error),
+        };
+        if valid.call1((&plugin,))?.is_truthy()? {
+            plugins.append(plugin)?;
+        } else {
+            log.call_method1("warning", ("Plugin %s is not a valid plugin", name))?;
         }
     }
     Ok(plugins)
@@ -213,7 +207,6 @@ fn _get_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, PyDict
     }
 
     let log = logger(py)?;
-    let providers = py.import("airflow.providers_manager")?;
     let shared = py.import(SHARED)?;
     let plugins = PyList::empty(py);
     let errors = PyDict::new(py);
@@ -243,7 +236,10 @@ fn _get_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, PyDict
 
         let entrypoints = shared.call_method1(
             "_load_entrypoint_plugins",
-            (providers.getattr("provider_incompatibility_reason")?,),
+            (wrap_pyfunction!(
+                crate::compat::providers_discovery::incompatibility_reason,
+                py
+            )?,),
         )?;
         let entrypoints = entrypoints.cast::<PyTuple>()?;
         register_plugins(
@@ -256,7 +252,7 @@ fn _get_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, PyDict
         )?;
 
         if !settings.getattr("LAZY_LOAD_PROVIDERS")?.is_truthy()? {
-            let discovered = load_provider_plugins(&providers, &shared, &log)?;
+            let discovered = load_provider_plugins(&shared, &log)?;
             register_plugins(
                 discovered.as_any(),
                 &PyDict::new(py),

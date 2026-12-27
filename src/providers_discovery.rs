@@ -43,3 +43,32 @@ pub(crate) fn validate_package_name(
         Some(_) => Ok(()),
     }
 }
+
+// Airflow 3.4 checks base versions, including pre-releases, and exempts
+// source installs identified by PEP 610 local directory metadata.
+pub(crate) fn incompatibility_reason<E>(
+    name: &str,
+    version: impl FnOnce() -> Result<String, E>,
+    direct_url: impl FnOnce() -> Result<Option<String>, E>,
+    invalid: impl FnOnce(String) -> E,
+) -> Result<Option<String>, E> {
+    if name != "apache-airflow-providers-common-ai" {
+        return Ok(None);
+    }
+    let version = version()?;
+    let parsed = version
+        .parse::<pep440_rs::Version>()
+        .map_err(|e| invalid(e.to_string()))?;
+    if parsed.epoch() > 0 || parsed.release()[0] >= 1 {
+        return Ok(None);
+    }
+    if direct_url()?
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .is_some_and(|value| value.get("dir_info").is_some())
+    {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "Skipping incompatible provider {name} {version}; install {name}>=1.0.0 for this version of Airflow."
+    )))
+}

@@ -34,14 +34,26 @@ fn cached<'a, T>(
     })
 }
 
+// Core configuration may run during bootstrap, before DAG code extends
+// sys.path. SDK discovery must still see providers at its first lookup.
+pub(super) fn core_registry(py: Python<'_>) -> PyResult<Option<&'static Registry>> {
+    static CORE: PyOnceLock<Registry> = PyOnceLock::new();
+    cached(py, &CORE, &DISCOVERING, || {
+        let check = wrap_pyfunction!(super::providers_discovery::incompatibility_reason, py)?;
+        discover_registry(py, Some(check.as_any()))
+    })
+}
+
 fn registry(py: Python<'_>) -> PyResult<Option<&'static Registry>> {
     static REGISTRY: PyOnceLock<Registry> = PyOnceLock::new();
-    cached(py, &REGISTRY, &DISCOVERING, || {
-        let validator = provider_runtime::validator().map_err(PyValueError::new_err)?;
-        Ok(Registry::new(super::providers_discovery::runtime_metadata(
-            py, &validator,
-        )?))
-    })
+    cached(py, &REGISTRY, &DISCOVERING, || discover_registry(py, None))
+}
+
+fn discover_registry(py: Python<'_>, check: Option<&Bound<'_, PyAny>>) -> PyResult<Registry> {
+    let validator = provider_runtime::validator().map_err(PyValueError::new_err)?;
+    Ok(Registry::new(super::providers_discovery::runtime_metadata(
+        py, &validator, check,
+    )?))
 }
 
 fn load<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyAny>> {

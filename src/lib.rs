@@ -1,5 +1,6 @@
 mod cli;
 mod compat;
+mod configuration;
 mod dag_graph;
 mod dag_test;
 mod executor;

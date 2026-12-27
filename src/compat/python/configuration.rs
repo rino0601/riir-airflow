@@ -1,8 +1,9 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
 use crate::configuration::{
-    Aliases, DefaultLayer, Defaults, Metadata, Method, Names, PostgresUpgrade, Source, Sources,
-    env_name, minimum_sqlite_version, parse_boolean, parse_env_name, parse_list, validation_rules,
+    Aliases, DefaultLayer, Defaults, IniOutput, Metadata, Method, Names, PostgresUpgrade, Source,
+    Sources, env_name, minimum_sqlite_version, parse_boolean, parse_env_name, parse_list,
+    validation_rules,
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -1951,78 +1952,61 @@ fn write(
         } else {
             None
         };
-        let emit = |line: String| file.call_method1("write", (line,)).map(|_| ());
-        let comment = |meta: &Bound<'_, PyAny>, name: &str| -> PyResult<()> {
-            if flag(meta, name)? {
-                for line in meta.get_item(name)?.str()?.to_string().lines() {
-                    emit(format!("# {line}\n"))?;
-                }
+        let ini = IniOutput {
+            section,
+            include_examples,
+            include_descriptions,
+            include_sources,
+            include_env_vars,
+            comment_out_everything,
+            hide_sensitive,
+            extra_spacing,
+            only_defaults,
+            show_values,
+            emit: |line: String| file.call_method1("write", (line,)).map(|_| ()),
+        };
+        let metadata = |meta: &Bound<'_, PyAny>, name: &str| -> PyResult<Option<String>> {
+            flag(meta, name)?
+                .then(|| Ok(meta.get_item(name)?.str()?.to_string()))
+                .transpose()
+        };
+        let text = |value: Bound<'_, PyAny>| -> PyResult<Option<String>> {
+            if value.is_none() {
+                Ok(None)
+            } else {
+                Ok(Some(value.str()?.to_string()))
             }
-            Ok(())
         };
         for s in get_sections_including_defaults(parser)? {
-            if section.is_some_and(|section| section != s) {
+            if !ini.includes(&s) {
                 continue;
             }
             let meta = desc.call_method1("get", (&s, PyDict::new(py)))?;
-            if include_descriptions {
-                comment(&meta, "description")?;
-            }
-            emit(format!("[{s}]\n"))?;
+            ini.header(&s, || metadata(&meta, "description"))?;
             let opts = meta.call_method1("get", ("options", PyDict::new(py)))?;
             for key in get_options_including_defaults(parser, &s)? {
                 let entry = opts.call_method1("get", (&key, PyDict::new(py)))?;
-                if include_descriptions {
-                    comment(&entry, "description")?;
-                }
-                if include_examples {
-                    comment(&entry, "example")?;
-                }
-                if include_env_vars {
-                    emit(format!("# Variable: {}\n", env_name(&s, &key, None)))?;
-                }
-                if let Some(sources) = &sources
-                    && let Some(section) = sources.get_item(&s)?
-                    && section.contains(&key)?
-                {
-                    emit(format!(
-                        "# Source: {}\n",
-                        section.get_item(&key)?.get_item(1)?
-                    ))?;
-                }
-                let value = if !show_values {
-                    py.None().into_bound(py)
-                } else if hide_sensitive && is_sensitive_option(parser, &s, &key)? {
-                    "< hidden >".into_pyobject(py)?.into_any()
-                } else if only_defaults {
-                    get_default_value(parser, &s, &key, None, true, None)?
-                } else {
-                    let options = PyDict::new(py);
-                    options.set_item("raw", true)?;
-                    options.set_item("fallback", py.None())?;
-                    parser.call_method("get", (&s, &key), Some(&options))?
-                };
-                let prefix = if comment_out_everything || value.is_none() {
-                    "# "
-                } else {
-                    ""
-                };
-                let text = if value.is_none() {
-                    String::new()
-                } else {
-                    value.str()?.to_string().replace(
-                        '\n',
-                        if comment_out_everything {
-                            "\n# "
-                        } else {
-                            "\n    "
-                        },
-                    )
-                };
-                emit(format!("{prefix}{key} = {text}\n"))?;
-                if extra_spacing {
-                    emit("\n".into())?;
-                }
+                ini.option(
+                    (&s, &key),
+                    |name| metadata(&entry, name),
+                    || {
+                        if let Some(sources) = &sources
+                            && let Some(section) = sources.get_item(&s)?
+                            && section.contains(&key)?
+                        {
+                            return Ok(Some(section.get_item(&key)?.get_item(1)?.to_string()));
+                        }
+                        Ok(None)
+                    },
+                    || is_sensitive_option(parser, &s, &key),
+                    || text(get_default_value(parser, &s, &key, None, true, None)?),
+                    || {
+                        let options = PyDict::new(py);
+                        options.set_item("raw", true)?;
+                        options.set_item("fallback", py.None())?;
+                        text(parser.call_method("get", (&s, &key), Some(&options))?)
+                    },
+                )?;
             }
         }
         Ok(())

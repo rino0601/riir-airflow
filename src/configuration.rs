@@ -522,3 +522,95 @@ impl<'a> PostgresUpgrade<'a> {
         format!("postgresql+{driver}://{}", self.0)
     }
 }
+
+/// Emit one write at a time. A failed write must stop subsequent lookups.
+pub(crate) struct IniOutput<'a, F> {
+    pub section: Option<&'a str>,
+    pub include_examples: bool,
+    pub include_descriptions: bool,
+    pub include_sources: bool,
+    pub include_env_vars: bool,
+    pub comment_out_everything: bool,
+    pub hide_sensitive: bool,
+    pub extra_spacing: bool,
+    pub only_defaults: bool,
+    pub show_values: bool,
+    pub emit: F,
+}
+
+impl<E, F: Fn(String) -> Result<(), E>> IniOutput<'_, F> {
+    pub fn includes(&self, section: &str) -> bool {
+        self.section.is_none_or(|selected| selected == section)
+    }
+
+    fn comment(&self, text: Option<String>) -> Result<(), E> {
+        if let Some(text) = text {
+            for line in text.lines() {
+                (self.emit)(format!("# {line}\n"))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn header(
+        &self,
+        section: &str,
+        description: impl FnOnce() -> Result<Option<String>, E>,
+    ) -> Result<(), E> {
+        if self.include_descriptions {
+            self.comment(description()?)?;
+        }
+        (self.emit)(format!("[{section}]\n"))
+    }
+
+    pub fn option(
+        &self,
+        name: (&str, &str),
+        metadata: impl Fn(&str) -> Result<Option<String>, E>,
+        source: impl FnOnce() -> Result<Option<String>, E>,
+        sensitive: impl FnOnce() -> Result<bool, E>,
+        default: impl FnOnce() -> Result<Option<String>, E>,
+        current: impl FnOnce() -> Result<Option<String>, E>,
+    ) -> Result<(), E> {
+        if self.include_descriptions {
+            self.comment(metadata("description")?)?;
+        }
+        let (section, key) = name;
+        if self.include_examples {
+            self.comment(metadata("example")?)?;
+        }
+        if self.include_env_vars {
+            (self.emit)(format!("# Variable: {}\n", env_name(section, key, None)))?;
+        }
+        if self.include_sources
+            && let Some(source) = source()?
+        {
+            (self.emit)(format!("# Source: {source}\n"))?;
+        }
+        let value = if !self.show_values {
+            None
+        } else if self.hide_sensitive && sensitive()? {
+            Some("< hidden >".to_owned())
+        } else if self.only_defaults {
+            default()?
+        } else {
+            current()?
+        };
+        let prefix = if self.comment_out_everything || value.is_none() {
+            "# "
+        } else {
+            ""
+        };
+        let continuation = if self.comment_out_everything {
+            "\n# "
+        } else {
+            "\n    "
+        };
+        let text = value.unwrap_or_default().replace('\n', continuation);
+        (self.emit)(format!("{prefix}{key} = {text}\n"))?;
+        if self.extra_spacing {
+            (self.emit)("\n".into())?;
+        }
+        Ok(())
+    }
+}

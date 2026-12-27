@@ -214,6 +214,55 @@ impl Section<'_> {
     }
 }
 
+pub(crate) struct DictOutput {
+    display_source: bool,
+    display_sensitive: bool,
+    raw: bool,
+}
+
+pub(crate) enum DictValue {
+    Original,
+    Mask(&'static str),
+    Escape(&'static str, &'static str),
+}
+
+impl DictOutput {
+    pub fn new(
+        sources: &Sources,
+        display_source: bool,
+        display_sensitive: bool,
+        raw: bool,
+    ) -> Result<Self, &'static str> {
+        if !display_sensitive && !(sources.env && sources.commands && sources.secrets) {
+            return Err(
+                "If display_sensitive is false, then include_env, include_cmds, include_secret must all be set as True",
+            );
+        }
+        Ok(Self {
+            display_source,
+            display_sensitive,
+            raw,
+        })
+    }
+
+    pub fn present<'a, E>(
+        &self,
+        source: &'a str,
+        sensitive: impl FnOnce() -> Result<bool, E>,
+        truthy: impl FnOnce() -> Result<bool, E>,
+        is_string: impl FnOnce() -> bool,
+    ) -> Result<(DictValue, Option<&'a str>), E> {
+        let value = if !self.display_sensitive && sensitive()? && truthy()? {
+            DictValue::Mask("< hidden >")
+        } else if self.raw && is_string() {
+            DictValue::Escape("%", "%%")
+        } else {
+            DictValue::Original
+        };
+        Ok((value, self.display_source.then_some(source)))
+    }
+}
+
 pub(crate) struct Sources {
     pub env: bool,
     pub commands: bool,

@@ -352,3 +352,72 @@ assert other.getint("core","killed_task_cleanup_time") == 5
         timeout=120,
         check=True,
     )
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["stock", "riir"])
+def test_configuration_renames(tmp_path, native):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env.update(AIRFLOW_HOME=str(tmp_path))
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import os
+import sys
+import warnings
+
+native = sys.argv[1] == "riir"
+if native:
+    from riir_airflow import _bootstrap
+    _bootstrap.activate()
+
+from airflow.configuration import conf
+
+conf.deprecated_sections = {"current": ("legacy", "3.0")}
+conf.deprecated_options = {
+    ("another", "option"): ("legacy", "probe", "3.0"),
+    ("current", "probe"): ("other", "old", "3.0"),
+    ("new", "key"): ("old", "key", "3.0"),
+}
+conf.inversed_deprecated_sections = {"legacy": "current"}
+conf.inversed_deprecated_options = {
+    ("legacy", "probe"): ("another", "option"),
+    ("old", "key"): ("new", "key"),
+}
+
+def check(section, key, expected, category=None, **kwargs):
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        assert conf.get(section, key, fallback="fallback", **kwargs) == expected
+        if native:
+            assert [w.category for w in caught] == ([category] if category else []), caught
+
+check("OLD", "KEY", "fallback", FutureWarning)
+check("new", "key", "fallback")
+os.environ["AIRFLOW__OLD__KEY"] = "previous"
+check("old", "key", "previous", FutureWarning)
+check("new", "key", "previous", FutureWarning)
+check("new", "key", "previous", suppress_warnings=True)
+check("new", "key", "fallback", lookup_from_deprecated=False)
+os.environ["AIRFLOW__NEW__KEY"] = "current"
+check("new", "key", "current")
+check("old", "key", "current", FutureWarning)
+os.environ["AIRFLOW__ANOTHER__OPTION"] = "wrong"
+os.environ["AIRFLOW__OTHER__OLD"] = "wrong"
+os.environ["AIRFLOW__LEGACY__PROBE"] = "section"
+check("current", "probe", "section", FutureWarning)
+os.environ["AIRFLOW__CURRENT__PROBE"] = "winner"
+check("legacy", "probe", "winner", FutureWarning)
+# An unusable lower-priority alias must never be decoded.
+conf.inversed_deprecated_options[("legacy", "probe")] = ()
+conf.deprecated_options[("current", "probe")] = ()
+check("legacy", "probe", "winner", FutureWarning)
+check("current", "probe", "winner")
+""",
+            "riir" if native else "stock",
+        ],
+        env=env,
+        timeout=120,
+        check=True,
+    )

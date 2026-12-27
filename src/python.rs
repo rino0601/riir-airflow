@@ -33,6 +33,10 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::compat::python::api_fastapi::auth::install(m)?;
     m.add_function(wrap_pyfunction!(_run_test_tasks, m)?)?;
     m.add_function(wrap_pyfunction!(_queue_inline_task, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        crate::compat::local_dags::_collect_bundle,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(_sqlite_path, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(cli_entry, m)?)?;

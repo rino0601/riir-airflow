@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import sys
+import warnings
 from contextlib import ExitStack
 from datetime import datetime
 from datetime import timezone as dt_timezone
@@ -12,15 +14,23 @@ from unittest.mock import patch
 
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.manager import DagBundlesManager
-from airflow.dag_processing.dagbag import BundleDagBag, sync_bag_to_db
+from airflow.dag_processing.collection import update_dag_parsing_results_in_db
+from airflow.dag_processing.importer_routing import get_claiming_importer
 from airflow.executors.base_executor import ExecutorLoader
 from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import BundleInfo, ExecuteTask, TaskInstanceDTO
 from airflow.models.dagrun import DagRun, get_or_create_dagrun
+from airflow.models.dagwarning import DagWarning, DagWarningType
+from airflow.models.pool import Pool
 from airflow.sdk import timezone
 from airflow.sdk.definitions._internal.types import NOTSET
+from airflow.sdk.exceptions import TaskGroupCycleDeprecationWarning
 from airflow.serialization.encoders import coerce_to_core_timetable
-from airflow.serialization.serialized_objects import DagSerialization
+from airflow.serialization.serialized_objects import (
+    DagSerialization,
+    LazyDeserializedDAG,
+)
+from airflow.utils.file import find_enclosing_file
 from airflow.utils.session import create_session
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -38,6 +48,74 @@ def _database_path() -> Path:
     return _lowlevel._sqlite_path(conf.get("database", "sql_alchemy_conn"), "DAG.test")
 
 
+def _check_bundle_dag(dag, team):
+    if team:
+        for task in dag.tasks:
+            if task.pool == Pool.DEFAULT_POOL_NAME:
+                task.pool = Pool.get_default_team_pool_name(team)
+
+    with warnings.catch_warnings(record=True) as captured:
+        warnings.simplefilter("always", TaskGroupCycleDeprecationWarning)
+        dag.check_cycle()
+    cycle = None
+    for warning in captured:
+        if issubclass(warning.category, TaskGroupCycleDeprecationWarning):
+            cycle = str(warning.message)
+        warnings.warn_explicit(
+            warning.message,
+            warning.category,
+            warning.filename,
+            warning.lineno,
+            source=warning.source,
+        )
+    return cycle
+
+
+def _sync_bundle(bundle, scan):
+    name, root = bundle.name, bundle.path
+
+    def relative_path(file):
+        return str(file.relative_to(root) if file.is_relative_to(root) else file)
+
+    errors = {}
+    parsed = set()
+    definitions = set(scan["parsed"])
+    for path in definitions.union(scan["errors"]):
+        relative = relative_path(Path(path))
+        if get_claiming_importer(root / relative, name) is not None:
+            continue
+        key = (name, relative)
+        parsed.add(key)
+        if path in scan["errors"]:
+            errors[key] = scan["errors"][path]
+        if path in definitions and (archive := find_enclosing_file(root / relative)):
+            parsed.add((name, relative_path(archive)))
+
+    notices = set()
+    for dag_id, dag in scan["dags"].items():
+        if (cycle := scan["cycles"][dag_id]) is not None:
+            notices.add(DagWarning(dag_id, DagWarningType.TASK_GROUP_CYCLE, cycle))
+        for warning in scan["warnings"].get(dag.fileloc, ()):
+            try:
+                notices.add(DagWarning(dag_id, warning.warning_type, warning.message))
+            except ValueError:
+                # Python warning categories are not persisted as importer warnings.
+                continue
+
+    with create_session() as session:
+        update_dag_parsing_results_in_db(
+            name,
+            bundle.version,
+            [LazyDeserializedDAG.from_dag(dag) for dag in scan["dags"].values()],
+            errors,
+            None,
+            notices,
+            session=session,
+            files_parsed=parsed,
+            dag_source_codes=scan["sources"],
+        )
+
+
 def _create_run(dag, session, run_after, logical_date, run_conf):
     dag.validate()
     serialized = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
@@ -47,11 +125,18 @@ def _create_run(dag, session, run_after, logical_date, run_conf):
     for bundle in manager.get_all_dag_bundles():
         if not bundle.is_initialized:
             bundle.initialize()
-        bag = BundleDagBag(
-            dag_folder=bundle.path, bundle_path=bundle.path, bundle_name=bundle.name
+        if str(bundle.path) not in sys.path:
+            sys.path.append(str(bundle.path))
+        team = (
+            manager._bundle_config[bundle.name].team_name
+            if conf.getboolean("core", "multi_team")
+            else None
         )
-        if dag.dag_id in bag.dag_ids:
-            sync_bag_to_db(bag, bundle.name, bundle.version)
+        scan = _lowlevel._collect_bundle(
+            bundle.name, bundle.path, _check_bundle_dag, team
+        )
+        if dag.dag_id in scan["dags"]:
+            _sync_bundle(bundle, scan)
             break
     else:
         raise ValueError(f"No configured bundle contains {dag.dag_id}")

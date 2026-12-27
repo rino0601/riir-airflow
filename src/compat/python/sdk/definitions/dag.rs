@@ -1260,43 +1260,17 @@ fn check_cycle(dag: Obj<'_>) -> PyResult<()> {
     if groups.len()? > 1 {
         let kw = PyDict::new(py);
         kw.set_item("group_dict", &groups)?;
-        let mut cycles = vec![];
+        let mut cycles = crate::dag_graph::GroupCycleReport::default();
         for g in groups.call_method0("values")?.try_iter()? {
             for cycle in g?
                 .call_method("_find_dependency_cycles", (), Some(&kw))?
                 .try_iter()?
             {
-                let members = cycle?.extract::<Vec<String>>()?;
-                let n = members.len();
-                if n > 5 {
-                    cycles.push(format!("{} and {} more", members[..5].join(", "), n - 5))
-                } else if n > 1 {
-                    cycles.push(format!(
-                        "{} and {}",
-                        members[..n - 1].join(", "),
-                        members[n - 1]
-                    ))
-                }
+                cycles.record(&cycle?.extract::<Vec<String>>()?);
             }
         }
-        if !cycles.is_empty() {
-            let extra = cycles.len().saturating_sub(10);
-            cycles.truncate(10);
-            let note = if extra > 0 {
-                format!(
-                    " ({extra} more cycle{} not listed)",
-                    if extra > 1 { "s" } else { "" }
-                )
-            } else {
-                String::new()
-            };
-            let message = format!(
-                "Dag '{}': {} depend on each other in a cycle{note}. Cyclic TaskGroup \
-                 dependencies are deprecated and will fail Dag parsing in Airflow 3.5. See \
-                 \"Cyclic TaskGroup dependencies\" in the docs.",
-                dag.getattr("dag_id")?,
-                cycles.join("; ")
-            );
+        if let Some(summary) = cycles.summary() {
+            let message = format!("Dag '{}': {summary}", dag.getattr("dag_id")?);
             let category = attr(
                 py,
                 "airflow.sdk.exceptions",

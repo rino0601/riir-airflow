@@ -721,24 +721,33 @@ impl Aliases<PyErr> for ParserAliases<'_> {
     }
 
     fn previous_section(&self, section: &str) -> PyResult<Option<String>> {
-        if !self.sections.contains(section)? {
-            return Ok(None);
-        }
-        Ok(Some(
-            self.sections.get_item(section)?.get_item(0)?.extract()?,
-        ))
+        previous_section(&self.sections, section)
     }
 
     fn previous_option(&self, pair: (&str, &str)) -> PyResult<Option<(String, String)>> {
-        if !self.options.contains(pair)? {
-            return Ok(None);
-        }
-        let alias = self.options.get_item(pair)?;
-        Ok(Some((
-            alias.get_item(0)?.extract()?,
-            alias.get_item(1)?.extract()?,
-        )))
+        previous_option(&self.options, pair)
     }
+}
+
+fn previous_section(mapping: &Bound<'_, PyAny>, section: &str) -> PyResult<Option<String>> {
+    if !mapping.contains(section)? {
+        return Ok(None);
+    }
+    Ok(Some(mapping.get_item(section)?.get_item(0)?.extract()?))
+}
+
+fn previous_option(
+    mapping: &Bound<'_, PyAny>,
+    pair: (&str, &str),
+) -> PyResult<Option<(String, String)>> {
+    if !mapping.contains(pair)? {
+        return Ok(None);
+    }
+    let alias = mapping.get_item(pair)?;
+    Ok(Some((
+        alias.get_item(0)?.extract()?,
+        alias.get_item(1)?.extract()?,
+    )))
 }
 
 #[pyfunction(signature = (parser, section, key, suppress_warnings=false, lookup_from_deprecated=true, _extra_stacklevel=0, team_name=None, **kwargs))]
@@ -1183,56 +1192,30 @@ fn configuration_description<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<
 fn sensitive_config_values(
     parser: &Bound<'_, PyAny>,
 ) -> PyResult<std::collections::HashSet<(String, String)>> {
-    let mut result = std::collections::HashSet::new();
+    let mut sensitive = crate::configuration::SensitiveOptions::default();
     for (section, meta) in parser
         .getattr("configuration_description")?
         .cast::<PyDict>()?
         .iter()
     {
         for (key, option) in meta.get_item("options")?.cast::<PyDict>()?.iter() {
-            if flag(&option, "sensitive")? {
-                result.insert((
-                    section.extract::<String>()?.to_lowercase(),
-                    key.extract::<String>()?.to_lowercase(),
-                ));
-            }
+            sensitive.record(flag(&option, "sensitive")?, || -> PyResult<_> {
+                Ok((section.extract()?, key.extract()?))
+            })?;
         }
     }
     let aliases = parser.getattr("deprecated_options")?;
     let sections = parser.getattr("deprecated_sections")?;
-    for (s, k) in result.clone() {
-        if aliases.contains((&s, &k))? {
-            let old = aliases.get_item((&s, &k))?;
-            result.insert((old.get_item(0)?.extract()?, old.get_item(1)?.extract()?));
-        }
-        if sections.contains(&s)? {
-            result.insert((sections.get_item(&s)?.get_item(0)?.extract()?, k));
-        }
-    }
-    Ok(result)
+    sensitive.with_aliases(
+        |pair| previous_option(&aliases, pair),
+        |section| previous_section(&sections, section),
+    )
 }
 
 #[pyfunction]
 fn is_sensitive_option(parser: &Bound<'_, PyAny>, section: &str, key: &str) -> PyResult<bool> {
     let sensitive = parser.getattr("sensitive_config_values")?;
-    let s = section.to_lowercase();
-    let k = key.to_lowercase();
-    let name = format!("{s}__{k}");
-    let (s, k) = name
-        .rsplit_once("___")
-        .and_then(|(_, tail)| tail.split_once("__"))
-        .unwrap_or((&s, &k));
-    let base = s.rsplit('=').next().unwrap_or(s);
-    if (base == "secrets" && k.starts_with("backend_kwarg__"))
-        || (base == "workers" && k.starts_with("secrets_backend_kwarg__"))
-    {
-        return Ok(true);
-    }
-    let plain = k
-        .strip_suffix("_cmd")
-        .or_else(|| k.strip_suffix("_secret"))
-        .unwrap_or(k);
-    Ok(sensitive.contains((base, k))? || sensitive.contains((base, plain))?)
+    crate::configuration::is_sensitive_option(section, key, |pair| sensitive.contains(pair))
 }
 
 #[pyfunction]

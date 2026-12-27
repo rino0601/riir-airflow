@@ -1,6 +1,6 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
-use crate::configuration::{Aliases, Method, Names, Source, Sources};
+use crate::configuration::{Aliases, DefaultLayer, Defaults, Method, Names, Source, Sources};
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -1187,10 +1187,7 @@ fn provider_defaults<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyA
 fn configuration_description<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = parser.py();
     let core = parser.getattr("_configuration_description")?;
-    if !parser
-        .getattr("_use_providers_configuration")?
-        .is_truthy()?
-    {
+    if !defaults(parser)?.providers {
         return Ok(core);
     }
     let copy = py.import("copy")?.getattr("deepcopy")?;
@@ -1475,45 +1472,42 @@ fn get_default_value<'py>(
     let py = parser.py();
     let options = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
     options.set_item("fallback", py.None())?;
-    let mut value = fallback
+    let fallback = fallback
         .cloned()
         .unwrap_or_else(|| py.None().into_bound(py));
-    for (name, _) in layers(parser)? {
-        let v = parser
+    let value = defaults(parser)?.lookup(fallback, |layer| -> PyResult<_> {
+        let (name, _) = binding(layer);
+        let value = parser
             .getattr(name)?
             .call_method("get", (section, key), Some(&options))?;
-        if !v.is_none() {
-            value = v;
-            break;
-        }
-    }
+        Ok((!value.is_none()).then_some(value))
+    })?;
     if raw && value.is_instance_of::<pyo3::types::PyString>() {
         return value.call_method1("replace", ("%", "%%"));
     }
     Ok(value)
 }
-fn layers(parser: &Bound<'_, PyAny>) -> PyResult<&'static [(&'static str, &'static str)]> {
-    const LAYERS: &[(&str, &str)] = &[
-        ("_default_values", "default"),
-        (
+
+fn defaults(parser: &Bound<'_, PyAny>) -> PyResult<Defaults> {
+    Ok(Defaults {
+        providers: parser
+            .getattr("_use_providers_configuration")?
+            .is_truthy()?,
+    })
+}
+
+fn binding(layer: DefaultLayer) -> (&'static str, &'static str) {
+    match layer {
+        DefaultLayer::Core => ("_default_values", "default"),
+        DefaultLayer::ProviderMetadata => (
             "_provider_metadata_config_fallback_default_values",
             "provider-metadata-fallback-defaults",
         ),
-        (
+        DefaultLayer::ProviderFile => (
             "_provider_cfg_config_fallback_default_values",
             "provider-cfg-fallback-defaults",
         ),
-    ];
-    Ok(
-        if parser
-            .getattr("_use_providers_configuration")?
-            .is_truthy()?
-        {
-            LAYERS
-        } else {
-            &LAYERS[..1]
-        },
-    )
+    }
 }
 
 #[pyfunction(signature=(parser,section,option,lookup_from_deprecated=true,**kwargs))]
@@ -1813,18 +1807,16 @@ fn suppress_future_warnings(parser: Py<PyAny>) -> ConfigScope {
 
 #[pyfunction]
 fn get_sections_including_defaults(parser: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
-    let mut names = parser
+    let names = parser
         .getattr("configuration_description")?
         .call_method0("keys")?
         .try_iter()?
         .map(|v| v?.extract::<String>())
         .collect::<PyResult<Vec<_>>>()?;
-    for s in parser.call_method0("sections")?.extract::<Vec<String>>()? {
-        if !names.contains(&s) {
-            names.push(s)
-        }
-    }
-    Ok(names)
+    Ok(Defaults::including_explicit(
+        names,
+        parser.call_method0("sections")?.extract()?,
+    ))
 }
 
 #[pyfunction]
@@ -1843,14 +1835,10 @@ fn get_options_including_defaults(
         .call_method1("has_section", (section,))?
         .is_truthy()?
     {
-        for k in parser
-            .call_method1("options", (section,))?
-            .extract::<Vec<String>>()?
-        {
-            if !keys.contains(&k) {
-                keys.push(k)
-            }
-        }
+        return Ok(Defaults::including_explicit(
+            keys,
+            parser.call_method1("options", (section,))?.extract()?,
+        ));
     }
     Ok(keys)
 }
@@ -1867,9 +1855,10 @@ fn getsection<'py>(
         .unwrap_or_else(|| section.to_string());
     let mut keys = Vec::new();
     let mut found = false;
-    for source in layers(parser)?
-        .iter()
-        .map(|(attr, _)| parser.getattr(*attr))
+    for source in defaults(parser)?
+        .priority()
+        .map(binding)
+        .map(|(attr, _)| parser.getattr(attr))
         .chain(std::iter::once(Ok(parser.clone())))
     {
         let source = source?;
@@ -1960,10 +1949,10 @@ fn as_dict<'py>(
             opts.set_item(k, v)
         }
     };
-    for layer in layers(parser)?
-        .iter()
-        .rev()
-        .map(|(attr, label)| parser.getattr(*attr).map(|v| (v, *label)))
+    for layer in defaults(parser)?
+        .overlay_order()
+        .map(binding)
+        .map(|(attr, label)| parser.getattr(attr).map(|v| (v, label)))
         .chain(std::iter::once(Ok((parser.clone(), "airflow.cfg"))))
     {
         let (cfg, label) = layer?;

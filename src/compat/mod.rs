@@ -5,6 +5,7 @@ pub(crate) mod cli;
 pub(crate) mod datamodels;
 mod logging;
 pub(crate) mod process_title;
+mod provider_runtime;
 mod providers_discovery;
 pub(crate) mod python;
 pub(crate) mod registration;

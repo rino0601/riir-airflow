@@ -16,6 +16,8 @@ if sys.argv[1] != "airflow":
 import airflow.decorators as legacy
 import airflow.decorators.base as legacy_base
 from airflow.providers.common.compat import sdk
+from airflow.providers.standard.decorators.bash import bash_task
+from airflow.providers.standard.decorators.python import python_task
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import (
@@ -41,7 +43,6 @@ from airflow.sdk.definitions.decorators.setup_teardown import (
 )
 from airflow.sdk.definitions.decorators.task_group import task_group as group
 from airflow.sdk.exceptions import AirflowException, DuplicateTaskIdFound, NodeNotFound
-from airflow.sdk.providers_manager_runtime import ProvidersManagerTaskRuntime
 
 assert context_wrapper is ContextWrapper
 
@@ -197,9 +198,9 @@ assert decorators.task is task and isinstance(task, TaskDecoratorCollection)
 assert decorators.result is result
 assert task.run_if is TaskDecoratorCollection.run_if is run_if
 assert task.skip_if is TaskDecoratorCollection.skip_if is skip_if
-registered = ProvidersManagerTaskRuntime().taskflow_decorators
-assert task.python is registered["python"]
-assert TaskDecoratorCollection().bash is registered["bash"]
+
+assert task.python is python_task
+assert TaskDecoratorCollection().bash is bash_task
 with pytest.raises(
     AttributeError, match="TaskDecoratorCollection has no attribute '__missing__'"
 ):

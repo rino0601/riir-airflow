@@ -2,7 +2,7 @@ use crate::compat::async_support::{
     AsyncMethods, AsyncStep, Operation, OperationCall, await_step, continue_with_result, later,
     run_async, run_sync,
 };
-use pyo3::exceptions::{PyException, PyImportError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyIterator, PyList, PySet, PyString, PyType};
@@ -494,11 +494,7 @@ fn as_json<'py>(slf: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     py.import("json")?.call_method1("dumps", (fields,))
 }
 
-fn unknown_hook(
-    slf: &Bound<'_, PyAny>,
-    conn_type: &Bound<'_, PyAny>,
-    hooks: &Bound<'_, PyAny>,
-) -> PyResult<PyErr> {
+fn unknown_hook(slf: &Bound<'_, PyAny>, conn_type: &Bound<'_, PyAny>) -> PyResult<PyErr> {
     let message = if conn_type.is_truthy()? {
         let conn_type = conn_type.str()?;
         let conn_type = conn_type.to_str()?;
@@ -509,7 +505,9 @@ fn unknown_hook(
         } else {
             conn_type.replace('_', "-")
         };
-        if alternative != conn_type && !hooks.call_method1("get", (&alternative,))?.is_none() {
+        if alternative != conn_type
+            && crate::compat::provider_runtime::hook(slf.py(), &alternative)?.is_some()
+        {
             let alternative = PyString::new(slf.py(), &alternative);
             message.push_str(&format!(
                 ", but a hook is registered for {}. ",
@@ -543,35 +541,15 @@ fn get_hook<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = slf.py();
     let conn_type = slf.getattr("conn_type")?;
-    let hooks = py
-        .import("airflow.sdk.providers_manager_runtime")?
-        .call_method0("ProvidersManagerTaskRuntime")?
-        .getattr("hooks")?;
-    let hook = hooks.call_method1("get", (&conn_type, py.None()))?;
-    if hook.is_none() {
-        return Err(unknown_hook(slf, &conn_type, &hooks)?);
-    }
-    let name = hook.getattr("hook_class_name")?;
-    let class = match py
-        .import("airflow.sdk._shared.module_loading")?
-        .call_method1("import_string", (&name,))
-    {
-        Err(error) if error.is_instance_of::<PyImportError>(py) => {
-            logger(py)?.call_method1(
-                "error",
-                (
-                    "Could not import %s when discovering %s %s",
-                    name,
-                    hook.getattr("hook_name")?,
-                    hook.getattr("package_name")?,
-                ),
-            )?;
-            return Err(error);
-        }
-        result => result?,
+    let Some(class) = crate::compat::provider_runtime::hook(
+        py,
+        conn_type.extract::<Option<&str>>()?.unwrap_or_default(),
+    )?
+    else {
+        return Err(unknown_hook(slf, &conn_type)?);
     };
     let params = PyDict::new(py);
-    let id_key = hook.getattr("connection_id_attribute_name")?;
+    let id_key = class.getattr("conn_name_attr")?;
     params.set_item(&id_key, slf.getattr("conn_id")?)?;
     if let Some(extra) = hook_params {
         if !extra.hasattr("keys")? {

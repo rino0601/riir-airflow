@@ -63,13 +63,47 @@ fn discover_all_providers_from_packages(
     provider_schema_validator: &Bound<'_, PyAny>,
     incompatibility_reason: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<()> {
-    let py = module.py();
-    let log = py
-        .import("logging")?
-        .call_method1("getLogger", (module.name()?,))?;
-    // Read only the installed schema from the manager's validator.
     let validator =
         super::schema::provider_validator(&provider_schema_validator.getattr("schema")?)?;
+    discover(
+        module.py(),
+        &validator,
+        incompatibility_reason,
+        Target::Manager {
+            module,
+            provider_dict,
+        },
+    )
+}
+
+type Metadata = std::collections::BTreeMap<String, serde_json::Value>;
+
+pub(super) fn runtime_metadata(
+    py: Python<'_>,
+    validator: &crate::schema::Validator,
+) -> PyResult<Metadata> {
+    let mut providers = Metadata::new();
+    discover(py, validator, None, Target::Runtime(&mut providers))?;
+    Ok(providers)
+}
+
+enum Target<'a, 'py> {
+    Manager {
+        module: &'a Bound<'py, PyModule>,
+        provider_dict: &'a Bound<'py, PyDict>,
+    },
+    Runtime(&'a mut Metadata),
+}
+
+fn discover(
+    py: Python<'_>,
+    validator: &crate::schema::Validator,
+    incompatibility_reason: Option<&Bound<'_, PyAny>>,
+    mut target: Target<'_, '_>,
+) -> PyResult<()> {
+    let log = py
+        .import("logging")?
+        .call_method1("getLogger", ("airflow.providers_discovery",))?;
     let filter = PyDict::new(py);
     filter.set_item("group", "apache_airflow_provider")?;
     // Keep distribution order, including duplicate installations on sys.path.
@@ -103,10 +137,13 @@ fn discover_all_providers_from_packages(
                 continue;
             }
             let name = normalize_distribution_name(metadata.get_item("name")?.extract()?);
-            if provider_dict.contains(&name)? {
+            if match &target {
+                Target::Manager { provider_dict, .. } => provider_dict.contains(&name)?,
+                Target::Runtime(providers) => providers.contains_key(&name),
+            } {
                 continue;
             }
-            let version = dist.getattr("version")?;
+
             if let Some(check) = incompatibility_reason {
                 let reason = check.call1((&dist,))?;
                 if reason.is_truthy()? {
@@ -115,23 +152,26 @@ fn discover_all_providers_from_packages(
                 }
             }
             let info = entry.call_method0("load")?.call0()?;
-            let violation = match super::schema::provider_violation(&validator, &info) {
+            let data = match super::schema::provider_metadata(validator, &info) {
                 Ok(result) => result,
                 Err(err)
                     if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py)
                         || err.is_instance_of::<PyValueError>(py) =>
                 {
-                    Some(err.to_string())
+                    Err(err.to_string())
                 }
                 Err(err) => return Err(err),
             };
-            if let Some(err) = violation {
-                log.call_method1(
-                    "warning",
-                    ("Skipping provider %s with invalid metadata: %s", &name, err),
-                )?;
-                continue;
-            }
+            let data = match data {
+                Ok(data) => data,
+                Err(err) => {
+                    log.call_method1(
+                        "warning",
+                        ("Skipping provider %s with invalid metadata: %s", &name, err),
+                    )?;
+                    continue;
+                }
+            };
             let declared = info.call_method1("get", ("package-name",))?;
             match providers_discovery::validate_package_name(&name, declared.extract()?) {
                 Ok(()) => {}
@@ -148,13 +188,23 @@ fn discover_all_providers_from_packages(
                     )));
                 }
             }
-            info.set_item("documentation-url", documentation_url(&metadata)?)?;
-            // Loading an external provider can itself trigger registration.
-            if !provider_dict.contains(&name)? {
-                provider_dict.set_item(
-                    name,
-                    module.getattr("ProviderInfo")?.call1((version, info))?,
-                )?;
+            match &mut target {
+                Target::Runtime(providers) => {
+                    providers.insert(name, data);
+                }
+                Target::Manager {
+                    module,
+                    provider_dict,
+                } => {
+                    info.set_item("documentation-url", documentation_url(&metadata)?)?;
+                    // Loading an external provider can itself trigger registration.
+                    if !provider_dict.contains(&name)? {
+                        let record = module
+                            .getattr("ProviderInfo")?
+                            .call1((dist.getattr("version")?, info))?;
+                        provider_dict.set_item(name, record)?;
+                    }
+                }
             }
         }
     }

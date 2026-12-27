@@ -102,11 +102,15 @@ pub(super) fn param_violation(
     Ok(violation(&validator, &instance))
 }
 
-pub(super) fn provider_violation(
+pub(super) fn provider_metadata(
     validator: &Validator,
     value: &Bound<'_, PyAny>,
-) -> PyResult<Option<String>> {
-    Ok(violation(validator, &Conversion::default().json(value)?))
+) -> PyResult<Result<Value, String>> {
+    let instance = Conversion::default().json(value)?;
+    Ok(match violation(validator, &instance) {
+        Some(message) => Err(message),
+        None => Ok(instance),
+    })
 }
 
 fn violation(validator: &Validator, instance: &Value) -> Option<String> {

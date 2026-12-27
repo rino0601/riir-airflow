@@ -1783,72 +1783,49 @@ fn getsection<'py>(
     team_name: Option<&str>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let py = parser.py();
-    let name = team_name
-        .map(|t| format!("{t}={section}"))
-        .unwrap_or_else(|| section.to_string());
-    let mut keys = Vec::new();
-    let mut found = false;
-    for source in defaults(parser)?
-        .priority()
-        .map(binding)
-        .map(|(attr, _)| parser.getattr(attr))
-        .chain(std::iter::once(Ok(parser.clone())))
-    {
-        let source = source?;
-        if source.call_method1("has_section", (&name,))?.is_truthy()? {
-            found = true;
-            keys.extend(
-                source
-                    .call_method1("options", (&name,))?
-                    .extract::<Vec<String>>()?,
-            );
+    let options = defaults(parser)?.section(section, team_name, |layer, name| {
+        let source = match layer {
+            Some(layer) => parser.getattr(binding(layer).0)?,
+            None => parser.clone(),
+        };
+        if source.call_method1("has_section", (name,))?.is_truthy()? {
+            source.call_method1("options", (name,))?.extract().map(Some)
+        } else {
+            Ok(None)
         }
-    }
-    let prefix = env_name(section, "", team_name);
+    })?;
     let env = py.import("os")?.getattr("environ")?;
-    for var in env.try_iter()? {
-        if let Some(key) = var?.extract::<String>()?.strip_prefix(&prefix) {
-            let key = key.to_lowercase();
-            keys.push(key);
-        }
-    }
-    if !found && keys.is_empty() {
+    let Some(options) = options.with_environment(env.try_iter()?.map(|var| var?.extract()))? else {
         return Ok(None);
-    }
+    };
     let opts = PyDict::new(py);
     opts.set_item("team_name", team_name)?;
     let result = PyDict::new(py);
     let types = py.import("builtins")?;
-    for key in keys {
-        let key = if let Some(plain) = key
-            .strip_suffix("_cmd")
-            .or_else(|| key.strip_suffix("_secret"))
-            && parser
+    options.visit(
+        |key| {
+            parser
                 .getattr("sensitive_config_values")?
-                .contains((section, plain))?
-            && (team_name.is_none() || env.contains(env_name(section, &key, team_name))?)
-        {
-            plain.to_owned()
-        } else {
-            key
-        };
-        if result.contains(&key)? {
-            continue;
-        }
-        let v = parser.call_method("get", (section, &key), Some(&opts))?;
-        if let Ok(n) = types
-            .call_method1("int", (&v,))
-            .or_else(|_| types.call_method1("float", (&v,)))
-        {
-            result.set_item(key, n)?;
-        } else {
-            match v.extract::<String>()?.to_lowercase().as_str() {
-                "t" | "true" => result.set_item(key, true)?,
-                "f" | "false" => result.set_item(key, false)?,
-                _ => result.set_item(key, v)?,
+                .contains((section, key))
+        },
+        |name| env.contains(name),
+        |key| {
+            let v = parser.call_method("get", (section, key), Some(&opts))?;
+            if let Ok(n) = types
+                .call_method1("int", (&v,))
+                .or_else(|_| types.call_method1("float", (&v,)))
+            {
+                result.set_item(key, n)?;
+            } else {
+                match v.extract::<String>()?.to_lowercase().as_str() {
+                    "t" | "true" => result.set_item(key, true)?,
+                    "f" | "false" => result.set_item(key, false)?,
+                    _ => result.set_item(key, v)?,
+                }
             }
-        }
-    }
+            Ok(())
+        },
+    )?;
     Ok(Some(result))
 }
 

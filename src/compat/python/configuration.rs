@@ -1,5 +1,6 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
+use crate::configuration::{Method, Source, Sources};
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -761,11 +762,10 @@ fn get<'py>(
         secrets: true,
     };
     if let Some((value, _, renamed)) = sources.lookup(
-        parser,
         (&section, &key),
         previous,
         team.as_deref(),
-        &options,
+        |source, key, team| read_source(parser, &options, source, key, team),
     )? {
         if renamed
             && warn
@@ -1363,153 +1363,100 @@ fn warn_rename(
     Ok(())
 }
 
-// Both live reads and exports stop at the first configured source. An
-// overridden command or secret must not be evaluated for its side effects.
-struct Sources {
-    env: bool,
-    commands: bool,
-    secrets: bool,
-}
-impl Sources {
-    fn lookup<'py>(
-        &self,
-        parser: &Bound<'py, PyAny>,
-        current: (&str, &str),
-        previous: Option<(&str, &str)>,
-        team: Option<&str>,
-        options: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<(Bound<'py, PyAny>, &'static str, bool)>> {
-        for (source, enabled) in [
-            (
-                Source::Env {
-                    commands: self.commands,
-                    secrets: self.secrets,
-                },
-                self.env,
-            ),
-            (Source::File, true),
-            (Source::Command, self.commands),
-            (Source::Secret, self.secrets),
-        ] {
-            if !enabled {
-                continue;
-            }
-            for (s, k) in std::iter::once(current).chain(previous) {
-                if let Some((value, label)) = source.lookup(parser, s, k, team, options)? {
-                    return Ok(Some((value, label, previous == Some((s, k)))));
-                }
-            }
-        }
-        Ok(None)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum Source {
-    Env { commands: bool, secrets: bool },
-    File,
-    Command,
-    Secret,
-}
-impl Source {
-    fn lookup<'py>(
-        self,
-        parser: &Bound<'py, PyAny>,
-        s: &str,
-        k: &str,
-        team: Option<&str>,
-        options: &Bound<'py, PyDict>,
-    ) -> PyResult<Option<(Bound<'py, PyAny>, &'static str)>> {
-        let py = parser.py();
-        let env = py.import("os")?.getattr("environ")?;
+fn read_source<'py>(
+    parser: &Bound<'py, PyAny>,
+    options: &Bound<'py, PyDict>,
+    source: Source,
+    (s, k): (&str, &str),
+    team: Option<&str>,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let py = parser.py();
+    let file = |section: &str,
+                key: &str,
+                kwargs: Option<&Bound<'py, PyDict>>|
+     -> PyResult<Option<Bound<'py, PyAny>>> {
         let base = base_parser(py)?;
-        let name = env_name(s, k, team);
-        let file = |section: &str,
-                    key: &str,
-                    kwargs: Option<&Bound<'py, PyDict>>|
-         -> PyResult<Option<Bound<'py, PyAny>>> {
-            if !base
-                .call_method1("has_option", (parser, section, key))?
-                .is_truthy()?
-            {
-                return Ok(None);
-            }
-            Ok(Some(base.call_method(
-                "get",
-                (parser, section, key),
-                kwargs,
-            )?))
-        };
-        match self {
-            Self::Env { .. } if env.contains(&name)? => {
-                return Ok(Some((expand(env.get_item(&name)?)?, "env var")));
-            }
-            Self::Command | Self::Secret if team.is_some() => return Ok(None),
-            Self::File => {
-                let section = team.map(|t| format!("{t}={s}"));
-                return file(section.as_deref().unwrap_or(s), k, Some(options))?
-                    .map(|v| Ok((expand(v)?, "airflow.cfg")))
-                    .transpose();
-            }
-            _ => (),
+        if !base
+            .call_method1("has_option", (parser, section, key))?
+            .is_truthy()?
+        {
+            return Ok(None);
         }
-        for suffix in ["cmd", "secret"] {
-            let value = match self {
-                Self::Env { commands, secrets } => {
-                    if (suffix == "cmd" && !commands) || (suffix == "secret" && !secrets) {
-                        continue;
-                    }
-                    env.call_method1("get", (format!("{name}_{}", suffix.to_uppercase()),))?
+        Ok(Some(base.call_method(
+            "get",
+            (parser, section, key),
+            kwargs,
+        )?))
+    };
+
+    let (method, value) = match source {
+        Source::Env(method) => {
+            let env = py.import("os")?.getattr("environ")?;
+            let name = env_name(s, k, team);
+            let suffix = match method {
+                Method::Direct => {
+                    return if env.contains(&name)? {
+                        Ok(Some(expand(env.get_item(name)?)?))
+                    } else {
+                        Ok(None)
+                    };
                 }
-                Self::Command if suffix == "cmd" => match file(s, &format!("{k}_cmd"), None)? {
-                    Some(v) => v,
-                    None => continue,
-                },
-                Self::Secret if suffix == "secret" => {
-                    match file(s, &format!("{k}_secret"), None)? {
-                        Some(v) => v,
-                        None => continue,
-                    }
-                }
-                _ => continue,
+                Method::Command => "CMD",
+                Method::Secret => "SECRET",
             };
-            if value.is_none()
-                || !parser
-                    .getattr("sensitive_config_values")?
-                    .contains((s, k))?
-            {
-                continue;
-            }
-            if suffix == "cmd" {
-                let args = py.import("shlex")?.call_method1("split", (value,))?;
-                let output = py
-                    .import("subprocess")?
-                    .call_method1("check_output", (args,))
-                    .map_err(|e| {
-                        config_error(py, format!("Cannot execute command for [{s}] {k}"))
-                            .unwrap_or(e)
-                    })?;
-                return Ok(Some((
-                    output.call_method1("decode", ("utf-8", "ignore"))?,
-                    "cmd",
-                )));
-            }
-            let client = backend(parser, false)?;
-            if !client.is_none() {
-                let secret = client.call_method1("get_config", (value,)).map_err(|e| {
-                    config_error(
-                        py,
-                        "Cannot retrieve config from alternative secrets backend".into(),
-                    )
-                    .unwrap_or(e)
-                })?;
-                if !secret.is_none() {
-                    return Ok(Some((secret, "secret")));
-                }
-            }
+            (
+                method,
+                env.call_method1("get", (format!("{name}_{suffix}"),))?,
+            )
         }
-        Ok(None)
+        Source::File(method) => {
+            let suffix = match method {
+                Method::Direct => {
+                    let section = team.map(|t| format!("{t}={s}"));
+                    return file(section.as_deref().unwrap_or(s), k, Some(options))?
+                        .map(expand)
+                        .transpose();
+                }
+                Method::Command => "cmd",
+                Method::Secret => "secret",
+            };
+            let Some(value) = file(s, &format!("{k}_{suffix}"), None)? else {
+                return Ok(None);
+            };
+            (method, value)
+        }
+    };
+    if value.is_none()
+        || !parser
+            .getattr("sensitive_config_values")?
+            .contains((s, k))?
+    {
+        return Ok(None);
     }
+    if matches!(method, Method::Command) {
+        let args = py.import("shlex")?.call_method1("split", (value,))?;
+        let output = py
+            .import("subprocess")?
+            .call_method1("check_output", (args,))
+            .map_err(|e| {
+                config_error(py, format!("Cannot execute command for [{s}] {k}")).unwrap_or(e)
+            })?;
+        return Ok(Some(output.call_method1("decode", ("utf-8", "ignore"))?));
+    }
+    let client = backend(parser, false)?;
+    if !client.is_none() {
+        let secret = client.call_method1("get_config", (value,)).map_err(|e| {
+            config_error(
+                py,
+                "Cannot retrieve config from alternative secrets backend".into(),
+            )
+            .unwrap_or(e)
+        })?;
+        if !secret.is_none() {
+            return Ok(Some(secret));
+        }
+    }
+    Ok(None)
 }
 
 #[pyfunction(signature=(parser,section,key,fallback=None,raw=false,**kwargs))]
@@ -2066,23 +2013,21 @@ fn as_dict<'py>(
         let mut resolve = std::collections::BTreeSet::new();
         for key in opts.cast::<PyDict>()?.keys().iter() {
             let key = key.extract::<String>()?;
-            let option = match key.rsplit_once('_') {
-                Some((option, "cmd")) if include_cmds => option,
-                Some((option, "secret")) if include_secret => option,
-                _ => continue,
-            };
-            // Only team environment variables support indirect lookups.
-            if sensitive.contains((section, option))?
-                && (team.is_none()
-                    || (include_env && env.contains(env_name(section, &key, team))?))
-            {
+            if let Some(option) = sources.export_option(
+                &key,
+                team,
+                |option| sensitive.contains((section, option)),
+                || env.contains(env_name(section, &key, team)),
+            )? {
                 resolve.insert(option.to_owned());
                 opts.del_item(key)?;
             }
         }
         for option in resolve {
             if let Some((value, label, _)) =
-                sources.lookup(parser, (section, &option), None, team, &options)?
+                sources.lookup((section, &option), None, team, |source, key, team| {
+                    read_source(parser, &options, source, key, team)
+                })?
             {
                 store(&name, &option, value, label)?;
             }

@@ -289,6 +289,17 @@ assert conf.getsection("probe", team_name="team_a") == {"value": 31}
 assert conf.getint("dag_processor","refresh_interval") == 8
 conf.set("dag_processor","refresh_interval","13")
 assert conf.getint("scheduler","dag_dir_list_interval") == 13
+import warnings
+os.environ["AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL"] = "17"
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always", FutureWarning)
+    assert conf.getint("dag_processor", "refresh_interval") == 17
+    assert sum(w.category is FutureWarning for w in caught) == 1
+    os.environ["AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL"] = "19"
+    assert conf.getint("dag_processor", "refresh_interval") == 19
+    assert sum(w.category is FutureWarning for w in caught) == 1
+del os.environ["AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL"]
+del os.environ["AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL"]
 assert get_custom_secret_backend(worker_mode=True).get_config("probe") == "from-backend"
 assert conf.get("core","fernet_key") == "from-backend"
 os.environ["AIRFLOW__CORE__FERNET_KEY_CMD"]="printf from-command"
@@ -317,6 +328,8 @@ conf.set("core", "fernet_key_cmd", "false")
 conf.set("core", "fernet_key_secret", "probe")
 def exported():
     return conf.as_dict(display_sensitive=True, display_source=True)["core"]["fernet_key"]
+assert conf.get("core", "fernet_key") == "from-env"
+assert conf.as_dict(display_sensitive=True, display_source=True, include_env=False, include_cmds=False)["core"]["fernet_key"] == ("from-backend", "secret")
 assert exported() == ("from-env", "env var")
 del os.environ["AIRFLOW__CORE__FERNET_KEY"]
 conf.set("core", "fernet_key", "direct")

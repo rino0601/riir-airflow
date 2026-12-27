@@ -15,6 +15,8 @@ pub(crate) fn validator() -> Result<Validator, String> {
 #[derive(Default)]
 pub(crate) struct Registry {
     pub decorators: HashMap<String, String>,
+    pub config: serde_json::Map<String, Value>,
+    pub plugins: std::collections::BTreeSet<(String, String, String)>,
     assets: Vec<Asset>,
     hooks: Vec<Hook>,
 }
@@ -53,6 +55,21 @@ impl Registry {
         let mut registry = Self::default();
         for (package, data) in providers {
             let permitted = |path: &&str| allowed(&package, path);
+            // Config collisions replace the whole section. PluginInfo identity
+            // includes the distribution, with class path determining load order.
+            if let Some(config) = data["config"].as_object() {
+                registry.config.extend(config.clone());
+            }
+            for item in entries(&data["plugins"]) {
+                if let (Some(path), Some(name)) = (
+                    item["plugin-class"].as_str().filter(permitted),
+                    item["name"].as_str(),
+                ) {
+                    registry
+                        .plugins
+                        .insert((path.into(), name.into(), package.clone()));
+                }
+            }
             for item in entries(&data["task-decorators"]) {
                 if let (Some(name), Some(path)) = (
                     item["name"].as_str(),

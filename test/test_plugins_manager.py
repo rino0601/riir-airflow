@@ -1,6 +1,7 @@
 import os
 import subprocess
 import sys
+from importlib.metadata import distribution
 from textwrap import dedent
 
 import pytest
@@ -291,3 +292,70 @@ def test_provider_declared_name_must_match_normalized_distribution(tmp_path, nat
         "ValueError: The package 'sample-provider' from packaging information "
         "sample_provider do not match. Please make sure they are aligned"
     ), result.stderr
+
+
+def test_local_dags_and_plugins_without_core_provider_manager(tmp_path):
+    package = tmp_path / "airflow"
+    package.mkdir()
+    # Airflow extends its package path across all site directories.
+    site = distribution("apache-airflow-core").locate_file("airflow").parent
+    for child in site.iterdir():
+        if child.name not in ("airflow", "__pycache__"):
+            (tmp_path / child.name).symlink_to(child)
+    for child in (site / "airflow").iterdir():
+        if child.name != "__pycache__":
+            (package / child.name).symlink_to(child)
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    (dags / "probe.py").write_text(
+        dedent("""
+        from airflow import plugins_manager
+        from airflow.configuration import AirflowConfigParser
+        from airflow.sdk import DAG
+
+        plugins_manager.ensure_plugins_loaded()
+        method = AirflowConfigParser().get_from_provider_metadata_config_fallback_defaults(
+            "standard", "venv_install_method"
+        )
+        dag = DAG(f"provider_{method}", schedule=None)
+        """)
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            dedent("""
+            import sys
+            from importlib.util import find_spec
+            from pathlib import Path
+            from riir_airflow import _bootstrap
+            from riir_airflow.__main__ import cli_app
+
+            # Upstream DagBag imports the bundle manager during startup.
+            _bootstrap.activate()
+            import airflow.dag_processing.dagbag
+            Path("airflow/providers_manager.py").unlink()
+            sys.modules.pop("airflow.providers_manager")
+            cli_app()
+            assert find_spec("airflow.providers_manager") is None
+            """),
+            "dags",
+            "list",
+        ],
+        cwd=tmp_path,
+        env=os.environ
+        | {
+            "PYTHONPATH": str(tmp_path),
+            "AIRFLOW__CORE__DAGS_FOLDER": str(dags),
+            "AIRFLOW_HOME": str(tmp_path),
+            "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
+            "AIRFLOW__CORE__LAZY_DISCOVER_PROVIDERS": "False",
+            "AIRFLOW__CORE__LAZY_LOAD_PLUGINS": "True",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "provider_auto" in result.stdout, result.stdout + result.stderr

@@ -278,6 +278,27 @@ assert conf.get_from_provider_cfg_config_fallback_defaults("kubernetes_executor"
 with conf.make_sure_configuration_loaded(with_providers=False):
     assert not conf.has_option("standard","venv_install_method")
 assert conf.has_option("standard","venv_install_method")
+from io import StringIO
+marker = object()
+with conf.make_sure_configuration_loaded(with_providers=False):
+    assert conf.get_default_value("standard", "venv_install_method", fallback=marker) is marker
+    assert conf.get_default_value("kubernetes_executor", "namespace", fallback=marker) is marker
+    assert "standard" not in conf.get_sections_including_defaults()
+    assert "kubernetes_executor" not in conf.as_dict()
+assert conf.get_default_value("standard", "venv_install_method", fallback=marker) == "auto"
+assert conf.get_default_value("kubernetes_executor", "namespace", fallback=marker) == "default"
+priority = AirflowConfigParser("[standard]\nvenv_install_method=\n[kubernetes_executor]\nnamespace=custom")
+assert priority.get_default_value("standard", "venv_install_method", fallback=marker) == ""
+assert priority.getsection("kubernetes_executor")["namespace"] == "custom"
+export = priority.as_dict(display_source=True)
+assert export["standard"]["venv_install_method"] == ("", "default")
+assert export["kubernetes_executor"]["namespace"] == ("custom", "default")
+priority.read_string("[kubernetes_executor]\nnamespace=explicit")
+assert priority.get_sections_including_defaults().count("kubernetes_executor") == 1
+assert priority.get_options_including_defaults("kubernetes_executor").count("namespace") == 1
+output = StringIO()
+priority.write(output, section="kubernetes_executor", only_defaults=True, show_values=True)
+assert output.getvalue().splitlines().count("namespace = custom") == 1
 assert conf.getint("core","parallelism",team_name="team_a") == 11
 os.environ["AIRFLOW__TEAM_A___CORE__PARALLELISM"]="23"
 assert conf.getsection("core",team_name="team_a")["parallelism"] == 23

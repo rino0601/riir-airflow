@@ -1,4 +1,54 @@
-//! Precedence of explicit Airflow configuration overrides.
+//! Precedence of Airflow configuration overrides and defaults.
+#[derive(Clone, Copy)]
+pub(crate) enum DefaultLayer {
+    Core,
+    ProviderMetadata,
+    ProviderFile,
+}
+
+pub(crate) struct Defaults {
+    pub providers: bool,
+}
+
+impl Defaults {
+    pub fn priority(&self) -> impl DoubleEndedIterator<Item = DefaultLayer> {
+        use DefaultLayer::*;
+        std::iter::once(Core).chain(
+            self.providers
+                .then_some([ProviderMetadata, ProviderFile])
+                .into_iter()
+                .flatten(),
+        )
+    }
+
+    // Exports overwrite entries, so store the highest priority value last.
+    pub fn overlay_order(&self) -> impl Iterator<Item = DefaultLayer> {
+        self.priority().rev()
+    }
+
+    pub fn lookup<T, E>(
+        &self,
+        fallback: T,
+        mut read: impl FnMut(DefaultLayer) -> Result<Option<T>, E>,
+    ) -> Result<T, E> {
+        for layer in self.priority() {
+            if let Some(value) = read(layer)? {
+                return Ok(value);
+            }
+        }
+        Ok(fallback)
+    }
+
+    pub fn including_explicit(mut names: Vec<String>, explicit: Vec<String>) -> Vec<String> {
+        for name in explicit {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+}
+
 pub(crate) struct Sources {
     pub env: bool,
     pub commands: bool,

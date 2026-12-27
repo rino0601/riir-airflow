@@ -1,5 +1,8 @@
+import json
+import os
 import subprocess
 import sys
+from zipfile import ZipFile
 
 import pytest
 from riir_airflow.__main__ import cli_app
@@ -125,3 +128,116 @@ def test_cli_invalid_serve_mode(monkeypatch, capsys, mode):
     monkeypatch.setattr(sys, "argv", ["riir-airflow", "--mode", mode, "serve"])
     cli_app()
     assert capsys.readouterr().out == INVALID_MODE + "\n"
+
+
+def test_local_dag_collection(tmp_path):
+    folder = tmp_path / "dags"
+    folder.mkdir()
+
+    def run(command, status):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "riir_airflow",
+                "dags",
+                command,
+                "--output",
+                "json",
+            ],
+            cwd=tmp_path,
+            env={
+                **{k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")},
+                "AIRFLOW_HOME": str(tmp_path),
+                "AIRFLOW__CORE__DAGS_FOLDER": str(folder),
+                "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
+            },
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        assert result.returncode == status, result.stderr
+        if command == "list" and status:
+            assert "Failed to load all files" in result.stderr
+        return json.loads(result.stdout)
+
+    source = "from airflow.sdk import DAG\nprint('loading')\ndag = DAG('{}', schedule=None)\n"
+    plain = folder / "plain.py"
+    plain.write_text(source.format("plain"))
+    (folder / ".airflowignore").write_text("ignored.py\n")
+    (folder / "ignored.py").write_text(source.format("ignored"))
+    archive = folder / "archive.zip"
+    with ZipFile(archive, "w") as z:
+        z.writestr("nested/zipped.py", source.format("zipped"))
+    valid = [
+        {"dag_id": "plain", "fileloc": str(plain)},
+        {"dag_id": "zipped", "fileloc": str(archive / "nested/zipped.py")},
+    ]
+    assert run("list", 0) == valid
+    assert run("list-import-errors", 0) == []
+
+    (tmp_path / "airflow_local_settings.py").write_text(
+        """
+from airflow.exceptions import AirflowClusterPolicySkipDag, AirflowClusterPolicyViolation
+
+__all__ = ["dag_policy", "task_policy", "get_dagbag_import_timeout"]
+
+def get_dagbag_import_timeout(dag_file_path):
+    return "invalid" if str(dag_file_path).endswith("timeout.py") else 30
+
+def dag_policy(dag):
+    if dag.dag_id == "skip":
+        raise AirflowClusterPolicySkipDag()
+
+def task_policy(task):
+    if task.task_id == "forbidden":
+        raise AirflowClusterPolicyViolation("blocked")
+"""
+    )
+    (folder / "skip.py").write_text(source.format("skip"))
+    timeout = folder / "timeout.py"
+    timeout.write_text(source.format("timeout"))
+    rejected = folder / "rejected.py"
+    cycle = folder / "cycle.py"
+    operator = "from airflow.providers.standard.operators.empty import EmptyOperator\n"
+    rejected.write_text(
+        source.format("rejected")
+        + operator
+        + "EmptyOperator(task_id='forbidden', dag=dag)\n"
+    )
+    cycle.write_text(
+        source.format("cycle")
+        + operator
+        + """
+with dag:
+    a = EmptyOperator(task_id="a")
+    b = EmptyOperator(task_id="b")
+    a >> b >> a
+"""
+    )
+    duplicate = folder / "duplicate.py"
+    duplicate.write_text(source.format("plain"))
+    broken = folder / "broken.py"
+    broken.write_text("# airflow DAG\nraise ValueError('broken source')\n")
+    (folder / "invalid.zip").write_bytes(b"invalid")
+    rows = run("list", 1)
+    assert rows[1:] == valid[1:]
+    assert rows[0]["dag_id"] == "plain"
+    winner = rows[0]["fileloc"]
+    (loser,) = {str(plain), str(duplicate)} - {winner}
+    errors = {row["filepath"]: row["error"] for row in run("list-import-errors", 1)}
+    assert set(errors) == {
+        str(broken),
+        loser,
+        str(folder / "invalid.zip"),
+        str(cycle),
+        str(rejected),
+        str(timeout),
+    }
+    assert "AirflowConfigException" in errors[str(timeout)]
+    assert "AirflowDagCycleException" in errors[str(cycle)]
+    assert errors[str(rejected)] == "AirflowClusterPolicyViolation: blocked"
+    assert "ValueError: broken source" in errors[str(broken)]
+    assert errors[loser] == (
+        f"AirflowDagDuplicatedIdException: Ignoring DAG plain from {loser} - also found in {winner}"
+    )

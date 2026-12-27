@@ -73,39 +73,20 @@ fn run_scheduler_status(py: Python<'_>, database: OsString) -> PyResult<()> {
     }
 }
 
-fn collect_local_dags(py: Python<'_>) -> PyResult<(Bound<'_, PyDict>, Bound<'_, PyDict>)> {
-    super::provider_runtime::core_registry(py)?;
-    let bag = py
-        .import("airflow.dag_processing.dagbag")?
-        .getattr("DagBag")?
-        .call0()?;
-    Ok((
-        bag.getattr("dags")?.cast_into::<PyDict>()?,
-        bag.getattr("import_errors")?.cast_into::<PyDict>()?,
-    ))
-}
-
 fn run_dags(py: Python<'_>, import_errors: bool, output: &str) -> PyResult<()> {
     // DAG code can print during import. Keep those messages off the data stream.
     let sys = py.import("sys")?;
     let out = stdout(py)?;
     sys.setattr("stdout", stderr(py)?)?;
-    let result = collect_local_dags(py);
+    let result = super::local_dags::collect(py);
     sys.setattr("stdout", &out)?;
-    let (dags, errors) = result?;
-
-    let mut rows = Vec::new();
-    let source = if import_errors { &errors } else { &dags };
-    for (key, value) in source.iter() {
-        let key = key.extract::<String>()?;
-        let detail = if import_errors {
-            value.extract::<String>()?
-        } else {
-            value.getattr("fileloc")?.extract::<String>()?
-        };
-        rows.push((key, detail));
-    }
-    rows.sort_unstable();
+    let collection = result?;
+    let errors = &collection.errors;
+    let rows = if import_errors {
+        errors
+    } else {
+        &collection.dags
+    };
 
     let data = PyList::empty(py);
     for (key, detail) in rows {

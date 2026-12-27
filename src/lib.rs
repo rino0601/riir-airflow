@@ -5,6 +5,7 @@ mod dag_graph;
 mod dag_test;
 mod executor;
 mod http;
+mod local_dags;
 mod process_title;
 mod provider_runtime;
 mod providers_discovery;

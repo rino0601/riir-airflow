@@ -3,6 +3,7 @@ pub(crate) mod async_support;
 mod class;
 pub(crate) mod cli;
 pub(crate) mod datamodels;
+mod local_dags;
 mod logging;
 pub(crate) mod process_title;
 mod provider_runtime;

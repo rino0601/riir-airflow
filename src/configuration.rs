@@ -138,6 +138,29 @@ impl Defaults {
         Ok(fallback)
     }
 
+    pub fn section<'a, E>(
+        &self,
+        section: &'a str,
+        team: Option<&'a str>,
+        mut options: impl FnMut(Option<DefaultLayer>, &str) -> Result<Option<Vec<String>>, E>,
+    ) -> Result<Section<'a>, E> {
+        let name = team.map(|t| format!("{t}={section}"));
+        let mut keys = Vec::new();
+        let mut found = false;
+        for layer in self.priority().map(Some).chain([None]) {
+            if let Some(items) = options(layer, name.as_deref().unwrap_or(section))? {
+                found = true;
+                keys.extend(items);
+            }
+        }
+        Ok(Section {
+            section,
+            team,
+            keys,
+            found,
+        })
+    }
+
     pub fn including_explicit(mut names: Vec<String>, explicit: Vec<String>) -> Vec<String> {
         for name in explicit {
             if !names.contains(&name) {
@@ -145,6 +168,49 @@ impl Defaults {
             }
         }
         names
+    }
+}
+
+pub(crate) struct Section<'a> {
+    section: &'a str,
+    team: Option<&'a str>,
+    keys: Vec<String>,
+    found: bool,
+}
+
+impl Section<'_> {
+    pub fn with_environment<E>(
+        mut self,
+        variables: impl Iterator<Item = Result<String, E>>,
+    ) -> Result<Option<Self>, E> {
+        let prefix = env_name(self.section, "", self.team);
+        for var in variables {
+            if let Some(key) = var?.strip_prefix(&prefix) {
+                self.keys.push(key.to_lowercase());
+            }
+        }
+        Ok((self.found || !self.keys.is_empty()).then_some(self))
+    }
+
+    pub fn visit<E>(
+        &self,
+        sensitive: impl Fn(&str) -> Result<bool, E>,
+        in_env: impl Fn(String) -> Result<bool, E>,
+        mut read: impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        // Resolve aliases just before each read so callbacks see live settings.
+        let mut seen = HashSet::new();
+        for key in &self.keys {
+            let option = Sources::ALL
+                .export_option(key, self.team, &sensitive, || {
+                    in_env(env_name(self.section, key, self.team))
+                })?
+                .unwrap_or(key);
+            if seen.insert(option) {
+                read(option)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -181,6 +247,12 @@ impl Source {
 type Key<'a> = (&'a str, &'a str);
 
 impl Sources {
+    const ALL: Self = Self {
+        env: true,
+        commands: true,
+        secrets: true,
+    };
+
     pub fn export_option<'a, E>(
         &self,
         key: &'a str,
@@ -353,12 +425,7 @@ impl Names {
         read: impl FnMut(Source, Key<'_>, Option<&str>) -> Result<Option<T>, E>,
         notify: impl FnOnce(&OwnedKey, &OwnedKey) -> Result<(), E>,
     ) -> Result<Option<T>, E> {
-        let sources = Sources {
-            env: true,
-            commands: true,
-            secrets: true,
-        };
-        let result = sources.lookup(
+        let result = Sources::ALL.lookup(
             (&self.current.0, &self.current.1),
             self.previous
                 .as_ref()

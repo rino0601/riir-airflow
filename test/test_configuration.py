@@ -345,6 +345,18 @@ assert output.getvalue().splitlines().count("namespace = custom") == 1
 assert conf.getint("core","parallelism",team_name="team_a") == 11
 os.environ["AIRFLOW__TEAM_A___CORE__PARALLELISM"]="23"
 assert conf.getsection("core",team_name="team_a")["parallelism"] == 23
+sections = AirflowConfigParser("[empty]\n[ordered]\nfirst=1\nsecond=2")
+sections.read_string("[ordered]\nsecond=3.5\nflag_cmd=True\n[blue=core]\nfernet_key_cmd=literal")
+assert sections.getsection("empty") == {}
+assert sections.getsection("empty", team_name="blue") is None
+os.environ["AIRFLOW__ORDERED__FIRST"] = "42"
+os.environ["AIRFLOW__ORDERED__LAST"] = "text"
+assert list(sections.getsection("ordered").items()) == [
+    ("first", 42), ("second", 3.5), ("flag_cmd", True), ("last", "text")
+]
+assert sections.getsection("core", team_name="blue") == {"fernet_key_cmd": "literal"}
+os.environ["AIRFLOW__BLUE___CORE__FERNET_KEY_CMD"] = "printf resolved"
+assert sections.getsection("core", team_name="blue") == {"fernet_key": "resolved"}
 assert conf.getsection("probe") is None
 os.environ["AIRFLOW__PROBE__VALUE"]="23"
 os.environ["AIRFLOW__TEAM_A___PROBE__VALUE"]="31"
@@ -409,6 +421,7 @@ assert team["fernet_key"] == ("from-team", "env var")
 assert team["parallelism"] == ("23", "env var")
 del os.environ["AIRFLOW__TEAM_A___CORE__FERNET_KEY"]
 os.environ["AIRFLOW__TEAM_A___CORE__FERNET_KEY_SECRET"]="probe"
+assert conf.getsection("core", team_name="team_a") == {"parallelism": 23, "fernet_key": "from-backend"}
 assert conf.as_dict(display_sensitive=True)["team_a=core"]["fernet_key"] == "from-backend"
 assert conf.as_dict()["team_a=core"]["fernet_key"] == "< hidden >"
 del os.environ["AIRFLOW__CORE__FERNET_KEY_CMD"]

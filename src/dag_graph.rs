@@ -202,3 +202,51 @@ fn pass_order(deps: &[Vec<usize>], finish: Vec<usize>) -> Vec<usize> {
     order.sort_by_key(|&i| pass[i]);
     order
 }
+
+#[derive(Default)]
+pub(crate) struct GroupCycleReport {
+    listed: Vec<String>,
+    omitted: usize,
+}
+
+impl GroupCycleReport {
+    pub(crate) fn record(&mut self, members: &[String]) {
+        const MAX_CYCLES: usize = 10;
+        const MAX_MEMBERS: usize = 5;
+
+        if members.len() < 2 {
+            return;
+        }
+        if self.listed.len() == MAX_CYCLES {
+            self.omitted += 1;
+            return;
+        }
+        let n = members.len();
+        self.listed.push(if n > MAX_MEMBERS {
+            format!(
+                "{} and {} more",
+                members[..MAX_MEMBERS].join(", "),
+                n - MAX_MEMBERS
+            )
+        } else {
+            format!("{} and {}", members[..n - 1].join(", "), members[n - 1])
+        });
+    }
+
+    pub(crate) fn summary(&self) -> Option<String> {
+        if self.listed.is_empty() {
+            return None;
+        }
+        let note = match self.omitted {
+            0 => String::new(),
+            1 => " (1 more cycle not listed)".to_owned(),
+            n => format!(" ({n} more cycles not listed)"),
+        };
+        Some(format!(
+            "{} depend on each other in a cycle{note}. Cyclic TaskGroup \
+             dependencies are deprecated and will fail Dag parsing in Airflow 3.5. See \
+             \"Cyclic TaskGroup dependencies\" in the docs.",
+            self.listed.join("; ")
+        ))
+    }
+}

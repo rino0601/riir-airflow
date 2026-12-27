@@ -130,3 +130,28 @@ assert all(
         strict=True,
     )
 )
+
+# Acyclic task chains return to their starting group in the sibling graph.
+with DAG("many_cycles", schedule=None) as many_cycles:
+    for i in range(12):
+        with TaskGroup(f"g{i}"):
+            source = EmptyOperator(task_id="source")
+            sink = EmptyOperator(task_id="sink")
+        previous = source
+        for j in range({0: 6, 1: 4}.get(i, 1)):
+            step = EmptyOperator(task_id=f"step{i}_{j}")
+            previous >> step
+            previous = step
+        previous >> sink
+
+with pytest.warns(TaskGroupCycleDeprecationWarning) as caught:
+    many_cycles.check_cycle()
+assert [str(w.message) for w in caught] == [
+    "Dag 'many_cycles': g0, step0_0, step0_1, step0_2, step0_3 and 2 more; "
+    "g1, step1_0, step1_1, step1_2 and step1_3; "
+    "g2 and step2_0; g3 and step3_0; g4 and step4_0; g5 and step5_0; "
+    "g6 and step6_0; g7 and step7_0; g8 and step8_0; g9 and step9_0 "
+    "depend on each other in a cycle (2 more cycles not listed). Cyclic TaskGroup "
+    "dependencies are deprecated and will fail Dag parsing in Airflow 3.5. See "
+    '"Cyclic TaskGroup dependencies" in the docs.'
+]

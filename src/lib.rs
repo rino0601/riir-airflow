@@ -5,6 +5,7 @@ mod dag_test;
 mod executor;
 mod http;
 mod process_title;
+mod providers_discovery;
 mod python;
 mod scheduler;
 mod schema;

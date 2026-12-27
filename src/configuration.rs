@@ -53,7 +53,63 @@ pub(crate) struct Defaults {
     pub providers: bool,
 }
 
+/// Preserve opaque extension values while editing ordered metadata mappings.
+pub(crate) trait Metadata: Sized {
+    type Error;
+    fn deep_copy(&self) -> Result<Self, Self::Error>;
+    fn entries(&self) -> Result<Vec<(String, Self)>, Self::Error>;
+    fn contains_key(&self, key: &str) -> Result<bool, Self::Error>;
+    fn child(&self, key: &str) -> Result<Self, Self::Error>;
+    fn ensure_child(&self, key: &str) -> Result<Self, Self::Error>;
+    fn insert_child(&self, key: &str, value: Self) -> Result<(), Self::Error>;
+    fn set_default(&self, value: String) -> Result<(), Self::Error>;
+    fn mark_sensitive(&self) -> Result<(), Self::Error>;
+}
+
+pub(crate) type FileDefaults = Vec<(String, Vec<(String, String)>)>;
+
 impl Defaults {
+    pub fn description<M: Metadata>(
+        &self,
+        core: M,
+        provider_metadata: impl FnOnce() -> Result<M, M::Error>,
+        provider_file: impl FnOnce() -> Result<FileDefaults, M::Error>,
+    ) -> Result<M, M::Error> {
+        if !self.providers {
+            return Ok(core);
+        }
+        let result = core.deep_copy()?;
+        // Keep the first definition of each option intact, in source order.
+        for (section, metadata) in provider_metadata()?.entries()? {
+            if !result.contains_key(&section)? {
+                result.insert_child(&section, metadata.deep_copy()?)?;
+                continue;
+            }
+            let options = result.child(&section)?.ensure_child("options")?;
+            for (key, option) in metadata.child("options")?.entries()? {
+                if !options.contains_key(&key)? {
+                    options.insert_child(&key, option.deep_copy()?)?;
+                }
+            }
+        }
+        // File defaults fill absent fields even on existing options.
+        for (section, items) in provider_file()? {
+            let options = result.ensure_child(&section)?.ensure_child("options")?;
+            for (key, value) in items {
+                let option = options.ensure_child(&key)?;
+                if !option.contains_key("default")? {
+                    option.set_default(value)?;
+                }
+                if (key.ends_with("password") || key.ends_with("secret"))
+                    && !option.contains_key("sensitive")?
+                {
+                    option.mark_sensitive()?;
+                }
+            }
+        }
+        Ok(result)
+    }
+
     pub fn priority(&self) -> impl DoubleEndedIterator<Item = DefaultLayer> {
         use DefaultLayer::*;
         std::iter::once(Core).chain(

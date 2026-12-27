@@ -303,6 +303,33 @@ with conf.make_sure_configuration_loaded(with_providers=False):
     assert "kubernetes_executor" not in conf.as_dict()
 assert conf.get_default_value("standard", "venv_install_method", fallback=marker) == "auto"
 assert conf.get_default_value("kubernetes_executor", "namespace", fallback=marker) == "default"
+metadata = AirflowConfigParser()
+with metadata.make_sure_configuration_loaded(with_providers=False):
+    core = metadata.configuration_description
+    assert "standard" not in core and "opensearch" not in core
+merged = metadata.configuration_description
+assert list(merged)[:len(core)] == list(core)
+assert list(merged).index("standard") < list(merged).index("hive") < list(merged).index("celery")
+assert merged["opensearch"]["options"]["password"] == {"default": "", "sensitive": True}
+merged["standard"]["options"]["venv_install_method"]["default"] = "modified"
+with metadata.make_sure_configuration_loaded(with_providers=False):
+    assert metadata.configuration_description is core
+    core["standard"] = {"description": "custom", "options": {"first": {"example": []}}}
+    core["opensearch"] = {"options": {"password": {"default": None, "sensitive": False}}}
+merged = metadata.configuration_description
+assert merged["standard"]["description"] == "custom"
+options = merged["standard"]["options"]
+assert list(options) == ["first", "venv_install_method"]
+assert options["venv_install_method"]["default"] == "auto"
+options["first"]["example"].append(1)
+assert core["standard"]["options"] == {"first": {"example": []}}
+assert merged["opensearch"]["options"]["password"] == {"default": None, "sensitive": False}
+with metadata.make_sure_configuration_loaded(with_providers=False):
+    core["standard"]["options"]["venv_install_method"] = {"default": ""}
+    core["opensearch"]["options"]["password"] = {"sensitive": False}
+merged = metadata.configuration_description
+assert merged["standard"]["options"]["venv_install_method"] == {"default": ""}
+assert merged["opensearch"]["options"]["password"] == {"default": "", "sensitive": False}
 priority = AirflowConfigParser("[standard]\nvenv_install_method=\n[kubernetes_executor]\nnamespace=custom")
 assert priority.get_default_value("standard", "venv_install_method", fallback=marker) == ""
 assert priority.getsection("kubernetes_executor")["namespace"] == "custom"

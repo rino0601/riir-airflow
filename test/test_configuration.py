@@ -377,6 +377,60 @@ assert other.getint("core","parallelism") == 42
 assert other.get_default_value("core","dags_folder") == os.path.join(os.environ["AIRFLOW_HOME"],"dags")
 other.load_test_config()
 assert other.getint("core","killed_task_cleanup_time") == 5
+
+import sqlite3
+from unittest.mock import patch
+from airflow.exceptions import AirflowConfigException
+
+database = "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"
+legacy = "AIRFLOW__CORE__SQL_ALCHEMY_CONN"
+weight = "AIRFLOW__CORE__DEFAULT_TASK_WEIGHT_RULE"
+level = "AIRFLOW__LOGGING__LOGGING_LEVEL"
+executor = "AIRFLOW__CORE__EXECUTOR"
+os.environ.update({
+    database: "sqlite+pysqlite:///db",
+    weight: "invalid",
+    level: "debug",
+    executor: "SequentialExecutor",
+})
+
+def rejected(message):
+    try:
+        conf.validate()
+    except AirflowConfigException as exc:
+        assert str(exc) == message, str(exc)
+    else:
+        raise AssertionError(message)
+    assert os.environ[executor] == "SequentialExecutor"
+
+with patch.object(sqlite3, "sqlite_version_info", (3, 14, 9)):
+    rejected("error: SQLite C library too old (< 3.15.0).")
+with patch.object(sqlite3, "sqlite_version_info", (3, 15, 0)):
+    rejected("`[core] default_task_weight_rule` should not be 'invalid'. Possible values: absolute, downstream, upstream.")
+os.environ[weight] = ""
+rejected("`[logging] logging_level` should not be 'debug'. Possible values: CRITICAL, FATAL, ERROR, WARN, WARNING, INFO, DEBUG.")
+os.environ[level] = "DEBUG"
+suffix = "host/db?redirect=https://example.org"
+for scheme, spec, driver in [
+    ("postgres", None, "psycopg2"),
+    ("postgres+psycopg2", object(), "psycopg"),
+    ("postgresql", object(), "psycopg"),
+]:
+    original = f"{scheme}://{suffix}"
+    os.environ[database] = original
+    os.environ[legacy] = "old"
+    with patch("importlib.util.find_spec", return_value=spec):
+        assert conf.validate() is None
+    assert os.environ[executor] == "LocalExecutor"
+    assert os.environ[database] == f"postgresql+{driver}://{suffix}"
+    assert legacy not in os.environ
+    assert conf.upgraded_values["database", "sql_alchemy_conn"] == original
+for original in ["postgresql+psycopg2://host/db", "postgres:db"]:
+    os.environ[database] = original
+    os.environ[legacy] = "old"
+    conf.validate()
+    assert os.environ[database] == original
+    assert os.environ[legacy] == "old"
 """,
             str(site),
             str(isolated),

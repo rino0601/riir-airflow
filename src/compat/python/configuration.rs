@@ -1,6 +1,6 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
-use crate::configuration::{Method, Source, Sources};
+use crate::configuration::{Aliases, Method, Names, Source, Sources};
 use pyo3::{
     exceptions::PyValueError,
     prelude::*,
@@ -693,6 +693,51 @@ fn remove_option(
     Ok(())
 }
 
+struct ParserAliases<'py> {
+    inverse: Bound<'py, PyAny>,
+    options: Bound<'py, PyAny>,
+    old_sections: Bound<'py, PyAny>,
+    sections: Bound<'py, PyAny>,
+}
+
+impl Aliases<PyErr> for ParserAliases<'_> {
+    fn has_old_section(&self, section: &str) -> PyResult<bool> {
+        self.old_sections.contains(section)
+    }
+
+    fn has_old_option(&self, pair: (&str, &str)) -> PyResult<bool> {
+        self.inverse.contains(pair)
+    }
+
+    fn current_section(&self, section: &str) -> PyResult<String> {
+        self.old_sections.get_item(section)?.extract()
+    }
+
+    fn current_option(&self, pair: (&str, &str)) -> PyResult<(String, String)> {
+        self.inverse.get_item(pair)?.extract()
+    }
+
+    fn previous_section(&self, section: &str) -> PyResult<Option<String>> {
+        if !self.sections.contains(section)? {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.sections.get_item(section)?.get_item(0)?.extract()?,
+        ))
+    }
+
+    fn previous_option(&self, pair: (&str, &str)) -> PyResult<Option<(String, String)>> {
+        if !self.options.contains(pair)? {
+            return Ok(None);
+        }
+        let alias = self.options.get_item(pair)?;
+        Ok(Some((
+            alias.get_item(0)?.extract()?,
+            alias.get_item(1)?.extract()?,
+        )))
+    }
+}
+
 #[pyfunction(signature = (parser, section, key, suppress_warnings=false, lookup_from_deprecated=true, _extra_stacklevel=0, team_name=None, **kwargs))]
 #[allow(clippy::too_many_arguments)]
 fn get<'py>(
@@ -706,75 +751,34 @@ fn get<'py>(
     kwargs: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = parser.py();
-    let mut section = section.to_lowercase();
-    let mut key = key.to_lowercase();
-    let mut previous: Option<(String, String)> = None;
-    let mut warn =
-        !suppress_warnings && !parser.getattr("_suppress_future_warnings")?.is_truthy()?;
-    if lookup_from_deprecated {
-        let pair = (&section, &key);
-        let inverse = parser.getattr("inversed_deprecated_options")?;
-        let aliases = parser.getattr("deprecated_options")?;
-        let old_sections = parser.getattr("inversed_deprecated_sections")?;
-        let sections = parser.getattr("deprecated_sections")?;
-        if old_sections.contains(&section)? || inverse.contains(pair)? {
-            let (new_section, new_key) = if old_sections.contains(&section)? {
-                (
-                    old_sections.get_item(&section)?.extract::<String>()?,
-                    key.clone(),
-                )
-            } else {
-                inverse.get_item(pair)?.extract()?
-            };
-            if warn {
-                warn_rename(
-                    py,
-                    &section,
-                    &key,
-                    &new_section,
-                    &new_key,
-                    _extra_stacklevel,
-                )?;
-                warn = false;
-            }
-            previous = Some((section, key));
-            section = new_section;
-            key = new_key;
-        } else if sections.contains(&section)? {
-            previous = Some((
-                sections.get_item(&section)?.get_item(0)?.extract()?,
-                key.clone(),
-            ));
-        } else if aliases.contains(pair)? {
-            let alias = aliases.get_item(pair)?;
-            previous = Some((alias.get_item(0)?.extract()?, alias.get_item(1)?.extract()?));
-        }
-    }
-    let previous = previous.as_ref().map(|(s, k)| (s.as_str(), k.as_str()));
+    let warn = !suppress_warnings && !parser.getattr("_suppress_future_warnings")?.is_truthy()?;
+    let aliases = if lookup_from_deprecated {
+        Some(ParserAliases {
+            inverse: parser.getattr("inversed_deprecated_options")?,
+            options: parser.getattr("deprecated_options")?,
+            old_sections: parser.getattr("inversed_deprecated_sections")?,
+            sections: parser.getattr("deprecated_sections")?,
+        })
+    } else {
+        None
+    };
+    let notify = |old: &(String, String), new: &(String, String)| {
+        warn_rename(py, &old.0, &old.1, &new.0, &new.1, _extra_stacklevel)
+    };
+    let names = Names::resolve(section, key, aliases, warn, notify)?;
     let options = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
     let team = team_name
         .map(|v| v.extract::<String>())
         .transpose()?
         .filter(|s| !s.is_empty());
-    let sources = Sources {
-        env: true,
-        commands: true,
-        secrets: true,
-    };
-    if let Some((value, _, renamed)) = sources.lookup(
-        (&section, &key),
-        previous,
+    if let Some(value) = names.lookup(
         team.as_deref(),
         |source, key, team| read_source(parser, &options, source, key, team),
+        notify,
     )? {
-        if renamed
-            && warn
-            && let Some((s, k)) = previous
-        {
-            warn_rename(py, s, k, &section, &key, _extra_stacklevel)?;
-        }
         return Ok(value);
     }
+    let (section, key) = names.current;
     let missing = parser.getattr("_missing")?;
     // Raw defaults escape interpolated percent signs, unlike raw file reads.
     let raw = options.call_method1("pop", ("raw", false))?.is_truthy()?;

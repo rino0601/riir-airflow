@@ -76,3 +76,92 @@ impl Sources {
         Ok(None)
     }
 }
+
+type OwnedKey = (String, String);
+
+pub(crate) trait Aliases<E> {
+    fn has_old_section(&self, section: &str) -> Result<bool, E>;
+    fn has_old_option(&self, key: Key<'_>) -> Result<bool, E>;
+    fn current_section(&self, section: &str) -> Result<String, E>;
+    fn current_option(&self, key: Key<'_>) -> Result<OwnedKey, E>;
+    fn previous_section(&self, section: &str) -> Result<Option<String>, E>;
+    fn previous_option(&self, key: Key<'_>) -> Result<Option<OwnedKey>, E>;
+}
+
+pub(crate) struct Names {
+    pub current: OwnedKey,
+    previous: Option<OwnedKey>,
+    warn_on_selection: bool,
+}
+
+impl Names {
+    pub fn resolve<E>(
+        section: &str,
+        key: &str,
+        aliases: Option<impl Aliases<E>>,
+        warn: bool,
+        notify: impl FnOnce(&OwnedKey, &OwnedKey) -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let requested = (section.to_lowercase(), key.to_lowercase());
+        let (section, key) = &requested;
+        let pair = (section.as_str(), key.as_str());
+        let previous = if let Some(aliases) = aliases {
+            // Keep membership checks sequential: the mappings can be live.
+            if aliases.has_old_section(section)? || aliases.has_old_option(pair)? {
+                let current = if aliases.has_old_section(section)? {
+                    (aliases.current_section(section)?, key.clone())
+                } else {
+                    aliases.current_option(pair)?
+                };
+                if warn {
+                    notify(&requested, &current)?;
+                }
+                return Ok(Self {
+                    current,
+                    previous: Some(requested),
+                    warn_on_selection: false,
+                });
+            }
+            if let Some(old) = aliases.previous_section(section)? {
+                Some((old, key.clone()))
+            } else {
+                aliases.previous_option(pair)?
+            }
+        } else {
+            None
+        };
+        Ok(Self {
+            current: requested,
+            previous,
+            warn_on_selection: warn,
+        })
+    }
+
+    pub fn lookup<T, E>(
+        &self,
+        team: Option<&str>,
+        read: impl FnMut(Source, Key<'_>, Option<&str>) -> Result<Option<T>, E>,
+        notify: impl FnOnce(&OwnedKey, &OwnedKey) -> Result<(), E>,
+    ) -> Result<Option<T>, E> {
+        let sources = Sources {
+            env: true,
+            commands: true,
+            secrets: true,
+        };
+        let result = sources.lookup(
+            (&self.current.0, &self.current.1),
+            self.previous
+                .as_ref()
+                .map(|(s, k)| (s.as_str(), k.as_str())),
+            team,
+            read,
+        )?;
+        if self.warn_on_selection
+            && matches!(result, Some((_, _, true)))
+            && let Some(previous) = &self.previous
+        {
+            notify(previous, &self.current)?;
+        }
+        Ok(result.map(|(value, _, _)| value))
+    }
+}

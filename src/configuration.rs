@@ -1,6 +1,23 @@
-//! Airflow configuration names and precedence of overrides and defaults.
+//! Airflow configuration names, value parsing and precedence of overrides and defaults.
 
 const ENV_PREFIX: &str = "AIRFLOW__";
+
+pub(crate) fn parse_boolean(text: &str) -> Result<bool, String> {
+    let value = text.split_once('#').map_or(text, |(value, _)| value);
+    let normalized = value.trim().to_lowercase();
+    match normalized.as_str() {
+        "t" | "true" | "1" => Ok(true),
+        "f" | "false" | "0" => Ok(false),
+        _ => Err(normalized),
+    }
+}
+
+pub(crate) fn parse_list<'a>(text: &'a str, delimiter: &str) -> Vec<&'a str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split(delimiter).map(str::trim).collect()
+}
 
 pub(crate) fn env_name(section: &str, key: &str, team: Option<&str>) -> String {
     let prefix = team.map(|t| format!("{t}___")).unwrap_or_default();

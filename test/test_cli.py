@@ -130,7 +130,8 @@ def test_cli_invalid_serve_mode(monkeypatch, capsys, mode):
     assert capsys.readouterr().out == INVALID_MODE + "\n"
 
 
-def test_local_dag_collection(tmp_path):
+def test_local_dag_collection(tmp_path, isolated_airflow):
+    isolated_airflow("dag_processing/bundles/local.py")
     folder = tmp_path / "dags"
     folder.mkdir()
 

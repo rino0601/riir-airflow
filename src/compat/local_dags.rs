@@ -280,6 +280,38 @@ pub(crate) fn _collect_bundle<'py>(
     Ok(data)
 }
 
+#[pyfunction]
+fn local_noop() {}
+
+// External importers receive a BaseDagBundle, including its lifecycle and
+// metadata. Only the filesystem path and unversioned operations are local.
+fn local_bundle_factory<'py>(
+    py: Python<'py>,
+    name: &str,
+) -> PyResult<impl Fn(&std::path::Path) -> PyResult<Obj<'py>> + use<'py>> {
+    let base = py
+        .import("airflow.dag_processing.bundles.base")?
+        .getattr("BaseDagBundle")?;
+    let builtins = py.import("builtins")?;
+    let attrs = PyDict::new(py);
+    let path = py
+        .import("operator")?
+        .call_method1("attrgetter", ("_path",))?;
+    attrs.set_item("path", builtins.call_method1("property", (path,))?)?;
+    let noop = wrap_pyfunction!(local_noop, py)?;
+    attrs.set_item("refresh", &noop)?;
+    attrs.set_item("get_current_version", noop)?;
+    let class = builtins.call_method1("type", ("LocalDagBundle", (base,), attrs))?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("name", name)?;
+    let pathlib = py.import("pathlib")?;
+    Ok(move |folder: &std::path::Path| {
+        let bundle = class.call((), Some(&kwargs))?;
+        bundle.setattr("_path", pathlib.call_method1("Path", (folder,))?)?;
+        Ok(bundle)
+    })
+}
+
 fn scan_folder<'py>(
     py: Python<'py>,
     folder: &std::path::Path,
@@ -287,20 +319,14 @@ fn scan_folder<'py>(
 ) -> PyResult<LocalDags> {
     super::provider_runtime::core_registry(py)?;
     let mut scan = LocalDags::default();
-    let bundle_type = py
-        .import("airflow.dag_processing.bundles.local")?
-        .getattr("LocalDagBundle")?;
-    let kwargs = PyDict::new(py);
     let name = output.map(|out| out.name.as_str());
-    kwargs.set_item("name", name.unwrap_or("dags-folder"))?;
-    kwargs.set_item("path", folder)?;
-    let bundle = bundle_type.call((), Some(&kwargs))?;
+    let local = local_bundle_factory(py, name.unwrap_or("dags-folder"))?;
+    let bundle = local(folder)?;
     let root = bundle.getattr("path")?.extract::<PathBuf>()?;
     let Some(scope) = discovery_scope(&root) else {
         return Ok(scan);
     };
-    kwargs.set_item("path", scope)?;
-    let scoped = bundle_type.call((), Some(&kwargs))?;
+    let scoped = local(scope)?;
     let sdk = py.import("airflow.sdk.importers")?;
     let registry = sdk.call_method1("get_importer_registry", (name,))?;
     let error = sdk.getattr("DagImportError")?;

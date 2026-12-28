@@ -4,6 +4,7 @@ import subprocess
 import sys
 from collections.abc import Mapping
 from contextlib import closing
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -153,3 +154,20 @@ def standalone_runtime(tmp_path_factory):
     )
     assert result.stdout.strip() == "['riir-airflow']"
     return python, cli, env
+
+
+@pytest.fixture
+def isolated_airflow(tmp_path):
+    def without(relative_path):
+        package = Path(find_spec("airflow").origin).parent
+        overlay = tmp_path / "airflow"
+        for excluded in Path(relative_path).parts:
+            overlay.mkdir()
+            for entry in package.iterdir():
+                if entry.name not in (excluded, "__pycache__"):
+                    (overlay / entry.name).symlink_to(entry)
+            package /= excluded
+            overlay /= excluded
+        return package, overlay
+
+    return without

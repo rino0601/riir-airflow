@@ -1,6 +1,6 @@
 import sys
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -50,6 +50,22 @@ def identity(value):
 
 def increment(number):
     return number + 1
+
+
+undated = BaseOperator(task_id="undated")
+assert undated.start_date is None and undated.end_date is None
+dates = {
+    "start_date": datetime(2026, 1, 1, 12),
+    "end_date": datetime(2026, 1, 2, 12, tzinfo=timezone(timedelta(hours=-5))),
+}
+for dated in (
+    BaseOperator(task_id="dated", **dates),
+    PythonOperator.partial(
+        task_id="mapped_dates", python_callable=increment, **dates
+    ).expand(op_args=[[1]]),
+):
+    assert dated.start_date.isoformat() == "2026-01-01T03:00:00+00:00"
+    assert dated.end_date.isoformat() == "2026-01-02T17:00:00+00:00"
 
 
 with DAG(

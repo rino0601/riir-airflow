@@ -1,5 +1,6 @@
 use super::timetables::interval::delta_type;
 use crate::compat::definition_context as scope;
+use crate::compat::timezone::{register_default, utc_date};
 use crate::dag_test::{self, Backoff, Input, Runtime, Task};
 use pyo3::exceptions::{
     PyAttributeError, PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError,
@@ -94,18 +95,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "tasks",
         prop.call1((wrap_pyfunction!(tasks, m)?, wrap_pyfunction!(set_tasks, m)?))?,
     )?;
-    let pendulum = py.import("pendulum")?;
-    let zone = attr(py, "airflow.sdk.configuration", "conf")?
-        .call_method1("get_mandatory_value", ("core", "default_timezone"))
-        .and_then(|name| {
-            if name.eq("system")? {
-                pendulum.call_method0("local_timezone")
-            } else {
-                pendulum.call_method1("timezone", (name,))
-            }
-        })
-        .or_else(|_| pendulum.getattr("UTC"))?;
-    m.add("_default_timezone", zone)?;
+    register_default(m)?;
     let fields = fields(m)?;
     let excluded = [
         "last_loaded",
@@ -797,20 +787,6 @@ fn parse_date<'p>(date: Obj<'p>, zone: &Obj<'p>) -> PyResult<Obj<'p>> {
     date.py()
         .import("pendulum")?
         .call_method("parse", (date,), Some(&kw))
-}
-
-fn utc_date<'p>(date: Obj<'p>, default: &Obj<'p>) -> PyResult<Obj<'p>> {
-    if date.is_none() {
-        return Ok(date);
-    }
-    let pendulum = date.py().import("pendulum")?;
-    let aware = if date.getattr("tzinfo")?.is_none() {
-        pendulum.call_method1("instance", (date, default))?
-    } else {
-        date
-    };
-    let utc = aware.call_method1("astimezone", (pendulum.getattr("UTC")?,))?;
-    pendulum.call_method1("instance", (utc,))
 }
 
 #[pyfunction]

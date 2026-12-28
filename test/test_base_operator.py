@@ -10,7 +10,11 @@ import pytest
 @pytest.mark.parametrize("mode", ["airflow", "riir", "provider-first"])
 def test_base_operator(tmp_path, mode):
     probe = Path(__file__).with_name("probes") / "base_operator.py"
-    env = {**os.environ, "AIRFLOW_HOME": str(tmp_path)}
+    env = {
+        **os.environ,
+        "AIRFLOW_HOME": str(tmp_path),
+        "AIRFLOW__CORE__DEFAULT_TIMEZONE": "Asia/Seoul",
+    }
     if mode == "riir":
         # Exercise the public SDK without the installed operator implementation.
         source = distribution("apache-airflow-task-sdk").locate_file("airflow")

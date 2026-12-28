@@ -415,6 +415,26 @@ with DAG("group_boundaries", schedule=None, auto_register=False) as graph:
     with pytest.raises(DuplicateTaskIdFound):
         EmptyOperator(task_id=outer.upstream_join_id)
 
+    with TaskGroup("cleanup") as cleanup:
+        with TaskGroup("resources"):
+            acquire = EmptyOperator(task_id="acquire").as_setup()
+            first_work = EmptyOperator(task_id="first_work")
+            more = EmptyOperator(task_id="more")
+            release = EmptyOperator(task_id="release").as_teardown(setups=acquire)
+            acquire >> first_work >> more
+            first_work >> release
+            more >> release
+        release >> EmptyOperator(task_id="finalize").as_teardown()
+        independent = EmptyOperator(task_id="independent")
+        more >> EmptyOperator(task_id="second").as_teardown()
+    before = EmptyOperator(task_id="before")
+    after = EmptyOperator(task_id="after")
+    before >> cleanup >> after
+    assert cleanup.roots == [acquire, independent]
+    assert cleanup.leaves == [more, independent, more]
+    assert before.downstream_task_ids == {acquire.task_id, independent.task_id}
+    assert after.upstream_task_ids == {more.task_id, independent.task_id}
+
 
 # Exclude this parse-only graph from DAG.test() serialization.
 del graph

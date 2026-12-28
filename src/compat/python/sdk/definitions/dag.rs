@@ -94,6 +94,18 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "tasks",
         prop.call1((wrap_pyfunction!(tasks, m)?, wrap_pyfunction!(set_tasks, m)?))?,
     )?;
+    let pendulum = py.import("pendulum")?;
+    let zone = attr(py, "airflow.sdk.configuration", "conf")?
+        .call_method1("get_mandatory_value", ("core", "default_timezone"))
+        .and_then(|name| {
+            if name.eq("system")? {
+                pendulum.call_method0("local_timezone")
+            } else {
+                pendulum.call_method1("timezone", (name,))
+            }
+        })
+        .or_else(|_| pendulum.getattr("UTC"))?;
+    m.add("_default_timezone", zone)?;
     let fields = fields(m)?;
     let excluded = [
         "last_loaded",
@@ -450,7 +462,7 @@ fn default_value<'p>(name: &str, dag: Obj<'p>) -> PyResult<Obj<'p>> {
                 .into_any())
         }
         _ => {
-            let tz = attr(py, "airflow.sdk", "timezone")?;
+            let default = attr(py, MODULE_PATH, "_default_timezone")?;
             let mut date = dag
                 .getattr("default_args")?
                 .call_method1("get", ("start_date",))?;
@@ -458,7 +470,7 @@ fn default_value<'p>(name: &str, dag: Obj<'p>) -> PyResult<Obj<'p>> {
                 date = dag.getattr("start_date")?;
             }
             if !date.is_none() && !date.is_instance(&attr(py, "datetime", "datetime")?)? {
-                date = tz.call_method1("parse", (date,))?;
+                date = parse_date(date, &default)?;
                 if name == "start_date" {
                     dag.getattr("default_args")?.set_item("start_date", &date)?;
                 }
@@ -466,7 +478,6 @@ fn default_value<'p>(name: &str, dag: Obj<'p>) -> PyResult<Obj<'p>> {
             if name == "start_date" {
                 return Ok(date);
             }
-            let default = attr(py, "airflow.settings", "TIMEZONE")?;
             if date.is_none() {
                 return Ok(default);
             }
@@ -778,25 +789,44 @@ fn owner_links(links: &Obj<'_>) -> PyResult<()> {
     }
     Ok(())
 }
+
+fn parse_date<'p>(date: Obj<'p>, zone: &Obj<'p>) -> PyResult<Obj<'p>> {
+    let kw = PyDict::new(date.py());
+    kw.set_item("tz", zone)?;
+    kw.set_item("strict", false)?;
+    date.py()
+        .import("pendulum")?
+        .call_method("parse", (date,), Some(&kw))
+}
+
+fn utc_date<'p>(date: Obj<'p>, default: &Obj<'p>) -> PyResult<Obj<'p>> {
+    if date.is_none() {
+        return Ok(date);
+    }
+    let pendulum = date.py().import("pendulum")?;
+    let aware = if date.getattr("tzinfo")?.is_none() {
+        pendulum.call_method1("instance", (date, default))?
+    } else {
+        date
+    };
+    let utc = aware.call_method1("astimezone", (pendulum.getattr("UTC")?,))?;
+    pendulum.call_method1("instance", (utc,))
+}
+
 #[pyfunction]
 fn __attrs_post_init__(dag: Obj<'_>) -> PyResult<()> {
     let py = dag.py();
-    let tz = attr(py, "airflow.sdk", "timezone")?;
+    let default = attr(py, MODULE_PATH, "_default_timezone")?;
     let defaults = dag.getattr("default_args")?;
     for name in ["start_date", "end_date"] {
         if defaults.contains(name)? {
             let mut date = defaults.get_item(name)?;
             if date.is_instance_of::<PyString>() {
-                let kw = PyDict::new(py);
-                kw.set_item("timezone", dag.getattr("timezone")?)?;
-                date = tz.call_method("parse", (date,), Some(&kw))?;
+                date = parse_date(date, &dag.getattr("timezone")?)?;
             }
-            defaults.set_item(name, tz.call_method1("convert_to_utc", (date,))?)?;
+            defaults.set_item(name, utc_date(date, &default)?)?;
         }
-        dag.setattr(
-            name,
-            tz.call_method1("convert_to_utc", (dag.getattr(name)?,))?,
-        )?;
+        dag.setattr(name, utc_date(dag.getattr(name)?, &default)?)?;
     }
     if !dag.getattr("access_control")?.is_none() {
         let warning = "DAG.access_control is deprecated and is only read when the configured auth manager is the FAB auth manager";

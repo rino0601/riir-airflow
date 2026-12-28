@@ -1,5 +1,8 @@
 #:schema https://www.schemastore.org/prek.json
 
+# 파일 검사나 코드 검사가 실패하면 빌드 전에 중단한다.
+fail_fast = true
+
 # 저장소 전체에 적용하는 최소 훅 모음.
 [[repos]]
 repo = "builtin"
@@ -23,13 +26,19 @@ entry = "mise run format"
 language = "system"
 pass_filenames = false
 always_run = true
-# 파일이 바뀌면 변경 사항을 확인하고 다시 스테이징한 뒤 커밋한다.
-fail_fast = true
 
 [[repos.hooks]]
-id = "mise-check"
-name = "mise run check"
-entry = "mise run check"
+id = "mise-check-code"
+name = "mise run check-code"
+entry = "mise run check-code"
+language = "system"
+pass_filenames = false
+always_run = true
+
+[[repos.hooks]]
+id = "mise-build"
+name = "mise run build"
+entry = "mise run build"
 language = "system"
 pass_filenames = false
 always_run = true

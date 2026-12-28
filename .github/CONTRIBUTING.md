@@ -37,4 +37,4 @@ git config --global core.editor "vim"
 
 [Zensical](https://zensical.org/) 로 문서 사이트를 만듭니다. 설정은 `zensical.toml`, 원고는 `docs/` 아래에 있습니다.
 문서는 [Diátaxis](https://diataxis.fr/) 4분류(튜토리얼, how-to, 레퍼런스, 설명)에 따라 나누고, 한 문서에 한 모드만 적용합니다.
-`uv run zensical build` 로 `site/` 에 산출물을 만들고, `uv run zensical serve` 로 미리 볼 수 있습니다.
+`mise run docs-check` 로 `site/` 에 산출물을 만들고, `mise run docs` 로 미리 볼 수 있습니다.

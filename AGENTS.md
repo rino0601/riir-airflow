@@ -42,7 +42,7 @@
 
 ## 포맷·린트·테스트·커밋
 
-이 저장소는 prek 커밋 훅을 사용한다. 커밋 시 `mise run format`과 `mise run check`가 자동으로 실행되므로, 전체 검증을 위해 별도로 실행하지 말고 커밋을 시도한다.
+이 저장소는 prek 커밋 훅을 사용한다. 커밋 시 파일 검사 후 `mise run format`, `mise run check-code`, `mise run build`를 순서대로 실행한다. 로컬 검증은 별도 실행 없이 커밋을 시도한다. 전체 pytest와 문서 빌드는 CI의 `mise run check`에서 수행한다.
 
 - 훅이 설치되어 있지 않거나 이전 런처를 사용하면 `mise run setup`을 실행한다.
 - 훅이 실패하면 원인을 수정하고 변경 사항을 다시 스테이징한 뒤 커밋한다. 훅을 우회하지 않는다.

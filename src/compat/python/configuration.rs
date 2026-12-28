@@ -1,5 +1,6 @@
 //! Startup and core reads share one live parser, including runtime mutations.
 //! Rust orders sources. Core and provider defaults remain separate from explicit overrides.
+use super::sdk::configuration as sdk;
 use crate::configuration::{
     Aliases, DefaultLayer, Defaults, DictOutput, DictValue, IniOutput, Metadata, Method, Names,
     PostgresUpgrade, Source, Sources, env_name, minimum_sqlite_version, parse_boolean,
@@ -225,7 +226,7 @@ pub(in crate::compat) fn register(
 }
 
 #[pyfunction]
-fn get_airflow_home(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+pub(super) fn get_airflow_home(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     expand(
         py.import("os")?
             .getattr("environ")?
@@ -234,7 +235,7 @@ fn get_airflow_home(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 }
 
 #[pyfunction]
-fn get_airflow_config<'py>(
+pub(super) fn get_airflow_config<'py>(
     py: Python<'py>,
     airflow_home: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
@@ -287,11 +288,18 @@ fn create_default_config_parser<'py>(
     py: Python<'py>,
     configuration_description: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
+    build_defaults(configuration_description, &variables(py)?)
+}
+
+pub(super) fn build_defaults<'py>(
+    configuration_description: &Bound<'py, PyAny>,
+    vars: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = configuration_description.py();
     let defaults = py
         .import("configparser")?
         .getattr("ConfigParser")?
         .call0()?;
-    let vars = variables(py)?;
     for (section, desc) in configuration_description.cast::<PyDict>()?.iter() {
         defaults.call_method1("add_section", (&section,))?;
         for (key, opt) in desc.get_item("options")?.cast::<PyDict>()?.iter() {
@@ -304,7 +312,7 @@ fn create_default_config_parser<'py>(
             }
             let mut rendered = value.str()?.into_any();
             if value.is_instance_of::<pyo3::types::PyString>() && !flag(&opt, "is_template")? {
-                match value.call_method("format", (), Some(&vars)) {
+                match value.call_method("format", (), Some(vars)) {
                     Ok(v) => rendered = v,
                     Err(e)
                         if e.is_instance_of::<pyo3::exceptions::PyKeyError>(py)
@@ -326,11 +334,12 @@ fn init_parser(
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
-    let yaml = include_str!("../config/config.yml");
-    let description = py
-        .import("airflow.utils.yaml")?
-        .call_method1("safe_load", (yaml,))?;
-    let defaults = create_default_config_parser(py, &description)?;
+    let description = description(py)?;
+    let defaults = if is_sdk(parser)? {
+        sdk::create_default_config_parser(py, &description)?
+    } else {
+        create_default_config_parser(py, &description)?
+    };
     let base = base_parser(py)?;
     let params = PyTuple::new(py, [parser])?;
     base.getattr("__init__")?
@@ -355,11 +364,15 @@ fn init_parser(
             for item in extra.call_method1("items", (&s,))?.try_iter()? {
                 let (key, value) = item?.extract::<(String, String)>()?;
                 if value.contains('{') && !is_template(parser, &s, &key)? {
-                    return Err(config_error(py,"The string config passed as default contains variables. This is not supported.".into())?);
+                    return Err(parser_error(parser,"The string config passed as default contains variables. This is not supported.".into())?);
                 }
             }
         }
         defaults.call_method1("read_string", (config,))?;
+    }
+    if is_sdk(parser)? {
+        parser.setattr("deprecated_values", PyDict::new(py))?;
+        return sdk::read_config(parser);
     }
     let deprecated = PyDict::new(py);
     let re = py.import("re")?;
@@ -394,6 +407,9 @@ fn load_test_config(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
         parser.call_method1("remove_section", (section?,))?;
     }
     parser.call_method1("read_string", (contents,))?;
+    if is_sdk(parser)? {
+        return sdk::expand_all_configuration_values(parser);
+    }
     let vars = variables(py)?;
     vars.set_item("FERNET_KEY", random_key(py, 32)?)?;
     vars.set_item("JWT_SECRET_KEY", random_key(py, 16)?)?;
@@ -442,8 +458,68 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
                 .call_method1("join", (&home, folder))?,
         )?;
     }
+    let shared = py.import("airflow._shared.configuration")?;
+    m.add(
+        "AirflowConfigException",
+        shared.getattr("AirflowConfigException")?,
+    )?;
+    let class = parser_class(m, false)?;
+    if !shared.hasattr("AirflowConfigParser")? {
+        shared.add("AirflowConfigParser", &class)?;
+    }
+    m.add("AirflowConfigParser", &class)?;
+    let conf = class.call0()?;
+    m.add("conf", &conf)?;
+    if !boolean(py, "unit_test_mode")? {
+        conf.call_method1("read", (path,))?;
+        if conf
+            .call_method1("has_option", ("core", "airflow_home"))?
+            .is_truthy()?
+            && !py
+                .import("os")?
+                .getattr("environ")?
+                .contains("AIRFLOW_HOME")?
+        {
+            m.setattr(
+                "AIRFLOW_HOME",
+                conf.call_method1("get", ("core", "airflow_home"))?,
+            )?;
+        }
+    }
+    if boolean(py, "unit_test_mode")? {
+        load_test_config(py, &conf)?;
+    }
+    m.add(
+        "secrets_backend_list",
+        initialize_secrets_backends(py, None)?,
+    )?;
+    conf.call_method0("validate")?;
+    Ok(())
+}
+
+pub(super) fn description(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    let (_, data) = include_str!("../config/config.yml")
+        .split_once("---")
+        .expect("configuration document marker");
+    py.import("json")?.call_method1("loads", (data,))
+}
+
+fn is_sdk(parser: &Bound<'_, PyAny>) -> PyResult<bool> {
+    parser.getattr("_sdk")?.extract()
+}
+
+pub(super) fn parser_class<'py>(
+    m: &Bound<'py, PyModule>,
+    sdk: bool,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = m.py();
     let namespace = PyDict::new(py);
-    namespace.set_item("__module__", MODULE)?;
+    namespace.set_item("__module__", m.name()?)?;
+    namespace.set_item("_sdk", sdk)?;
+    namespace.set_item("_config_error", m.getattr("AirflowConfigException")?)?;
+    if sdk {
+        sdk::methods(m, &namespace)?;
+    }
     namespace.set_item(
         "_missing",
         py.import("builtins")?.getattr("object")?.call0()?,
@@ -567,46 +643,21 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         )?;
     }
     let class = py.import("builtins")?.getattr("type")?.call1((
-        "AirflowConfigParser",
+        if sdk {
+            "AirflowSDKConfigParser"
+        } else {
+            "AirflowConfigParser"
+        },
         (base,),
         namespace,
     ))?;
-    let shared = py.import("airflow._shared.configuration")?;
-    if !shared.hasattr("AirflowConfigParser")? {
-        shared.add("AirflowConfigParser", &class)?;
-    }
-    m.add(
-        "AirflowConfigException",
-        shared.getattr("AirflowConfigException")?,
-    )?;
-    m.add("AirflowConfigParser", &class)?;
-    let conf = class.call0()?;
-    m.add("conf", &conf)?;
-    if !boolean(py, "unit_test_mode")? {
-        conf.call_method1("read", (path,))?;
-        if conf
-            .call_method1("has_option", ("core", "airflow_home"))?
-            .is_truthy()?
-            && !py
-                .import("os")?
-                .getattr("environ")?
-                .contains("AIRFLOW_HOME")?
-        {
-            m.setattr(
-                "AIRFLOW_HOME",
-                conf.call_method1("get", ("core", "airflow_home"))?,
-            )?;
-        }
-    }
-    if boolean(py, "unit_test_mode")? {
-        load_test_config(py, &conf)?;
-    }
-    m.add(
-        "secrets_backend_list",
-        initialize_secrets_backends(py, None)?,
-    )?;
-    conf.call_method0("validate")?;
-    Ok(())
+    Ok(class)
+}
+
+fn parser_error(parser: &Bound<'_, PyAny>, message: String) -> PyResult<PyErr> {
+    Ok(PyErr::from_value(
+        parser.getattr("_config_error")?.call1((message,))?,
+    ))
 }
 
 fn config_error(py: Python<'_>, message: String) -> PyResult<PyErr> {
@@ -617,7 +668,7 @@ fn config_error(py: Python<'_>, message: String) -> PyResult<PyErr> {
     ))
 }
 
-fn expand(mut value: Bound<'_, PyAny>) -> PyResult<Bound<'_, PyAny>> {
+pub(super) fn expand(mut value: Bound<'_, PyAny>) -> PyResult<Bound<'_, PyAny>> {
     if !value.is_instance_of::<pyo3::types::PyString>() {
         return Ok(value);
     }
@@ -808,8 +859,8 @@ fn get<'py>(
                 ("section/key [%s/%s] not found in config", &section, &key),
             )?;
     }
-    Err(config_error(
-        py,
+    Err(parser_error(
+        parser,
         format!("section/key [{section}/{key}] not found in config"),
     )?)
 }
@@ -847,14 +898,13 @@ fn getboolean(
     key: &str,
     kwargs: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<bool> {
-    let py = parser.py();
     let value = typed_value(parser, section, key, kwargs)?
         .str()?
         .extract::<String>()?;
     match parse_boolean(&value) {
         Ok(parsed) => Ok(parsed),
-        Err(normalized) => Err(config_error(
-            py,
+        Err(normalized) => Err(parser_error(
+            parser,
             format!(
                 r#"Failed to convert value to bool. Please check "{key}" key in "{section}" section. Current value: "{normalized}"."#
             ),
@@ -888,8 +938,8 @@ fn numeric_value<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let value = typed_value(parser, section, key, kwargs)?;
     if value.is_none() {
-        return Err(config_error(
-            parser.py(),
+        return Err(parser_error(
+            parser,
             format!(
                 r#"Failed to convert value None to {kind}. Please check "{key}" key in "{section}" section is set."#
             ),
@@ -908,8 +958,8 @@ fn getfloat<'py>(
     let py = parser.py();
     let value = numeric_value(parser, section, key, kwargs, "float")?;
     match py.import("builtins")?.getattr("float")?.call1((&value,)) {
-        Err(err) if err.is_instance_of::<PyValueError>(py) => Err(config_error(
-            py,
+        Err(err) if err.is_instance_of::<PyValueError>(py) => Err(parser_error(
+            parser,
             format!(
                 r#"Failed to convert value to float. Please check "{key}" key in "{section}" section. Current value: "{value}"."#
             ),
@@ -947,8 +997,8 @@ fn getint<'py>(
     match builtins.getattr("float")?.call1((&value,)) {
         Ok(number) if number.call_method0("is_integer")?.is_truthy()? => integer.call1((number,)),
         Err(err) if !err.is_instance_of::<PyValueError>(py) => Err(err),
-        _ => Err(config_error(
-            py,
+        _ => Err(parser_error(
+            parser,
             format!(
                 r#"Failed to convert value to int. Please check "{key}" key in "{section}" section. Current value: "{value}"."#
             ),
@@ -1022,20 +1072,31 @@ fn initialize_auth_manager(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 
 #[pyfunction]
 fn mask_secrets(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
-    let core = py
-        .import("airflow._shared.secrets_masker")?
-        .getattr("mask_secret")?;
-    let sdk = py.import("airflow.sdk.log")?.getattr("mask_secret")?;
+    let core = match py.import("airflow._shared.secrets_masker") {
+        Ok(module) => Some(module.getattr("mask_secret")?),
+        Err(err)
+            if err.is_instance_of::<pyo3::exceptions::PyImportError>(py) && is_sdk(parser)? =>
+        {
+            None
+        }
+        Err(err) => return Err(err),
+    };
+    let sdk = if is_sdk(parser)? {
+        py.import("airflow.sdk._shared.secrets_masker")?
+    } else {
+        py.import("airflow.sdk.log")?
+    }
+    .getattr("mask_secret")?;
     let mask = |value: Bound<'_, PyAny>| -> PyResult<()> {
-        core.call1((&value,))?;
+        if let Some(core) = &core {
+            core.call1((&value,))?;
+        }
         sdk.call1((value,))?;
         Ok(())
     };
     let options = PyDict::new(py);
     options.set_item("suppress_warnings", true)?;
-    let error = py
-        .import("airflow.exceptions")?
-        .getattr("AirflowConfigException")?;
+    let error = parser.getattr("_config_error")?;
     for pair in parser.getattr("sensitive_config_values")?.try_iter()? {
         let pair = pair?;
         let pair = pair.cast::<PyTuple>()?;
@@ -1056,6 +1117,10 @@ fn mask_secrets(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
 
 #[pyfunction]
 fn validate(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
+    // SDK has no Core database validators or configuration upgrades.
+    if is_sdk(parser)? {
+        return parser.setattr("is_validated", true);
+    }
     let option = ("database", "sql_alchemy_conn");
     let url = parser.call_method1("get", option)?.extract::<String>()?;
     if let Some(minimum) = minimum_sqlite_version(&url)
@@ -1127,7 +1192,11 @@ fn flag(opt: &Bound<'_, PyAny>, name: &str) -> PyResult<bool> {
 #[pyfunction]
 fn provider_description<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
     let py = parser.py();
-    let Some(registry) = crate::compat::provider_runtime::core_registry(py)? else {
+    let Some(registry) = (if is_sdk(parser)? {
+        crate::compat::provider_runtime::registry(py)?
+    } else {
+        crate::compat::provider_runtime::core_registry(py)?
+    }) else {
         return Ok(PyDict::new(py));
     };
     let config = serde_json::to_string(&registry.config)
@@ -1140,10 +1209,12 @@ fn provider_description<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, 
 
 #[pyfunction]
 fn provider_defaults<'py>(parser: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    create_default_config_parser(
-        parser.py(),
-        &parser.getattr("_provider_metadata_configuration_description")?,
-    )
+    let description = parser.getattr("_provider_metadata_configuration_description")?;
+    if is_sdk(parser)? {
+        sdk::create_default_config_parser(parser.py(), &description)
+    } else {
+        create_default_config_parser(parser.py(), &description)
+    }
 }
 
 impl Metadata for Bound<'_, PyAny> {
@@ -1254,7 +1325,10 @@ fn backend_overrides<'py>(py: Python<'py>, section: &str) -> PyResult<Bound<'py,
     }
     Ok(result)
 }
-fn backend<'py>(parser: &Bound<'py, PyAny>, worker: bool) -> PyResult<Bound<'py, PyAny>> {
+pub(super) fn backend<'py>(
+    parser: &Bound<'py, PyAny>,
+    worker: bool,
+) -> PyResult<Bound<'py, PyAny>> {
     let py = parser.py();
     let (s, k) = if worker {
         ("workers", "secrets_backend")
@@ -1271,15 +1345,7 @@ fn backend<'py>(parser: &Bound<'py, PyAny>, worker: bool) -> PyResult<Bound<'py,
     }
     let kwargs = match parser.call_method1("getjson", (s, format!("{k}_kwargs"))) {
         Ok(v) => v.cast_into::<PyDict>().unwrap_or_else(|_| PyDict::new(py)),
-        Err(e)
-            if e.matches(
-                py,
-                &py.import("airflow.exceptions")?
-                    .getattr("AirflowConfigException")?,
-            )? =>
-        {
-            PyDict::new(py)
-        }
+        Err(e) if e.matches(py, &parser.getattr("_config_error")?)? => PyDict::new(py),
         Err(e) => return Err(e),
     };
     kwargs.call_method1("update", (backend_overrides(py, s)?,))?;
@@ -1381,15 +1447,15 @@ fn read_source<'py>(
             .import("subprocess")?
             .call_method1("check_output", (args,))
             .map_err(|e| {
-                config_error(py, format!("Cannot execute command for [{s}] {k}")).unwrap_or(e)
+                parser_error(parser, format!("Cannot execute command for [{s}] {k}")).unwrap_or(e)
             })?;
         return Ok(Some(output.call_method1("decode", ("utf-8", "ignore"))?));
     }
-    let client = backend(parser, false)?;
+    let client = backend(parser, is_sdk(parser)?)?;
     if !client.is_none() {
         let secret = client.call_method1("get_config", (value,)).map_err(|e| {
-            config_error(
-                py,
+            parser_error(
+                parser,
                 "Cannot retrieve config from alternative secrets backend".into(),
             )
             .unwrap_or(e)
@@ -1466,15 +1532,7 @@ fn has_option(
     opts.set_item("suppress_warnings", true)?;
     match parser.call_method("get", (section, option), Some(&opts)) {
         Ok(v) => Ok(!v.is_none()),
-        Err(e)
-            if e.matches(
-                py,
-                &py.import("airflow.exceptions")?
-                    .getattr("AirflowConfigException")?,
-            )? =>
-        {
-            Ok(false)
-        }
+        Err(e) if e.matches(py, &parser.getattr("_config_error")?)? => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -1494,8 +1552,8 @@ fn getimport<'py>(
     crate::compat::objects::loader(py)?
         .call_method1("import_string", (&value,))
         .map_err(|e| {
-            config_error(
-                py,
+            parser_error(
+                parser,
                 format!("The object could not be loaded. Check [{section}] {key}: {value}"),
             )
             .unwrap_or(e)
@@ -1522,8 +1580,8 @@ fn getjson<'py>(
     py.import("json")?
         .call_method1("loads", (value,))
         .map_err(|e| {
-            config_error(
-                py,
+            parser_error(
+                parser,
                 format!("Unable to parse [{section}] '{key}' as valid json"),
             )
             .unwrap_or(e)
@@ -1596,8 +1654,8 @@ fn getenum<'py>(
     {
         return Ok(v);
     }
-    Err(config_error(
-        parser.py(),
+    Err(parser_error(
+        parser,
         format!("Failed to convert [{section}] {key} to enum"),
     )?)
 }
@@ -1643,7 +1701,9 @@ fn gettimedelta<'py>(
     py.import("builtins")?
         .call_method1("int", (v,))
         .and_then(|secs| py.import("datetime")?.call_method1("timedelta", (0, secs)))
-        .map_err(|e| config_error(py, format!("Invalid duration [{section}] {key}")).unwrap_or(e))
+        .map_err(|e| {
+            parser_error(parser, format!("Invalid duration [{section}] {key}")).unwrap_or(e)
+        })
 }
 
 fn set_providers(parser: &Bound<'_, PyAny>, enabled: bool) -> PyResult<()> {

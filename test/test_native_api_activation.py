@@ -1487,6 +1487,9 @@ def test_standalone_airflow_packages(tmp_path, provider):
     for name in ("riir_airflow", "pluggy", "wrapt", "attrs", "attr"):
         package = Path(importlib.util.find_spec(name).origin).parent
         (tmp_path / name).symlink_to(package, target_is_directory=True)
+    (tmp_path / "airflow.cfg").write_text(
+        "[core]\nparallelism = 17\n[blue=core]\nparallelism = 19\n"
+    )
     if provider:
         providers = tmp_path / "airflow" / "providers"
         providers.mkdir(parents=True)
@@ -1497,7 +1500,12 @@ def test_standalone_airflow_packages(tmp_path, provider):
             "-IS",
             "-c",
             """
+import os
 import sys
+for key in list(os.environ):
+    if key.startswith("AIRFLOW"):
+        del os.environ[key]
+os.environ["AIRFLOW_HOME"] = sys.argv[1]
 sys.path.insert(0, sys.argv[1])
 from riir_airflow import _bootstrap
 _bootstrap.activate()
@@ -1507,6 +1515,30 @@ from airflow.utils.state import TaskInstanceState
 
 assert airflow.__version__ == "3.4.0"
 assert airflow.sdk.__version__ == "1.4.0"
+from airflow.sdk import conf
+from airflow.sdk import configuration as sdk
+assert sdk.conf is conf
+assert conf.get("core", "dags_folder") == os.path.join(sys.argv[1], "dags")
+assert conf.getint("core", "parallelism") == 17
+assert conf.getint("core", "parallelism", team_name="blue") == 19
+os.environ["AIRFLOW__BLUE___CORE__PARALLELISM"] = "23"
+assert conf.getint("core", "parallelism", team_name="blue") == 23
+assert conf.is_sensitive_option("core", "fernet_key")
+assert sdk.ensure_secrets_loaded([]) == []
+other = sdk.AirflowSDKConfigParser()
+other.validate()
+other.set("core", "parallelism", "42")
+assert other.getint("core", "parallelism") == 42
+assert conf.getint("core", "parallelism") == 17
+other.remove_all_read_configurations()
+assert other.get("core", "dags_folder") == os.path.join(sys.argv[1], "dags")
+assert other.get("custom", "missing", fallback="ok") == "ok"
+try:
+    other.get("custom", "missing")
+except sdk.AirflowConfigException:
+    pass
+else:
+    raise AssertionError("missing option accepted")
 assert TaskInstanceState.SUCCESS == "success"
 if sys.argv[2] == "True":
     from airflow.providers.example import value

@@ -2,6 +2,5 @@
 set -euo pipefail
 
 # Python과 Rust 코드 포맷을 파일 수정 없이 검사한다.
-uv sync --locked --inexact --no-install-project
 ruff format --check .
 cargo fmt --all -- --check

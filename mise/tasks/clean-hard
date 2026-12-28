@@ -1,6 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# 캐시를 정리하고 가상환경을 처음부터 다시 만든다.
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+venv="$root/.venv"
+if [[ -L "$venv" ]]; then
+    echo "Refusing to remove symlink: $venv" >&2
+    exit 1
+fi
+for path in "${RIIR_ORIGINAL_VIRTUAL_ENV:-}" "${VIRTUAL_ENV:-}"; do
+    if [[ -n "$path" && "$path" != "$venv" ]]; then
+        echo "Expected VIRTUAL_ENV=$venv, got $path" >&2
+        exit 1
+    fi
+done
+
 mise run clean
-uv sync --locked --no-install-project --reinstall
+rm -rf "$venv"
+UV_PROJECT_ENVIRONMENT="$venv" mise run setup

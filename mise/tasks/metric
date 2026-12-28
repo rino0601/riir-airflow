@@ -29,7 +29,7 @@ def paths(output: bytes) -> set[str]:
 
 
 def is_compat(path: str) -> bool:
-    return path.startswith("src/compat/")
+    return path.startswith("src/compat/") and path.endswith(".rs")
 
 
 def is_runtime_python(path: str) -> bool:

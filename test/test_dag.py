@@ -4,7 +4,6 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
-from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -63,7 +62,7 @@ def test_execution_enums(tmp_path):
 
 @pytest.mark.differential
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
-def test_bundle_run(tmp_path, migrated_db_factory, mode):
+def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow):
     bundles = []
     for name in ("empty", "selected", "later"):
         root = tmp_path / name
@@ -109,18 +108,9 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode):
     if mode == "riir":
         # Airflow ORM setup and standard providers still import DagBag.
         # Expose that real class alone in the isolated installation.
-        package = Path(find_spec("airflow").origin).parent
-        isolated = tmp_path / "airflow"
-        (isolated / "dag_processing").mkdir(parents=True)
-        for entry in package.iterdir():
-            if entry.name not in {"dag_processing", "__pycache__"}:
-                (isolated / entry.name).symlink_to(entry)
-        for entry in (package / "dag_processing").iterdir():
-            if entry.name not in {"dagbag.py", "__pycache__"}:
-                (isolated / "dag_processing" / entry.name).symlink_to(entry)
-        processing = isolated / "dag_processing"
-        (processing / "installed.py").symlink_to(package / "dag_processing/dagbag.py")
-        (processing / "dagbag.py").write_text("from .installed import DagBag\n")
+        original, dagbag = isolated_airflow("dag_processing/dagbag.py")
+        dagbag.with_name("installed.py").symlink_to(original)
+        dagbag.write_text("from .installed import DagBag\n")
     env["PYTHONPATH"] = os.pathsep.join((str(tmp_path), env.get("PYTHONPATH", "")))
     subprocess.run(
         [sys.executable, str(probe)], env=env, cwd=tmp_path, check=True, timeout=90

@@ -1,3 +1,4 @@
+from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.sdk import DAG, importers
 
 
@@ -8,6 +9,10 @@ class BundleImporter(importers.AbstractDagImporter[importers.FileDagDefinition])
         return True
 
     def list_dag_definitions(self, bundle, *, safe_mode=True):
+        assert isinstance(bundle, BaseDagBundle)
+        assert not bundle.supports_versioning
+        assert bundle.get_current_version() is None
+        assert bundle.refresh() is None
         for source in ("owned.min.mjs", "unowned.mjs"):
             yield importers.DagImportError(source, "routing failure")
         yield importers.FilesystemDagDefinition(bundle.path / "extra.sample")

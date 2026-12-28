@@ -975,11 +975,12 @@ fn initialize_secrets_backends<'py>(
     if !custom.is_none() {
         backends.append(custom)?;
     }
-    let import = py
-        .import("airflow._shared.module_loading")?
-        .getattr("import_string")?;
     for path in paths.try_iter()? {
-        backends.append(import.call1((path?,))?.call0()?)?;
+        backends.append(
+            crate::compat::objects::loader(py)?
+                .call_method1("import_string", (path?,))?
+                .call0()?,
+        )?;
     }
     let connection = py.import("airflow.models")?.getattr("Connection")?;
     for backend in backends.iter() {
@@ -1490,7 +1491,7 @@ fn getimport<'py>(
     if !value.is_truthy()? {
         return Ok(py.None().into_bound(py));
     }
-    py.import("airflow._shared.module_loading")?
+    crate::compat::objects::loader(py)?
         .call_method1("import_string", (&value,))
         .map_err(|e| {
             config_error(

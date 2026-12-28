@@ -80,6 +80,11 @@ def test_allowed_dependencies_and_user_code(policy_project):
         ),
         (
             "src/runtime.rs",
+            'fn run() { loader.call_method1("import_string", ("unapproved.Thing",)); }',
+            "unapproved Python import: unapproved.Thing",
+        ),
+        (
+            "src/runtime.rs",
             'fn run() { attr(py, "unapproved", "Thing"); }',
             "unapproved Python import: unapproved",
         ),

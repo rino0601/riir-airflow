@@ -272,9 +272,6 @@ fn __getattr__<'py>(name: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyAny>> 
     let py = name.py();
     let target = _deprecated_target(name)?;
     let warning = py.import("airflow")?.getattr("DeprecatedImportWarning")?;
-    let import_string = py
-        .import("airflow._shared.module_loading")?
-        .getattr("import_string")?;
     let message = format_message(
         py,
         "airflow.exceptions.{} is deprecated and will be removed in a future version. Use {} instead.",
@@ -283,7 +280,7 @@ fn __getattr__<'py>(name: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyAny>> 
     // The Rust callback adds no Python frame.
     py.import("warnings")?
         .call_method1("warn", (message, warning, 1))?;
-    import_string.call1((target,))
+    crate::compat::objects::loader(py)?.call_method1("import_string", (target,))
 }
 
 // Native functions do not implement the descriptor protocol for instance methods.

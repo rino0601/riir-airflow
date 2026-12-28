@@ -618,62 +618,30 @@ fn mapped_dependencies(s: Obj<'_>) -> PyResult<Obj<'_>> {
     iterator(py, dependencies)
 }
 
-fn has_work_downstream(task: &Obj<'_>, ids: &HashSet<String>) -> PyResult<bool> {
-    for next in task.getattr("downstream_list")?.try_iter()? {
-        let next = next?;
-        if ids.contains(&next.getattr("task_id")?.extract::<String>()?)
-            && !next.getattr("is_teardown")?.is_truthy()?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-// A terminal teardown hands off to the last work tasks, skipping setup-only edges.
-fn work_before<'p>(task: &Obj<'p>, ids: &HashSet<String>, out: &mut Vec<Obj<'p>>) -> PyResult<()> {
-    for prev in task.getattr("upstream_list")?.try_iter()? {
-        let prev = prev?;
-        if !ids.contains(&prev.getattr("task_id")?.extract::<String>()?) {
-            continue;
-        }
-        if prev.getattr("is_teardown")?.is_truthy()? {
-            work_before(&prev, ids, out)?;
-        } else if !prev.getattr("is_setup")?.is_truthy()? && !has_work_downstream(&prev, ids)? {
-            out.push(prev);
-        }
-    }
-    Ok(())
-}
-
 fn boundary<'p>(group: &Obj<'p>, upstream: bool) -> PyResult<Vec<Obj<'p>>> {
-    let tasks = group.try_iter()?.collect::<PyResult<Vec<_>>>()?;
-    let ids = tasks
-        .iter()
-        .map(|t| t.getattr("task_id")?.extract::<String>())
-        .collect::<PyResult<HashSet<_>>>()?;
-    let local = PySet::new(group.py(), &ids)?;
-    let edges = if upstream {
-        "upstream_task_ids"
-    } else {
-        "downstream_task_ids"
-    };
-    let mut result = vec![];
-    for task in tasks {
-        if !task
-            .getattr(edges)?
-            .call_method1("isdisjoint", (&local,))?
-            .is_truthy()?
-        {
-            continue;
-        }
-        if !upstream && task.getattr("is_teardown")?.is_truthy()? {
-            work_before(&task, &ids, &mut result)?;
-        } else {
-            result.push(task);
-        }
-    }
-    Ok(result)
+    crate::dag_graph::boundary(
+        group.try_iter()?.collect::<PyResult<Vec<_>>>()?,
+        upstream,
+        |task| task.getattr("task_id")?.extract(),
+        |task, upstream| {
+            task.getattr(if upstream {
+                "upstream_task_ids"
+            } else {
+                "downstream_task_ids"
+            })?
+            .extract()
+        },
+        |task| task.getattr("is_teardown")?.is_truthy(),
+        |task| task.getattr("is_setup")?.is_truthy(),
+        |task, upstream| {
+            let attr = if upstream {
+                "upstream_list"
+            } else {
+                "downstream_list"
+            };
+            task.getattr(attr)?.try_iter()?.collect()
+        },
+    )
 }
 
 #[pyfunction]

@@ -78,6 +78,49 @@ where
     Ok(tasks)
 }
 
+pub(crate) fn boundary<T, E>(
+    tasks: Vec<T>,
+    upstream: bool,
+    id: impl Fn(&T) -> Result<String, E>,
+    edges: impl Fn(&T, bool) -> Result<HashSet<String>, E>,
+    is_teardown: impl Fn(&T) -> Result<bool, E>,
+    is_setup: impl Fn(&T) -> Result<bool, E>,
+    neighbors: impl Fn(&T, bool) -> Result<Vec<T>, E>,
+) -> Result<Vec<T>, E> {
+    let local = tasks.iter().map(&id).collect::<Result<HashSet<_>, _>>()?;
+    let mut result = vec![];
+    for task in tasks {
+        if !edges(&task, upstream)?.is_disjoint(&local) {
+            continue;
+        }
+        if upstream || !is_teardown(&task)? {
+            result.push(task);
+            continue;
+        }
+
+        // Each teardown path contributes its last work tasks, including repeats.
+        // Push in reverse to visit predecessors in their original order.
+        let mut stack = neighbors(&task, true)?;
+        stack.reverse();
+        'path: while let Some(prev) = stack.pop() {
+            if !local.contains(&id(&prev)?) {
+                continue;
+            }
+            if is_teardown(&prev)? {
+                stack.extend(neighbors(&prev, true)?.into_iter().rev());
+            } else if !is_setup(&prev)? {
+                for next in neighbors(&prev, false)? {
+                    if local.contains(&id(&next)?) && !is_teardown(&next)? {
+                        continue 'path;
+                    }
+                }
+                result.push(prev);
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(crate) struct Projection {
     deps: Edges,
 }

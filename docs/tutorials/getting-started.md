@@ -21,7 +21,7 @@ uv가 `uv.lock`을 기준으로 의존성을 동기화하고, `.env`에 Airflow 
 ## 3. 테스트 실행
 
 ```sh
-uv run pytest
+mise run test
 ```
 
 `test/test_serve_http.py`에서 설치된 CLI로 서버를 시작해 `/health` 응답과 종료 동작을 확인합니다.

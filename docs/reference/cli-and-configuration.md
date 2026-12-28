@@ -98,18 +98,20 @@ uv add 'riir-airflow[compat,api-server]'
 
 | 명령 | 동작 |
 | --- | --- |
-| `mise run setup` | `uv sync --locked --inexact --no-install-project`, `.env` 생성, 파일 검사·포맷·전체 검사용 prek 훅 설치 |
-| `mise run check` | 포맷·prek 설정·Ruff·Clippy 검사, 확장 모듈 빌드, 전체 pytest 단일 세션, Zensical 빌드 (커밋 훅 및 CI) |
-| `mise run build` | maturin으로 pyo3 확장 모듈 빌드 |
+| `mise run setup` | `uv sync --locked --inexact --no-install-project`, `.env` 생성, 파일 검사·포맷·코드 검사·wheel 빌드용 prek 훅 설치 |
+| `mise run check-code` | Python 호환 경로·의존성·PyO3 호출 경계, 포맷·prek 설정·Ruff·Clippy 검사 (커밋 훅 및 CI) |
+| `mise run check` | 코드 검사, wheel 빌드 및 설치, 전체 pytest 단일 세션, Zensical 빌드 (CI) |
+| `mise run build` | `target/wheels`에 wheel 빌드 (커밋 훅) |
 | `mise run format` | Python `ruff format .`, Rust `cargo fmt --all` |
 | `mise run format-check` | Python `ruff format --check .`, Rust `cargo fmt --all -- --check` (파일 수정 없음) |
 | `mise run lint` | `ruff check` |
 | `mise run lint-fix` | `ruff check --fix` |
-| `mise run test` | `pytest` |
-| `mise run examples:basic` | Airflow 공식 예제 DAG 목록 및 import 오류를 비교 (CI의 독립 Step) |
+| `mise run test` | wheel 빌드 및 설치 후 pytest 실행 |
+| `mise run test-differential` | 같은 절차로 차분 테스트만 실행 |
+| `mise run examples:basic` | Airflow 공식 예제 DAG 목록 및 import 오류를 비교 (CI에서는 `-- --no-sync`로 테스트에서 설치한 wheel 재사용) |
 | `mise run docs` | `zensical serve` |
 | `mise run docs-check` | `zensical build` |
-| `mise run run` | 애플리케이션 실행 |
+| `mise run run` | setup 후 프로젝트를 동기화하고 애플리케이션 실행 |
 | `mise run clean` | 로컬 캐시와 Airflow 상태 정리 |
 | `mise run clean-hard` | 캐시 정리 후 가상환경 재생성 |
 

@@ -55,7 +55,7 @@ mise run setup       # 의존성 동기화, .env 생성, prek 훅 설치
 mise run check       # prek 설정 검사, 포맷/린트, 테스트, 문서 빌드
 mise run test-differential  # 차분 테스트만 실행
 cargo check          # Rust 확장 모듈 확인
-uv run pytest        # Python 테스트
+mise run test        # Python 테스트
 ```
 
 테스트 실행 명령은 [호환성 테스트 실행하기](how-to/compatibility-testing.md), 공개 API 검증의 목표는 [호환성 테스트 설계](explanation/compatibility-testing.md)를 참고하세요.

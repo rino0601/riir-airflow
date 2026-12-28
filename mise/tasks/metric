@@ -16,6 +16,8 @@ HISTORY_SIZE = 5
 COMPAT_WEIGHT = 1
 PYTHON_WEIGHT = 3
 OVERLAP_WEIGHT = 10
+CHECKER_PATH = "mise/check_python_dependencies.py"
+CHECKER_WEIGHT = 1_000
 
 
 def git(*args: str) -> bytes:
@@ -106,7 +108,7 @@ def current_changes(base: str) -> dict[str, int]:
 
     for name in paths(git("ls-files", "--others", "--exclude-standard", "-z")):
         delta = 0
-        if is_compat(name) or is_runtime_python(name):
+        if name == CHECKER_PATH or is_compat(name) or is_runtime_python(name):
             path = Path(name)
             if not path.is_symlink() and path.is_file():
                 content = path.read_bytes()
@@ -159,6 +161,8 @@ def main() -> None:
     compat_points = -COMPAT_WEIGHT * compat
     python_points = -PYTHON_WEIGHT * python
     overlap_points = -OVERLAP_WEIGHT * overlap
+    checker = changes.get(CHECKER_PATH, 0)
+    checker_points = -CHECKER_WEIGHT * max(checker, 0)
 
     print(f"Base: {base}")
     print(f"Recent main PRs: {history_size}/{HISTORY_SIZE}")
@@ -167,7 +171,8 @@ def main() -> None:
     print(f"{'Python runtime lines':<24}{python:>+10d}{python_points:>+10d}")
     print(f"{'Repeated file changes':<24}{overlap:>10d}{overlap_points:>+10d}")
     print(f"{'Airflow modules':<24}{delta:>+10d}{airflow_points:>+10d}")
-    score = compat_points + python_points + overlap_points + airflow_points
+    print(f"{'Dependency checker lines':<24}{checker:>+10d}{checker_points:>+10d}")
+    score = compat_points + python_points + overlap_points + airflow_points + checker_points
     print(f"Change score: {score:+d}")
     print(f"\nAirflow modules: {len(before)} -> {len(after)}")
     print("  Added:", ", ".join(sorted(after - before)) or "-")

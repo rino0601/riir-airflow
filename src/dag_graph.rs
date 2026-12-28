@@ -420,3 +420,103 @@ where
     }
     Ok(nonempty)
 }
+
+#[derive(Clone, Copy)]
+pub(crate) enum KeyKind {
+    TaskOrDag,
+    Group,
+}
+
+impl KeyKind {
+    pub(crate) fn validate(self, key: &str) -> Result<(), String> {
+        let (limit, extra) = match self {
+            Self::TaskOrDag => (250, "dots, "),
+            Self::Group => (200, ""),
+        };
+        let length = key.chars().count();
+        if length > limit {
+            return Err(format!(
+                "The key has to be less than {limit} characters, not {length}"
+            ));
+        }
+        // Python's $ also matches before a single final newline.
+        let value = key.strip_suffix('\n').unwrap_or(key);
+        if value.is_empty()
+            || !value.chars().all(|c| {
+                c.is_alphanumeric()
+                    || matches!(c, '-' | '_')
+                    || (c == '.' && matches!(self, Self::TaskOrDag))
+            })
+        {
+            return Err(format!(
+                "The key {key:?} has to be made of alphanumeric characters, dashes, {extra}and underscores exclusively"
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn relative_ids<E>(
+    mut frontier: HashSet<String>,
+    depth: Option<usize>,
+    adjacent: impl Fn(&str) -> Result<HashSet<String>, E>,
+) -> Result<HashSet<String>, E> {
+    let mut seen = HashSet::new();
+    for _ in 0..depth.unwrap_or(usize::MAX) {
+        if frontier.is_empty() {
+            break;
+        }
+        let mut next = HashSet::new();
+        for id in frontier {
+            if !seen.contains(&id) {
+                next.extend(adjacent(&id)?);
+                seen.insert(id);
+            }
+        }
+        frontier = next;
+    }
+    Ok(seen)
+}
+
+pub(crate) fn upstream_scope<T, E>(
+    upstream: Vec<T>,
+    downstream: Option<Vec<T>>,
+    only_setups: bool,
+    setup: impl Fn(&T) -> Result<bool, E>,
+    teardown: impl Fn(&T) -> Result<bool, E>,
+    children: impl Fn(&T) -> Result<Vec<T>, E>,
+    id: impl Fn(&T) -> Result<String, E>,
+) -> Result<Vec<T>, E> {
+    let mut reachable = HashSet::new();
+    if let Some(tasks) = &downstream {
+        for task in tasks {
+            if teardown(task)? {
+                reachable.insert(id(task)?);
+            }
+        }
+    }
+    let mut result = Vec::new();
+    for task in upstream {
+        if !setup(&task)? {
+            if downstream.is_none() {
+                result.push(task);
+            }
+            continue;
+        }
+        let mut cleanups = Vec::new();
+        let mut relevant = downstream.is_none();
+        for child in children(&task)? {
+            if teardown(&child)? {
+                relevant |= reachable.contains(&id(&child)?);
+                cleanups.push(child);
+            }
+        }
+        if relevant || cleanups.is_empty() {
+            result.push(task);
+            if !only_setups {
+                result.extend(cleanups);
+            }
+        }
+    }
+    Ok(result)
+}

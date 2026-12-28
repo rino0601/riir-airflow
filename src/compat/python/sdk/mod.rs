@@ -22,6 +22,7 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
     let module = match name {
         "conf" => py.import("airflow.sdk.configuration")?,
         "DAG" | "dag" => py.import("airflow.sdk.definitions.dag")?,
+        "TaskGroup" => py.import(definitions::taskgroup::MODULE_PATH)?,
         "Asset" => py.import("airflow.sdk.definitions.asset")?,
         "XComArg" => py.import("airflow.sdk.definitions.xcom_arg")?,
         _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),

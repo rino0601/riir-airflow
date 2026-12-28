@@ -172,16 +172,17 @@ fn connect(
     let py = modifier.py();
     // BaseOperator imports EdgeModifier. Resolve node types only when a DAG
     // declares a relationship, after the SDK has finished loading its classes.
-    let dag_node = py
-        .import("airflow.sdk.definitions._internal.node")?
-        .getattr("DAGNode")?;
+    let operator = py
+        .import("airflow.sdk.definitions._internal.abstractoperator")?
+        .getattr("AbstractOperator")?;
     let group_type = py
         .import("airflow.sdk.definitions.taskgroup")?
         .getattr("TaskGroup")?;
     let xcom_arg = py
         .import("airflow.sdk.definitions.xcom_arg")?
         .getattr("XComArg")?;
-    let allowed = PyTuple::new(py, [&group_type, &xcom_arg, &dag_node])?;
+    let dag_node = PyTuple::new(py, [&operator, &group_type])?;
+    let allowed = PyTuple::new(py, [&xcom_arg, dag_node.as_any()])?;
 
     let sequence = py.import("collections.abc")?.getattr("Sequence")?;
     let nodes = if other.is_instance(&sequence)? {

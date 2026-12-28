@@ -238,6 +238,7 @@ pub(crate) fn _collect_bundle<'py>(
     root: PathBuf,
     check: Obj<'py>,
     team: Option<String>,
+    target: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = BundleResults {
         name,
@@ -255,8 +256,27 @@ pub(crate) fn _collect_bundle<'py>(
     data.set_item("sources", out.sources)?;
     data.set_item("warnings", out.warnings)?;
     data.set_item("cycles", out.cycles)?;
-    data.set_item("errors", &scan.errors)?;
-    data.set_item("parsed", scan.parsed())?;
+    if scan.dags.contains_key(target) {
+        let files = scan.sync_files(&out.name, &out.root, |path| {
+            match claimed(py, &out.name, path) {
+                Err(err) if err.is_instance_of::<PyException>(py) => {
+                    py.import("logging")?.call_method1(
+                        "error",
+                        (
+                            "Cannot load the Dag importer for %s in bundle %s: %s",
+                            path,
+                            &out.name,
+                            err.value(py),
+                        ),
+                    )?;
+                    Ok(false)
+                }
+                result => result,
+            }
+        })?;
+        data.set_item("errors", files.errors)?;
+        data.set_item("parsed", files.parsed)?;
+    }
     Ok(data)
 }
 
@@ -319,4 +339,21 @@ fn scan_folder<'py>(
         }
     }
     Ok(scan)
+}
+
+fn claimed(py: Python<'_>, name: &str, path: &std::path::Path) -> PyResult<bool> {
+    let registry = py
+        .import("airflow.sdk.importers")?
+        .call_method1("get_importer_registry", (name,))?;
+    let error = registry.getattr("coordinator_importer_error")?;
+    if !error.is_none() {
+        return Err(PyErr::from_value(error));
+    }
+    let file = py.import("pathlib")?.getattr("Path")?.call1((path,))?;
+    let importer = registry.call_method1("get_importer", (&file,))?;
+    let coordinator = py
+        .import("airflow.sdk.coordinators._dag_importer")?
+        .getattr("CoordinatorDagImporter")?;
+    Ok(importer.is_instance(&coordinator)?
+        && importer.call_method1("can_handle", (file,))?.is_truthy()?)
 }

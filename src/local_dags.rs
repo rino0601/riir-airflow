@@ -1,6 +1,6 @@
 //! One local scan. Discovery order chooses the owner of each ID, while
 //! display order is lexical for both CLI views.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 #[derive(Default)]
@@ -15,7 +15,7 @@ pub(crate) fn discovery_scope(root: &Path) -> Option<&Path> {
     if root.is_dir() {
         Some(root)
     } else {
-        root.ancestors().find(|path| path.is_file())
+        enclosing_file(root)
     }
 }
 
@@ -46,8 +46,44 @@ impl LocalDags {
         );
     }
 
-    pub(crate) fn parsed(&self) -> Vec<&String> {
-        self.versions.keys().collect()
+    pub(crate) fn sync_files<E>(
+        &self,
+        name: &str,
+        root: &Path,
+        mut claimed: impl FnMut(&Path) -> Result<bool, E>,
+    ) -> Result<SyncFiles, E> {
+        let mut files = SyncFiles::default();
+        let key = |path: &Path| {
+            (
+                name.to_owned(),
+                path.strip_prefix(root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+        };
+        for source in self
+            .versions
+            .keys()
+            .chain(self.errors.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            let file = key(Path::new(source));
+            let path = root.join(&file.1);
+            if claimed(&path)? {
+                continue;
+            }
+            if let Some(error) = self.errors.get(source) {
+                files.errors.insert(file.clone(), error.clone());
+            }
+            files.parsed.insert(file);
+            if self.versions.contains_key(source)
+                && let Some(archive) = enclosing_file(&path)
+            {
+                files.parsed.insert(key(archive));
+            }
+        }
+        Ok(files)
     }
 
     pub(crate) fn accept(&mut self, id: String, path: String) -> bool {
@@ -61,4 +97,31 @@ impl LocalDags {
         self.dags.insert(id, path);
         true
     }
+}
+
+fn enclosing_file(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|candidate| candidate.is_file())
+}
+
+#[derive(Default)]
+pub(crate) struct SyncFiles {
+    pub(crate) parsed: BTreeSet<(String, String)>,
+    pub(crate) errors: BTreeMap<(String, String), String>,
+}
+
+/// Explicit routes win even if their importer declines the file.
+pub(crate) fn select_importer<T, E>(
+    route: Option<T>,
+    registered: impl FnOnce() -> Result<Vec<T>, E>,
+    mut handles: impl FnMut(&T) -> Result<bool, E>,
+) -> Result<Option<T>, E> {
+    if route.is_some() {
+        return Ok(route);
+    }
+    for importer in registered()?.into_iter().rev() {
+        if handles(&importer)? {
+            return Ok(Some(importer));
+        }
+    }
+    Ok(None)
 }

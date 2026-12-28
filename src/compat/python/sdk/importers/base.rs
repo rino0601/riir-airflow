@@ -752,20 +752,12 @@ fn lookup<'py>(slf: &Obj<'py>, definition: &Obj<'py>) -> PyResult<Obj<'py>> {
     let route = slf
         .getattr("_routes")?
         .call_method1("get", (get_file_suffix(definition)?,))?;
-    if !route.is_none() {
-        return Ok(route);
-    }
-    for i in slf
-        .getattr("_ordered")?
-        .call_method0("__reversed__")?
-        .try_iter()?
-    {
-        let i = i?;
-        if i.call_method1("can_handle", (definition,))?.is_truthy()? {
-            return Ok(i);
-        }
-    }
-    Ok(route)
+    Ok(crate::local_dags::select_importer(
+        (!route.is_none()).then_some(route),
+        || slf.getattr("_ordered")?.extract::<Vec<Obj<'py>>>(),
+        |i| i.call_method1("can_handle", (definition,))?.is_truthy(),
+    )?
+    .unwrap_or_else(|| slf.py().None().into_bound(slf.py())))
 }
 #[pyfunction]
 fn get_importer<'py>(slf: &Obj<'py>, definition: &Obj<'py>) -> PyResult<Obj<'py>> {

@@ -8,6 +8,8 @@ class BundleImporter(importers.AbstractDagImporter[importers.FileDagDefinition])
         return True
 
     def list_dag_definitions(self, bundle, *, safe_mode=True):
+        for source in ("owned.min.mjs", "unowned.mjs"):
+            yield importers.DagImportError(source, "routing failure")
         yield importers.FilesystemDagDefinition(bundle.path / "extra.sample")
 
     def import_definition(self, definition, bundle):

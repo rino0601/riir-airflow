@@ -141,7 +141,7 @@ fn timeout<'py>(reference: &Obj<'py>) -> PyResult<Obj<'py>> {
             if e.is_instance_of::<PyImportError>(py)
                 || e.is_instance_of::<PyAttributeError>(py) =>
         {
-            PyFloat::new(py, 30.).into_any()
+            conf(py)?.call_method1("getfloat", ("core", "dagbag_import_timeout"))?
         }
         Err(e) => return Err(e),
     };

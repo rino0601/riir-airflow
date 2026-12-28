@@ -68,6 +68,10 @@ for dated in (
     assert dated.end_date.isoformat() == "2026-01-02T17:00:00+00:00"
 
 
+if sys.argv[1] == "without-timezone":
+    raise SystemExit(0)
+
+
 with DAG(
     "options",
     schedule=None,

@@ -1,11 +1,17 @@
 #!/usr/bin/env python
 """Report changes in porting debt and recent file overlap."""
 
+import io
 import os
 import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from check_python_dependencies import runtime_imports  # noqa: E402
+
+AIRFLOW_WEIGHT = 200
 HISTORY_SIZE = 5
 COMPAT_WEIGHT = 1
 PYTHON_WEIGHT = 3
@@ -26,6 +32,56 @@ def is_compat(path: str) -> bool:
 
 def is_runtime_python(path: str) -> bool:
     return path.startswith(("python/", "src/")) and path.endswith(".py")
+
+
+def base_sources(base: str):
+    # Read blobs together so scoring needs no extra checkout or per-file Git processes.
+    blobs = {}
+    for entry in git("ls-tree", "-r", "-z", base, "--", "python", "src").split(b"\0"):
+        if not entry:
+            continue
+        metadata, name = entry.split(b"\t", 1)
+        mode, _, oid = metadata.split()
+        if mode.startswith(b"100") and name.endswith((b".py", b".rs")):
+            blobs[Path(os.fsdecode(name))] = oid
+    data = io.BytesIO(
+        subprocess.check_output(
+            ["git", "cat-file", "--batch"],
+            input=b"".join(oid + b"\n" for oid in blobs.values()),
+        )
+    )
+    for path in blobs:
+        size = int(data.readline().split()[2])
+        yield path, data.read(size).decode()
+        data.read(1)  # separator after each blob
+
+
+def worktree_sources():
+    names = paths(
+        git(
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "python",
+            "src",
+        )
+    )
+    for name in sorted(names):
+        path = Path(name)
+        if path.suffix in {".py", ".rs"} and path.is_file() and not path.is_symlink():
+            yield path, path.read_text()
+
+
+def airflow_modules(files) -> set[str]:
+    # Unresolved dynamic imports are diagnosed by the dependency check.
+    return {
+        module
+        for _, module in runtime_imports(files, set())
+        if module == "airflow" or module.startswith("airflow.")
+    }
 
 
 def current_changes(base: str) -> dict[str, int]:
@@ -96,6 +152,10 @@ def main() -> None:
     compat = sum(delta for path, delta in changes.items() if is_compat(path))
     python = sum(delta for path, delta in changes.items() if is_runtime_python(path))
     overlap = sum(recent[path] for path in changes)
+    before = airflow_modules(base_sources(base))
+    after = airflow_modules(worktree_sources())
+    delta = len(after) - len(before)
+    airflow_points = -AIRFLOW_WEIGHT * delta
     compat_points = -COMPAT_WEIGHT * compat
     python_points = -PYTHON_WEIGHT * python
     overlap_points = -OVERLAP_WEIGHT * overlap
@@ -106,7 +166,12 @@ def main() -> None:
     print(f"{'Compat lines':<24}{compat:>+10d}{compat_points:>+10d}")
     print(f"{'Python runtime lines':<24}{python:>+10d}{python_points:>+10d}")
     print(f"{'Repeated file changes':<24}{overlap:>10d}{overlap_points:>+10d}")
-    print(f"Change score: {compat_points + python_points + overlap_points:+d}")
+    print(f"{'Airflow modules':<24}{delta:>+10d}{airflow_points:>+10d}")
+    score = compat_points + python_points + overlap_points + airflow_points
+    print(f"Change score: {score:+d}")
+    print(f"\nAirflow modules: {len(before)} -> {len(after)}")
+    print("  Added:", ", ".join(sorted(after - before)) or "-")
+    print("  Removed:", ", ".join(sorted(before - after)) or "-")
 
     print("\nRecent file hotspots (* changed now):")
     for path, count in sorted(recent.items(), key=lambda item: (-item[1], item[0])):

@@ -223,8 +223,8 @@ DYNAMIC_PYTHON_IMPORTS = {
 }
 
 
-def python_imports(path, errors):
-    tree = ast.parse(path.read_text(), filename=str(path))
+def python_imports(path, source, errors):
+    tree = ast.parse(source, filename=str(path))
     module_importers = {"__import__", "import_module"}
     dynamic_counts = Counter()
     for node in ast.walk(tree):
@@ -262,6 +262,33 @@ def python_imports(path, errors):
             dynamic_counts[key] += 1
             if key not in DYNAMIC_PYTHON_IMPORTS or dynamic_counts[key] > 1:
                 errors.add(f"{path}: unresolved Python import: {expression}")
+
+
+def runtime_imports(files, errors):
+    sources = {}
+    for path, source in files:
+        if path.suffix == ".py":
+            for module in python_imports(path, source, errors):
+                yield path, module
+        elif path.suffix == ".rs":
+            sources[path] = rust_tokens(source)
+
+    constants = defaultdict(set)
+    for tokens in sources.values():
+        for name, values in rust_constants(tokens).items():
+            constants[name].update(values)
+    # Follow aliases such as const ASSET: &str = module::MODULE_PATH.
+    for tokens in sources.values():
+        for i in range(len(tokens) - 6):
+            if tokens[i] != "const" or tokens[i + 2 : i + 6] != [":", "&", "str", "="]:
+                continue
+            end = tokens.index(";", i + 6)
+            target = tokens[i + 6 : end]
+            if target and all(part == "::" or part.isidentifier() for part in target):
+                constants[tokens[i + 1]].update(constants.get(target[-1], ()))
+    for path, tokens in sources.items():
+        for module in rust_imports(path, tokens, constants, errors):
+            yield path, module
 
 
 def main():
@@ -303,30 +330,13 @@ def main():
         else:
             errors.add(f"{path}: unapproved Python import: {module}")
 
-    for path in sorted(Path("python").rglob("*.py")):
-        for module in python_imports(path, errors):
-            check(path, module)
-
-    sources = {
-        path: rust_tokens(path.read_text())
-        for path in sorted(Path("src").rglob("*.rs"))
-    }
-    constants = defaultdict(set)
-    for tokens in sources.values():
-        for name, values in rust_constants(tokens).items():
-            constants[name].update(values)
-    # Follow aliases such as const ASSET: &str = module::MODULE_PATH.
-    for tokens in sources.values():
-        for i in range(len(tokens) - 6):
-            if tokens[i] != "const" or tokens[i + 2 : i + 6] != [":", "&", "str", "="]:
-                continue
-            end = tokens.index(";", i + 6)
-            target = tokens[i + 6 : end]
-            if target and all(part == "::" or part.isidentifier() for part in target):
-                constants[tokens[i + 1]].update(constants.get(target[-1], ()))
-    for path, tokens in sources.items():
-        for module in rust_imports(path, tokens, constants, errors):
-            check(path, module)
+    files = (
+        (path, path.read_text())
+        for root_dir, pattern in (("python", "*.py"), ("src", "*.rs"))
+        for path in sorted(Path(root_dir).rglob(pattern))
+    )
+    for path, module in runtime_imports(files, errors):
+        check(path, module)
 
     for package in packages.keys() - used:
         errors.add(f"mise/python-dependencies.toml: unused dependency: {package}")

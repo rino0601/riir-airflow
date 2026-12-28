@@ -99,6 +99,9 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode):
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
+        AIRFLOW__SDK__COORDINATORS=json.dumps(
+            {"node": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator"}}
+        ),
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
         DAG_TEST_NATIVE=str(mode == "riir"),
     )
@@ -134,6 +137,9 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode):
         assert db.execute(
             "SELECT bundle_name, source_reference FROM import_error WHERE stacktrace LIKE '%bundle failure%'"
         ).fetchall() == [("selected", "broken.py")]
+        assert db.execute(
+            "SELECT source_reference FROM import_error WHERE stacktrace LIKE '%routing failure%'"
+        ).fetchall() == [("unowned.mjs",)]
         assert db.execute(
             "SELECT fileloc, source_code FROM dag_code ORDER BY fileloc DESC"
         ).fetchall() == [(str(probe), probe.read_text())] * 2 + [

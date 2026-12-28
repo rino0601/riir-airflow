@@ -15,7 +15,6 @@ from unittest.mock import patch
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.dag_processing.collection import update_dag_parsing_results_in_db
-from airflow.dag_processing.importer_routing import get_claiming_importer
 from airflow.executors.base_executor import ExecutorLoader
 from airflow.executors.local_executor import LocalExecutor
 from airflow.executors.workloads import BundleInfo, ExecuteTask, TaskInstanceDTO
@@ -30,7 +29,6 @@ from airflow.serialization.serialized_objects import (
     DagSerialization,
     LazyDeserializedDAG,
 )
-from airflow.utils.file import find_enclosing_file
 from airflow.utils.session import create_session
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -72,25 +70,6 @@ def _check_bundle_dag(dag, team):
 
 
 def _sync_bundle(bundle, scan):
-    name, root = bundle.name, bundle.path
-
-    def relative_path(file):
-        return str(file.relative_to(root) if file.is_relative_to(root) else file)
-
-    errors = {}
-    parsed = set()
-    definitions = set(scan["parsed"])
-    for path in definitions.union(scan["errors"]):
-        relative = relative_path(Path(path))
-        if get_claiming_importer(root / relative, name) is not None:
-            continue
-        key = (name, relative)
-        parsed.add(key)
-        if path in scan["errors"]:
-            errors[key] = scan["errors"][path]
-        if path in definitions and (archive := find_enclosing_file(root / relative)):
-            parsed.add((name, relative_path(archive)))
-
     notices = set()
     for dag_id, dag in scan["dags"].items():
         if (cycle := scan["cycles"][dag_id]) is not None:
@@ -104,14 +83,14 @@ def _sync_bundle(bundle, scan):
 
     with create_session() as session:
         update_dag_parsing_results_in_db(
-            name,
+            bundle.name,
             bundle.version,
             [LazyDeserializedDAG.from_dag(dag) for dag in scan["dags"].values()],
-            errors,
+            scan["errors"],
             None,
             notices,
             session=session,
-            files_parsed=parsed,
+            files_parsed=scan["parsed"],
             dag_source_codes=scan["sources"],
         )
 
@@ -133,7 +112,7 @@ def _create_run(dag, session, run_after, logical_date, run_conf):
             else None
         )
         scan = _lowlevel._collect_bundle(
-            bundle.name, bundle.path, _check_bundle_dag, team
+            bundle.name, bundle.path, _check_bundle_dag, team, dag.dag_id
         )
         if dag.dag_id in scan["dags"]:
             _sync_bundle(bundle, scan)

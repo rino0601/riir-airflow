@@ -138,5 +138,19 @@ registry.register_specs(
 assert registry.can_handle("example.foo")
 with pytest.raises(AirflowConfigException, match="missing.Loader"):
     registry.get_importer("example.foo")
+
+
+class Fallback(Custom):
+    supported_extensions = []
+
+    def can_handle(self, definition):
+        return True
+
+
+registry.register(Fallback())
+last = Fallback()
+registry.register(last)
+assert registry.get_importer("example.unknown") is last
+assert registry.get_importer(plain) is custom
 importers.reset_importer_registry()
 assert importers.get_importer_registry() is not registry

@@ -1477,3 +1477,44 @@ print(json.dumps({
 """
     )
     assert all(report.values()), report
+
+
+@pytest.mark.parametrize("provider", [False, True])
+def test_standalone_airflow_packages(tmp_path, provider):
+    import importlib.util
+    from pathlib import Path
+
+    for name in ("riir_airflow", "pluggy", "wrapt", "attrs", "attr"):
+        package = Path(importlib.util.find_spec(name).origin).parent
+        (tmp_path / name).symlink_to(package, target_is_directory=True)
+    if provider:
+        providers = tmp_path / "airflow" / "providers"
+        providers.mkdir(parents=True)
+        (providers / "example.py").write_text("value = 42")
+    subprocess.run(
+        [
+            sys.executable,
+            "-IS",
+            "-c",
+            """
+import sys
+sys.path.insert(0, sys.argv[1])
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+import airflow
+import airflow.sdk
+from airflow.utils.state import TaskInstanceState
+
+assert airflow.__version__ == "3.4.0"
+assert airflow.sdk.__version__ == "1.4.0"
+assert TaskInstanceState.SUCCESS == "success"
+if sys.argv[2] == "True":
+    from airflow.providers.example import value
+    assert value == 42
+""",
+            str(tmp_path),
+            str(provider),
+        ],
+        check=True,
+        timeout=30,
+    )

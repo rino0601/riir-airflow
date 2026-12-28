@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib
 import importlib.machinery
 import importlib.util
+import pkgutil
 import sys
 from collections.abc import Mapping
 from types import ModuleType
@@ -25,6 +26,15 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
     # replacements available to those imports before importing any parent.
     loader = _ReplacementLoader(modules)
     sys.meta_path.insert(0, loader)
+    if "airflow" in modules:
+        # Keep native children lazy. Some still need unported Airflow siblings.
+        try:
+            importlib.import_module("airflow")
+        except BaseException:
+            sys.meta_path.remove(loader)
+            raise
+        _active = True
+        return
     try:
         for path in sorted(modules, key=lambda name: (name.count("."), name)):
             _install(path, modules[path], loader)
@@ -36,8 +46,18 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
 class _ReplacementLoader:
     def __init__(self, modules: Mapping[str, ModuleType]) -> None:
         self.modules = modules
+        self.packages = set()
+        if "airflow" in modules:
+            for name in modules:
+                while "." in name:
+                    name = name.rpartition(".")[0]
+                    self.packages.add(name)
 
     def find_spec(self, fullname, path=None, target=None):
+        if fullname in self.packages:
+            spec = importlib.util.spec_from_loader(fullname, self, is_package=True)
+            spec.submodule_search_locations = pkgutil.extend_path([], fullname)
+            return spec
         if fullname in self.modules:
             if "__path__" in vars(self.modules[fullname]):
                 return importlib.util.spec_from_loader(fullname, self, is_package=True)
@@ -50,7 +70,7 @@ class _ReplacementLoader:
         return None
 
     def create_module(self, spec):
-        return self.modules[spec.name]
+        return self.modules.get(spec.name)
 
     def exec_module(self, module):
         initialize = vars(module).get("_riir_exec_module")

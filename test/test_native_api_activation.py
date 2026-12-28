@@ -1531,6 +1531,33 @@ from airflow.sdk import TaskGroup, DAG
 from airflow.sdk.definitions.taskgroup import TaskGroup as Group
 from airflow.sdk.definitions.dag import DAG as Dag
 assert TaskGroup is Group and DAG is Dag
+from airflow.sdk import Param, ParamsDict
+from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.sdk.definitions import param
+from airflow.sdk.exceptions import ParamValidationError
+assert Param is param.Param and ParamsDict is param.ParamsDict
+count = Param(1, type="integer")
+params = ParamsDict({"count": count, "empty": None})
+assert params.get_param("count") is count
+assert params.validate() == {"count": 1, "empty": None}
+params.update({"count": 2})
+try:
+    params["count"] = "invalid"
+except ParamValidationError:
+    pass
+else:
+    raise AssertionError("invalid update accepted")
+assert params["count"] == count.resolve() == 2
+dag = DAG("parameters", schedule=BaseTimetable(), params={"count": count})
+assert type(dag.params) is ParamsDict and dag.params["count"] == 2
+assert dag.param("fallback", 3).resolve({}) == 3
+assert dag.param("count").resolve({"params": {"count": 4}}) == 4
+try:
+    DAG("required", schedule=BaseTimetable(), params={"missing": Param()})
+except ValueError as error:
+    assert isinstance(error.__cause__, ParamValidationError)
+else:
+    raise AssertionError("required parameter accepted without a default")
 class Workflow:
     dag_id = "workflow"
 dag = Workflow()

@@ -318,3 +318,105 @@ impl GroupCycleReport {
         ))
     }
 }
+
+pub(crate) enum Relatives {
+    Downstream,
+    DirectDownstream,
+    Upstream,
+    SetupsAndTeardowns,
+}
+
+pub(crate) struct Subset {
+    pub downstream: bool,
+    pub upstream: bool,
+    pub direct_upstream: bool,
+}
+
+impl Subset {
+    pub(crate) fn select<T, I, E>(
+        self,
+        matched: Vec<(String, T)>,
+        id: impl Fn(&T) -> Result<String, E>,
+        is_setup: impl Fn(&T) -> Result<bool, E>,
+        is_teardown: impl Fn(&T) -> Result<bool, E>,
+        relatives: impl Fn(&T, Relatives) -> Result<I, E>,
+        parents: impl Fn(&str) -> Result<HashSet<String>, E>,
+    ) -> Result<HashSet<String>, E>
+    where
+        I: Iterator<Item = Result<T, E>>,
+    {
+        let mut keep = HashSet::new();
+        let include_scope = |task: &T, keep: &mut HashSet<String>| -> Result<(), E> {
+            if !is_setup(task)? && !is_teardown(task)? {
+                for relative in relatives(task, Relatives::SetupsAndTeardowns)? {
+                    keep.insert(id(&relative?)?);
+                }
+            }
+            Ok(())
+        };
+        for (key, task) in matched {
+            keep.insert(key);
+            if self.downstream {
+                for child in relatives(&task, Relatives::Downstream)? {
+                    let child = child?;
+                    keep.insert(id(&child)?);
+                    include_scope(&child, &mut keep)?;
+                }
+            } else if is_setup(&task)? {
+                for child in relatives(&task, Relatives::DirectDownstream)? {
+                    let child = child?;
+                    if is_teardown(&child)? {
+                        keep.insert(id(&child)?);
+                    }
+                }
+            }
+            if self.upstream {
+                for relative in relatives(&task, Relatives::Upstream)? {
+                    keep.insert(id(&relative?)?);
+                }
+            } else {
+                include_scope(&task, &mut keep)?;
+            }
+        }
+        // Expand the completed selection by exactly one edge.
+        if self.direct_upstream {
+            let mut extra = HashSet::new();
+            for key in &keep {
+                extra.extend(parents(key)?);
+            }
+            keep.extend(extra);
+        }
+        Ok(keep)
+    }
+}
+
+// A group survives only if at least one descendant task survives.
+pub(crate) fn prune_group<G, I, E>(
+    group: &G,
+    selected: &HashSet<String>,
+    children: &impl Fn(&G) -> Result<I, E>,
+    attach: &impl Fn(&G, &str) -> Result<(), E>,
+    remove: &impl Fn(&G, &str) -> Result<(), E>,
+) -> Result<bool, E>
+where
+    I: Iterator<Item = Result<(String, Option<G>), E>>,
+{
+    let mut nonempty = false;
+    for child in children(group)? {
+        let (id, subgroup) = child?;
+        let retain = if let Some(subgroup) = subgroup {
+            prune_group(&subgroup, selected, children, attach, remove)?
+        } else if selected.contains(&id) {
+            attach(group, &id)?;
+            true
+        } else {
+            false
+        };
+        if retain {
+            nonempty = true;
+        } else {
+            remove(group, &id)?;
+        }
+    }
+    Ok(nonempty)
+}

@@ -173,3 +173,31 @@ assert [str(w.message) for w in caught] == [
     "dependencies are deprecated and will fail Dag parsing in Airflow 3.5. See "
     '"Cyclic TaskGroup dependencies" in the docs.'
 ]
+
+
+with DAG("subset_groups", schedule=None) as grouped:
+    first = EmptyOperator(task_id="first")
+    middle = EmptyOperator(task_id="middle")
+    with TaskGroup("outer"):
+        with TaskGroup("inner"):
+            target = EmptyOperator(task_id="target")
+        with TaskGroup("other"):
+            EmptyOperator(task_id="unused")
+    first >> middle >> target
+
+part = grouped.partial_subset(
+    "target", include_upstream=False, include_direct_upstream=True
+)
+assert set(part.task_ids) == {"middle", "outer.inner.target"}
+assert set(part.task_group_dict) == {"outer", "outer.inner"}
+assert part["outer.inner"].children[target.task_id] is part[target.task_id]
+assert part[target.task_id].dag is part
+assert not part["middle"].upstream_task_ids
+assert grouped["middle"].upstream_task_ids == {"first"}
+assert set(
+    grouped.partial_subset(["first"], include_downstream=True, depth=1).task_ids
+) == {"first", "middle"}
+assert set(dependencies.partial_subset(["setup"], include_upstream=False).task_ids) == {
+    "setup",
+    "cleanup",
+}

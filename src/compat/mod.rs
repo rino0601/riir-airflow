@@ -5,7 +5,7 @@ pub(crate) mod cli;
 pub(crate) mod datamodels;
 pub(crate) mod local_dags;
 mod logging;
-pub(crate) mod objects;
+mod objects;
 pub(crate) mod process_title;
 mod provider_runtime;
 mod providers_discovery;

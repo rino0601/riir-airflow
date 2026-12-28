@@ -37,7 +37,6 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::compat::local_dags::_collect_bundle,
         m
     )?)?;
-    m.add_function(wrap_pyfunction!(crate::compat::objects::import_object, m)?)?;
     m.add_function(wrap_pyfunction!(_sqlite_path, m)?)?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(cli_entry, m)?)?;

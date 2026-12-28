@@ -552,7 +552,9 @@ pub(super) fn specs<'py>(configs: &Obj<'py>, context: &str) -> PyResult<Vec<Spec
 impl<'py> Spec<'py> {
     pub fn build(&self) -> PyResult<Obj<'py>> {
         let py = self.path.py();
-        let importer = crate::compat::objects::import_object(&self.path)
+        let importer = py
+            .import("airflow.sdk._shared.module_loading")?
+            .call_method1("import_string", (&self.path,))
             .and_then(|cls| cls.call((), Some(&self.kwargs)))
             .map_err(|e| {
                 if !e.is_instance_of::<PyException>(py) {

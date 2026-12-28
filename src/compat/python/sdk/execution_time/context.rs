@@ -1171,7 +1171,9 @@ fn _get_worker_state_store_backend(py: Python<'_>) -> PyResult<Bound<'_, PyAny>>
     if !name.is_truthy()? {
         return Ok(py.None().into_bound(py));
     }
-    let result = crate::compat::objects::import_object(&name).and_then(|class| class.call0());
+    let result = object(py, "airflow.sdk._shared.module_loading", "import_string")?
+        .call1((&name,))
+        .and_then(|class| class.call0());
     match result {
         Err(error)
             if error.is_instance_of::<PyImportError>(py)

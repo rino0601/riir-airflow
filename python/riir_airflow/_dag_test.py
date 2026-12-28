@@ -168,6 +168,7 @@ def _wait_for_worker(executor):
 
 
 def _run_task(*, ti, task, run_triggerer=False):
+    from airflow.sdk._shared.module_loading import import_string
     from airflow.sdk.api.datamodels._generated import TaskInstance
     from airflow.sdk.execution_time.comms import DeferTask
     from airflow.sdk.execution_time.supervisor import (
@@ -197,9 +198,7 @@ def _run_task(*, ti, task, run_triggerer=False):
             if not isinstance(ti, TaskInstanceDTO):
                 ti.state = result.state
             return result
-        trigger = _lowlevel._import_object(msg.classpath)(
-            **deserialize(msg.trigger_kwargs)
-        )
+        trigger = import_string(msg.classpath)(**deserialize(msg.trigger_kwargs))
         event = InProcessTestSupervisor.run_trigger_in_process(
             trigger=trigger, ti=runtime
         )

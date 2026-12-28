@@ -1,3 +1,4 @@
+use crate::compat::objects::qualname;
 use pyo3::exceptions::{PyAttributeError, PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -22,7 +23,7 @@ use pyo3::types::{PyAny, PyDict, PyFrozenSet, PyList, PyModule, PySet, PyString,
 
 pub const MODULE_PATH: &str = "airflow.plugins_manager";
 const SHARED: &str = "airflow._shared.plugins_manager";
-use crate::compat::objects::{import_object, qualname};
+const MODULE_LOADING: &str = "airflow._shared.module_loading";
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 
 const SHARED_EXPORTS: &[&str] = &[
@@ -122,9 +123,10 @@ fn load_provider_plugins<'py>(
     let Some(registry) = crate::compat::provider_runtime::core_registry(py)? else {
         return Ok(plugins);
     };
+    let import_string = py.import(MODULE_LOADING)?.getattr("import_string")?;
     let valid = shared.getattr("is_valid_plugin")?;
     for (path, name, _) in &registry.plugins {
-        let plugin = match import_object(&PyString::new(py, path)) {
+        let plugin = match import_string.call1((path,)) {
             Ok(plugin) if plugin.is_truthy()? => plugin,
             Ok(_) => continue,
             Err(error) if error.is_instance_of::<PyException>(py) => {

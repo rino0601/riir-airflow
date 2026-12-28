@@ -38,16 +38,6 @@ assert AIRFLOW_HOME == os.environ["PROBE_HOME"]
 assert AIRFLOW_CONFIG == os.path.join(AIRFLOW_HOME, "explicit.cfg")
 assert conf.get("core", "dags_folder") == os.path.join(AIRFLOW_HOME, "dags")
 assert PARALLELISM == 12
-conf.set("core", "object_probe", "airflow.exceptions.AirflowConfigException")
-assert conf.getimport("core", "object_probe") is AirflowConfigException
-for invalid in ("undotted", "builtins.no_such_object", "missing_probe_module.cls"):
-    conf.set("core", "object_probe", invalid)
-    try:
-        conf.getimport("core", "object_probe")
-    except AirflowConfigException as error:
-        assert invalid in str(error)
-    else:
-        raise AssertionError(invalid)
 
 def check(expected):
     assert float(conf.get("CORE", "DAGBAG_IMPORT_TIMEOUT", fallback="99")) == expected

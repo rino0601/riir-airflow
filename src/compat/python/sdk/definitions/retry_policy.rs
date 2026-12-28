@@ -65,7 +65,10 @@ fn log<'py>(py: Python<'py>) -> PyResult<Object<'py>> {
 
 fn import_spec<'py>(spec: &Object<'py>, warning: &str) -> PyResult<Option<Object<'py>>> {
     let py = spec.py();
-    match crate::compat::objects::import_object(spec) {
+    let import_string = py
+        .import("airflow.sdk.module_loading")?
+        .getattr("import_string")?;
+    match import_string.call1((spec,)) {
         Ok(resolved) => Ok(Some(resolved)),
         Err(error)
             if error.is_instance_of::<PyImportError>(py)

@@ -1,4 +1,5 @@
 use crate::compat::definition_context as scope;
+use crate::compat::timezone::utc_date;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -753,12 +754,9 @@ fn mapped<'p>(s: &Obj<'p>, opts: Dict<'p>, input: Obj<'p>, strict: bool) -> PyRe
     if get(&partial, "wait_for_downstream")?.is_truthy()? {
         partial.set_item("depends_on_past", true)?;
     }
+    let default_zone = sym(py, OP, "_default_timezone")?;
     for k in ["start_date", "end_date"] {
-        args.set_item(
-            k,
-            sym(py, "airflow.sdk", "timezone")?
-                .call_method1("convert_to_utc", (pop(&partial, k)?,))?,
-        )?;
+        args.set_item(k, utc_date(pop(&partial, k)?, &default_zone)?)?;
     }
     if let Some(n) = partial.get_item("pool_slots")?
         && n.lt(1)?

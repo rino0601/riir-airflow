@@ -7,15 +7,26 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "provider-first"])
+@pytest.mark.parametrize(
+    "mode", ["airflow", "riir", "without-timezone", "provider-first"]
+)
 def test_base_operator(tmp_path, mode):
     probe = Path(__file__).with_name("probes") / "base_operator.py"
-    env = {**os.environ, "AIRFLOW_HOME": str(tmp_path)}
-    if mode == "riir":
-        # Exercise the public SDK without the installed operator implementation.
+    env = {
+        **os.environ,
+        "AIRFLOW_HOME": str(tmp_path),
+        "AIRFLOW__CORE__DEFAULT_TIMEZONE": "Asia/Seoul",
+    }
+    if mode in ("riir", "without-timezone"):
+        # Remove one installed SDK module at a time.
         source = distribution("apache-airflow-task-sdk").locate_file("airflow")
         target = tmp_path / "airflow"
-        for excluded in ("sdk", "bases", "operator.py"):
+        path = (
+            ("sdk", "bases", "operator.py")
+            if mode == "riir"
+            else ("sdk", "timezone.py")
+        )
+        for excluded in path:
             target.mkdir()
             for child in source.iterdir():
                 if child.name not in (excluded, "__pycache__"):

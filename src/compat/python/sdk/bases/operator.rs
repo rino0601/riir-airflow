@@ -1,5 +1,6 @@
 use crate::compat::definition_context as scope;
 use crate::compat::setup_teardown::SetupTeardownContext;
+use crate::compat::timezone::{register_default, utc_date};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -25,7 +26,7 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let shared = py.import("airflow.sdk.definitions._internal.abstractoperator")?;
-    m.add("timezone", py.import("airflow.sdk.timezone")?)?;
+    register_default(m)?;
     let builtins = py.import("builtins")?;
     m.add(
         "__all__",
@@ -1208,6 +1209,7 @@ fn initialize<'p>(
     crate::compat::dag_node::validate_key(&task_id, crate::dag_graph::KeyKind::TaskOrDag)?;
     let sdk = py.import("airflow.sdk")?;
     let dag = values.call_method1("pop", ("dag",))?;
+    let default_zone = py.import(MODULE_PATH)?.getattr("_default_timezone")?;
     for (key, mut value) in values.iter() {
         let name = key.extract::<String>()?;
         if matches!(name.as_str(), "default_args" | "sla") {
@@ -1234,9 +1236,7 @@ fn initialize<'p>(
                 return Err(PyTypeError::new_err("execution_timeout must be timedelta"));
             }
             "start_date" | "end_date" => {
-                value = sdk
-                    .getattr("timezone")?
-                    .call_method1("convert_to_utc", (value,))?
+                value = utc_date(value, &default_zone)?;
             }
             "trigger_rule" => value = sdk.call_method1("TriggerRule", (value,))?,
             "inlets" | "outlets" => value = collect(value)?,
@@ -1637,16 +1637,12 @@ fn partial<'p>(
             "unexpected argument: task_concurrency",
         ));
     }
+    let default_zone = py.import(MODULE_PATH)?.getattr("_default_timezone")?;
     for key in ["start_date", "end_date"] {
         if let Some(value) = opts.get_item(key)?
             && value.is_truthy()?
         {
-            opts.set_item(
-                key,
-                py.import("airflow.sdk")?
-                    .getattr("timezone")?
-                    .call_method1("convert_to_utc", (value,))?,
-            )?;
+            opts.set_item(key, utc_date(value, &default_zone)?)?;
         }
     }
     if opts.as_any().get_item("pool_slots")?.lt(1)? {

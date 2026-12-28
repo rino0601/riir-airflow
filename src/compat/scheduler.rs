@@ -306,10 +306,7 @@ impl<'py> Inputs<'py> {
         let py = self.python();
         let value = datetime(py, date)?;
         let future = !value.is_none()
-            && value.gt(py
-                .import("airflow.sdk")?
-                .getattr("timezone")?
-                .call_method0("utcnow")?)?;
+            && value.gt(py.import("airflow.sdk.timezone")?.call_method0("utcnow")?)?;
         Ok(LogicalDate { value, future })
     }
 }

@@ -256,6 +256,9 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
             .call_method1("find_spec", ("airflow",))?;
         // Provider distributions alone can contribute a namespace package.
         if spec.is_none() || spec.getattr("loader")?.is_none() {
+            if let Some(params) = modules.get_item(param::MODULE_PATH)? {
+                param::register_defaults(params.cast::<PyModule>()?)?;
+            }
             modules.set_item("airflow", super::python::package(py)?)?;
             modules.set_item("airflow.sdk", super::python::sdk::package(py)?)?;
         }

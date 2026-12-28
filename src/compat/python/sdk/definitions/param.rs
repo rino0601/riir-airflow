@@ -180,12 +180,7 @@ fn resolve_param_impl<'py>(
         param.call_method1("_check_json", (value,))?;
         value.clone()
     };
-    let is_set = py
-        .import("airflow.sdk.definitions._internal.types")?
-        .getattr("is_arg_set")?
-        .call1((&final_value,))?
-        .is_truthy()?;
-    if !is_set {
+    if final_value.is_instance(&module.getattr("NOTSET")?.get_type())? {
         return if suppress.is_truthy()? {
             Ok(py.None().into_bound(py))
         } else {
@@ -882,10 +877,13 @@ fn process_params<'py>(
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    let internal_types = py.import("airflow.sdk.definitions._internal.types")?;
-    module.add("NOTSET", internal_types.getattr("NOTSET")?)?;
-    let mixins = py.import("airflow.sdk.definitions._internal.mixins")?;
-    module.add("ResolveMixin", mixins.getattr("ResolveMixin")?)?;
+    if !module.hasattr("NOTSET")? {
+        // Installed SDK consumers compare defaults and XCom references by identity.
+        let types = py.import("airflow.sdk.definitions._internal.types")?;
+        module.add("NOTSET", types.getattr("NOTSET")?)?;
+        let mixins = py.import("airflow.sdk.definitions._internal.mixins")?;
+        module.add("ResolveMixin", mixins.getattr("ResolveMixin")?)?;
+    }
     let collections_abc = py.import("collections.abc")?;
     module.add("ItemsView", collections_abc.getattr("ItemsView")?)?;
     module.add("ValuesView", collections_abc.getattr("ValuesView")?)?;
@@ -1073,11 +1071,33 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         create_class(
             module,
             "DagParam",
-            vec![mixins.getattr("ResolveMixin")?],
+            vec![module.getattr("ResolveMixin")?],
             dag_param,
         )?,
     )?;
     Ok(())
+}
+
+pub(crate) fn register_defaults(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
+    let sentinel = create_class(
+        module,
+        "ArgNotSet",
+        vec![],
+        namespace(py, "Missing argument.")?,
+    )?;
+    module.add("NOTSET", sentinel.call0()?)?;
+    module.add("ArgNotSet", sentinel)?;
+    // DagParam supplies both resolve and iter_references.
+    module.add(
+        "ResolveMixin",
+        create_class(
+            module,
+            "ResolveMixin",
+            vec![],
+            namespace(py, "A runtime-resolved value.")?,
+        )?,
+    )
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

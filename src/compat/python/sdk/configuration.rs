@@ -8,33 +8,26 @@ use pyo3::{
 
 const MODULE: &str = "airflow.sdk.configuration";
 
-pub(crate) fn register(modules: &Bound<'_, PyDict>, loaded: &Bound<'_, PyAny>) -> PyResult<()> {
-    if loaded.contains(MODULE)? {
-        return Ok(());
-    }
+pub(crate) fn register(modules: &Bound<'_, PyDict>) -> PyResult<()> {
     let py = modules.py();
     // Keep importing the exception independent of the upstream parser initializer.
     let shared = "airflow.sdk._shared.configuration";
-    if !loaded.contains(shared)? {
-        let package = PyModule::new(py, shared)?;
-        package.add_function(wrap_pyfunction!(_riir_exec_module, &package)?)?;
-        modules.set_item(shared, package)?;
-    }
+    let package = PyModule::new(py, shared)?;
+    package.add_function(wrap_pyfunction!(_riir_exec_module, &package)?)?;
+    modules.set_item(shared, package)?;
     let exceptions = "airflow.sdk._shared.configuration.exceptions";
-    if !loaded.contains(exceptions)? {
-        let m = PyModule::new(py, exceptions)?;
-        m.add(
-            "AirflowConfigException",
-            PyErr::new_type(
-                py,
-                c"airflow.sdk._shared.configuration.exceptions.AirflowConfigException",
-                None,
-                None,
-                None,
-            )?,
-        )?;
-        modules.set_item(exceptions, m)?;
-    }
+    let m = PyModule::new(py, exceptions)?;
+    m.add(
+        "AirflowConfigException",
+        PyErr::new_type(
+            py,
+            c"airflow.sdk._shared.configuration.exceptions.AirflowConfigException",
+            None,
+            None,
+            None,
+        )?,
+    )?;
+    modules.set_item(exceptions, m)?;
     let m = PyModule::new(py, MODULE)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
     modules.set_item(MODULE, m)

@@ -5,7 +5,7 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "dag-first"])
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
 def test_parameter_contract(tmp_path, mode):
     result = subprocess.run(
         [
@@ -21,8 +21,6 @@ def test_parameter_contract(tmp_path, mode):
                 import pytest
 
                 mode = sys.argv[1]
-                if mode == "dag-first":
-                    from airflow.sdk import DAG, Param as OriginalParam
                 if mode != "airflow":
                     from riir_airflow import _bootstrap
 
@@ -32,8 +30,6 @@ def test_parameter_contract(tmp_path, mode):
                 from airflow.sdk.definitions.param import DagParam, ParamsDict, process_params
                 from airflow.sdk.exceptions import ParamValidationError
 
-                if mode == "dag-first":
-                    assert Param is OriginalParam
                 from airflow.sdk.definitions import param
 
                 assert Param is param.Param

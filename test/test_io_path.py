@@ -71,20 +71,3 @@ def test_object_storage_path_contract():
         assert sdk_path.cwd()
         """
     )
-
-
-def test_object_storage_path_preloaded_identity():
-    _run(
-        """
-        from airflow.sdk.io.path import ObjectStoragePath as before
-
-        from riir_airflow import _bootstrap
-
-        _bootstrap.activate()
-        from airflow.sdk import ObjectStoragePath as sdk_path
-        from airflow.sdk.io.path import ObjectStoragePath as after
-
-        assert sdk_path is before
-        assert after is before
-        """
-    )

@@ -9,13 +9,8 @@ const BASE: &str = "airflow.sdk.importers.base";
 const PYTHON: &str = "airflow.sdk.importers.python_importer";
 const ZIP: &str = "airflow.sdk.importers.zip_importer";
 
-// The package initializer re-exports all three modules. Keep a preloaded
-// hierarchy intact, including any third-party subclasses.
-pub fn register_group(modules: &Bound<'_, PyDict>, loaded: &Obj<'_>) -> PyResult<()> {
+pub fn register_group(modules: &Bound<'_, PyDict>) -> PyResult<()> {
     let py = modules.py();
-    if loaded.contains(PACKAGE)? {
-        return Ok(());
-    }
     static GROUP: PyOnceLock<Vec<Py<PyModule>>> = PyOnceLock::new();
     for m in GROUP.get_or_try_init(py, || {
         let mut group = vec![];

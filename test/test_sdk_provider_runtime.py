@@ -9,9 +9,7 @@ import pytest
 
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
 def test_sdk_provider_lookup(tmp_path, mode):
-    # Configuration and filesystem support are still upstream. Give them
-    # their normal startup environment, then remove the registry before
-    # activating RIIR. Only the temporary package tree is modified.
+    # Hide the upstream registry only in the isolated RIIR process.
     sdk = distribution("apache-airflow-task-sdk")
     for folder in ("airflow", "airflow/sdk"):
         target = tmp_path / folder
@@ -80,15 +78,13 @@ def test_sdk_provider_lookup(tmp_path, mode):
                 from pathlib import Path
                 if sys.argv[1] == "riir":
                     from importlib.util import find_spec
-                    from airflow.sdk.configuration import conf
-                    from airflow.sdk import ObjectStoragePath
-
-                    Path("airflow/sdk/providers_manager_runtime.py").unlink()
-                    sys.modules.pop("airflow.sdk.providers_manager_runtime")
-                    assert find_spec("airflow.sdk.providers_manager_runtime") is None
 
                     from riir_airflow import _bootstrap
                     _bootstrap.activate()
+                    # Unported SDK filesystem imports the registry during startup.
+                    Path("airflow/sdk/providers_manager_runtime.py").unlink()
+                    sys.modules.pop("airflow.sdk.providers_manager_runtime", None)
+                    assert find_spec("airflow.sdk.providers_manager_runtime") is None
 
                 from airflow.sdk import Asset, Connection, task
                 from airflow.sdk.lineage import HookLineageCollector

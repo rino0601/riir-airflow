@@ -9,10 +9,8 @@ import pytest
     [
         "",
         "from riir_airflow import _bootstrap\n_bootstrap.activate()",
-        "from airflow.sdk import DayWindow, SegmentWindow\n"
-        "from riir_airflow import _bootstrap\n_bootstrap.activate()",
     ],
-    ids=["upstream", "riir", "cached-sdk"],
+    ids=["upstream", "riir"],
 )
 def test_partition_window_contract(startup):
     result = subprocess.run(

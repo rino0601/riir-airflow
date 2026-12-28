@@ -5,10 +5,6 @@ from types import SimpleNamespace
 
 import pytest
 
-if sys.argv[1] == "provider-first":
-    from airflow.providers.standard.operators.python import PythonOperator as Preloaded
-    from airflow.sdk import BaseOperator as Original
-
 if sys.argv[1] != "airflow":
     from riir_airflow import _bootstrap
 
@@ -34,8 +30,6 @@ assert sdk.chain is chain
 assert sdk.chain_linear is chain_linear
 assert sdk.cross_downstream is cross_downstream
 assert issubclass(PythonOperator, BaseOperator)
-if sys.argv[1] == "provider-first":
-    assert Original is BaseOperator and Preloaded is PythonOperator
 
 
 class Add(BaseAsyncOperator):

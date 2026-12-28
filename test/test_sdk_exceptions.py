@@ -5,7 +5,7 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "provider-first"])
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
 def test_sdk_exception_contract(mode):
     result = subprocess.run(
         [
@@ -24,10 +24,6 @@ def test_sdk_exception_contract(mode):
                 import pytest
 
                 mode = sys.argv[1]
-                if mode == "provider-first":
-                    from airflow.exceptions import AirflowException as PreloadedError
-                    from airflow.providers.standard.sensors.time_delta import TimeDeltaSensor
-                    from airflow.sdk import exceptions as preloaded
 
                 if mode != "airflow":
                     from riir_airflow import _bootstrap
@@ -43,8 +39,6 @@ def test_sdk_exception_contract(mode):
                 from airflow.sdk.execution_time.comms import ErrorResponse
 
                 assert sys.modules["airflow.sdk.exceptions"] is sdk
-                if mode == "provider-first":
-                    assert preloaded is sdk and PreloadedError is sdk.AirflowException
                 for name in (
                     "AirflowException", "AirflowNotFoundException",
                     "AirflowOptionalProviderFeatureException", "NodeNotFound", "TaskNotFound",

@@ -6,7 +6,7 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "provider-first"])
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
 def test_asset_declaration_and_schedule(tmp_path, mode):
     (tmp_path / "asset_provider.py").write_text(
         dedent(
@@ -50,8 +50,6 @@ def test_asset_declaration_and_schedule(tmp_path, mode):
                 import pytest
 
                 mode = sys.argv[1]
-                if mode == "provider-first":
-                    from airflow.providers.common.compat.assets import Asset as PreloadedAsset
 
                 if mode != "airflow":
                     from riir_airflow import _bootstrap
@@ -72,8 +70,6 @@ def test_asset_declaration_and_schedule(tmp_path, mode):
                 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
                 assert Asset is ProviderAsset is ModuleAsset
-                if mode == "provider-first":
-                    assert Asset is PreloadedAsset
                 assert asset is package_decorator
                 assert Metadata is PackageMetadata
                 assert tuple(inspect.signature(Asset).parameters) == (

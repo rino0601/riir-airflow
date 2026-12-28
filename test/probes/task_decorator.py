@@ -5,9 +5,6 @@ from typing import TYPE_CHECKING, Annotated
 
 import pytest
 
-if sys.argv[1] == "provider-first":
-    from airflow.providers.common.compat.sdk import DecoratedOperator as Preloaded
-
 if sys.argv[1] != "airflow":
     from riir_airflow import _bootstrap
 
@@ -228,8 +225,6 @@ assert decorator.DecoratedMappedOperator is sdk.DecoratedMappedOperator
 assert decorator.task_decorator_factory is sdk.task_decorator_factory
 assert decorator.KeywordParameters is sdk.KeywordParameters
 assert decorator.determine_kwargs is sdk.determine_kwargs
-if sys.argv[1] == "provider-first":
-    assert Preloaded is decorator.DecoratedOperator
 
 
 async def async_fn(x, *, y):
@@ -492,7 +487,7 @@ with DAG("conditions", schedule=None) as conditions:
     )()
 
 
-if __name__ == "__main__" and sys.argv[1] != "provider-first":
+if __name__ == "__main__":
     subset = conditions.partial_subset(list(conditions.task_ids))
     assert set(subset.task_ids) == set(conditions.task_ids)
     assert subset.test(run_conf={"allowed": True}).state == "success"

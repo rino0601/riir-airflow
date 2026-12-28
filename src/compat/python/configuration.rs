@@ -197,22 +197,13 @@ const RENAMES: &[(&str, &str, &str, &str, &str)] = &[
     ),
 ];
 
-pub(in crate::compat) fn register(
-    modules: &Bound<'_, PyDict>,
-    loaded: &Bound<'_, PyAny>,
-) -> PyResult<()> {
-    // An embedding application may already hold references to a live conf.
-    if loaded.contains(MODULE)? {
-        return Ok(());
-    }
+pub(in crate::compat) fn register(modules: &Bound<'_, PyDict>) -> PyResult<()> {
     // Keep the exceptions child importable without running the upstream
     // package initializer, which eagerly imports its parser.
     let package = "airflow._shared.configuration";
-    if !loaded.contains(package)? {
-        let shared = PyModule::new(modules.py(), package)?;
-        shared.add_function(wrap_pyfunction!(_riir_exec_module, &shared)?)?;
-        modules.set_item(package, shared)?;
-    }
+    let shared = PyModule::new(modules.py(), package)?;
+    shared.add_function(wrap_pyfunction!(_riir_exec_module, &shared)?)?;
+    modules.set_item(package, shared)?;
     let m = PyModule::new(modules.py(), MODULE)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
     m.add_function(wrap_pyfunction!(get_airflow_home, &m)?)?;

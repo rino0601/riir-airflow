@@ -4,7 +4,7 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("startup", ["upstream", "riir", "cached-sdk"])
+@pytest.mark.parametrize("startup", ["upstream", "riir"])
 def test_operator_link_contract(startup):
     result = subprocess.run(
         [
@@ -23,8 +23,6 @@ import attrs
 
 startup = sys.argv[1]
 path = "airflow.sdk.bases.operatorlink"
-if startup == "cached-sdk":
-    from airflow.sdk import BaseOperatorLink
 
 if startup != "upstream":
     from riir_airflow import _bootstrap

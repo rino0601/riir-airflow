@@ -669,12 +669,8 @@ print(
     assert all(report.values()), report
 
 
-@pytest.mark.parametrize(
-    "preload", [None, "airflow.hooks.base", "airflow.sdk.bases.hook"]
-)
-def test_native_hooks_module_preserves_provider_and_connection_contract(preload):
+def test_native_hooks_module_preserves_provider_and_connection_contract():
     report = _child(
-        f"preload = {preload!r}\n"
         """
 import asyncio
 import contextvars
@@ -684,8 +680,6 @@ import json
 import os
 import typing
 import warnings
-
-original = importlib.import_module(preload) if preload else None
 
 from riir_airflow import _bootstrap
 
@@ -779,10 +773,8 @@ else:
 BaseHook.get_connection_form_widgets()["widget"] = "custom"
 
 print(json.dumps({
-    "replacement": base is importlib.import_module("airflow.hooks.base")
-    and base is not original,
-    "sdk_module": sdk_hook is importlib.import_module("airflow.sdk.bases.hook")
-    and (preload != "airflow.sdk.bases.hook" or sdk_hook is original),
+    "replacement": base is importlib.import_module("airflow.hooks.base"),
+    "sdk_module": sdk_hook is importlib.import_module("airflow.sdk.bases.hook"),
     "alias": BaseHook is SDKBaseHook is sdk_hook.BaseHook
     and any(item.category is DeprecatedImportWarning for item in caught),
     "protocol": typing.is_protocol(DiscoverableHook)
@@ -920,17 +912,8 @@ print(json.dumps({}))
     )
 
 
-@pytest.mark.parametrize(
-    "preload",
-    (
-        "from airflow.sdk import DAG",
-        "from airflow.serialization.serialized_objects import DagSerialization",
-    ),
-    ids=("dag", "encoder"),
-)
-def test_preloaded_sdk_interval_timetable_serialization(preload):
+def test_sdk_interval_timetable_serialization():
     _child(
-        f"{preload}\n"
         """
 import json
 
@@ -940,7 +923,7 @@ _bootstrap.activate()
 from airflow.sdk import DAG, CronDataIntervalTimetable
 from airflow.serialization.serialized_objects import DagSerialization
 
-dag = DAG("preloaded_interval", schedule=CronDataIntervalTimetable("@daily", "UTC"))
+dag = DAG("interval", schedule=CronDataIntervalTimetable("@daily", "UTC"))
 restored = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag)).timetable
 assert restored.serialize() == {"expression": "0 0 * * *", "timezone": "UTC"}
 print(json.dumps({}))
@@ -1040,29 +1023,18 @@ print(json.dumps({}))
     )
 
 
-@pytest.mark.parametrize(
-    "preload",
-    (
-        "from airflow.sdk import DAG",
-        "from airflow.serialization.serialized_objects import DagSerialization",
-    ),
-    ids=("dag", "encoder"),
-)
-def test_preloaded_sdk_trigger_timetable_serialization(preload):
+def test_sdk_trigger_timetable_serialization():
     _child(
-        f"{preload}\n"
         """
 import json
 
-from airflow.sdk import CronTriggerTimetable as PreloadedCron
 from riir_airflow import _bootstrap
 
 _bootstrap.activate()
 from airflow.sdk import DAG, CronTriggerTimetable
 from airflow.serialization.serialized_objects import DagSerialization
 
-assert CronTriggerTimetable is PreloadedCron
-dag = DAG("preloaded_trigger", schedule=CronTriggerTimetable("@daily", "UTC", run_immediately=True))
+dag = DAG("trigger", schedule=CronTriggerTimetable("@daily", "UTC", run_immediately=True))
 restored = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag)).timetable
 assert restored.serialize()["run_immediately"] is True
 print(json.dumps({}))
@@ -1070,18 +1042,11 @@ print(json.dumps({}))
     )
 
 
-@pytest.mark.parametrize("activation", ["stock", "native", "preloaded"])
+@pytest.mark.parametrize("activation", ["stock", "native"])
 def test_sdk_asset_timetable_contract(activation):
     prelude = {
         "stock": "",
         "native": "from riir_airflow import _bootstrap\n_bootstrap.activate()\n",
-        "preloaded": (
-            "from airflow.serialization.serialized_objects import DagSerialization\n"
-            "from airflow.sdk import AssetOrTimeSchedule as PreloadedSchedule\n"
-            "from riir_airflow import _bootstrap\n_bootstrap.activate()\n"
-            "from airflow.sdk import AssetOrTimeSchedule\n"
-            "assert AssetOrTimeSchedule is PreloadedSchedule\n"
-        ),
     }[activation]
     _child(
         """
@@ -1441,17 +1406,11 @@ print(json.dumps({
     ) == {"module": True, "class": True, "loader": True, "providers": True}
 
 
-@pytest.mark.parametrize("preload", [False, True])
-def test_edge_modifier_imports(preload):
+def test_edge_modifier_imports():
     report = _child(
-        f"preload = {preload!r}\n"
         """
 import json
 from typing import get_type_hints
-
-if preload:
-    from airflow.sdk import BaseOperator, Label as preloaded_label
-    from airflow.utils.edgemodifier import Label as preloaded_legacy_label
 
 from riir_airflow import _bootstrap
 
@@ -1461,9 +1420,6 @@ from airflow.sdk import EdgeModifier, Label, definitions
 from airflow.sdk.definitions import edges
 from airflow.sdk.definitions.edges import EdgeInfoType
 from airflow.utils.edgemodifier import Label as legacy_label
-
-if preload:
-    assert preloaded_label is preloaded_legacy_label is Label
 
 print(json.dumps({
     "module": definitions.edges is edges,

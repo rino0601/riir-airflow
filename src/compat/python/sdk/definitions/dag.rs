@@ -683,7 +683,7 @@ fn validate_field(dag: Obj<'_>, field: Obj<'_>, v: Obj<'_>) -> PyResult<()> {
     };
     match name.as_str() {
         "dag_id" => {
-            attr(py, "airflow.sdk.definitions._internal.node", "validate_key")?.call1((v,))?;
+            crate::compat::dag_node::validate_key(&v, crate::dag_graph::KeyKind::TaskOrDag)?;
         }
         "description" if !v.is_none() => require(&v, attr(py, "builtins", "str")?)?,
         "dag_display_name" => require(&v, attr(py, "builtins", "str")?)?,

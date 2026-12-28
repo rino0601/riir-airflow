@@ -209,8 +209,16 @@ fn coerce_resources(resources: Obj<'_>) -> PyResult<Obj<'_>> {
 }
 
 fn mixin(py: Python<'_>) -> PyResult<Obj<'_>> {
-    py.import("airflow.sdk.definitions._internal.abstractoperator")?
-        .getattr("DependencyMixin")
+    Ok(PyTuple::new(
+        py,
+        [
+            py.import("airflow.sdk.definitions._internal.abstractoperator")?
+                .getattr("DependencyMixin")?,
+            py.import("airflow.sdk.definitions.taskgroup")?
+                .getattr("TaskGroup")?,
+        ],
+    )?
+    .into_any())
 }
 #[pyfunction(signature=(*tasks))]
 fn chain(tasks: &Bound<'_, PyTuple>) -> PyResult<()> {
@@ -1199,8 +1207,7 @@ fn initialize<'p>(
     shared
         .getattr("AbstractOperator")?
         .call_method1("__init__", (&task,))?;
-    py.import("airflow.sdk.definitions._internal.node")?
-        .call_method1("validate_key", (&task_id,))?;
+    crate::compat::dag_node::validate_key(&task_id, crate::dag_graph::KeyKind::TaskOrDag)?;
     let sdk = py.import("airflow.sdk")?;
     let dag = values.call_method1("pop", ("dag",))?;
     for (key, mut value) in values.iter() {

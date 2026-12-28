@@ -5,7 +5,6 @@ use std::collections::{HashSet, VecDeque};
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.taskgroup";
 const CONTEXT: &str = "airflow.sdk.definitions._internal.contextmanager";
-const NODE: &str = "airflow.sdk.definitions._internal.node";
 type Obj<'p> = Bound<'p, PyAny>;
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
@@ -127,11 +126,9 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "create_root",
         builtins.call_method1("classmethod", (wrap_pyfunction!(create_root, m)?,))?,
     )?;
-    let mixin = py
-        .import("airflow.sdk._shared.dagnode.node")?
-        .getattr("TaskGroupMixin")?;
-    let node = py.import(NODE)?.getattr("DAGNode")?;
-    let class = builtins.call_method1("type", ("TaskGroup", (mixin, node), ns))?;
+    crate::compat::dag_node::bind(m, &ns)?;
+    let class =
+        builtins.call_method1("type", ("TaskGroup", pyo3::types::PyTuple::empty(py), ns))?;
     let opts = [("repr", false), ("auto_attribs", false)].into_py_dict(py)?;
     let group = attrs.call_method("define", (class,), Some(&opts))?;
     m.add("TaskGroup", &group)?;
@@ -207,9 +204,7 @@ fn used_ids(s: Obj<'_>) -> PyResult<Obj<'_>> {
 #[pyfunction]
 fn validate_id(_s: Obj<'_>, _attr: Obj<'_>, id: Obj<'_>) -> PyResult<()> {
     if !id.is_none() {
-        id.py()
-            .import(NODE)?
-            .call_method1("validate_group_key", (id,))?;
+        crate::compat::dag_node::validate_key(&id, crate::dag_graph::KeyKind::Group)?;
     }
     Ok(())
 }
@@ -697,10 +692,12 @@ fn update_relative<'p>(
             .getattr("downstream_group_ids")?
             .call_method1("add", (target.getattr("group_id")?,))?;
     } else {
-        let node = py.import(NODE)?.getattr("DAGNode")?;
+        let node = py
+            .import("airflow.sdk.definitions._internal.abstractoperator")?
+            .getattr("AbstractOperator")?;
         for task in other.getattr("roots")?.try_iter()? {
             let task = task?;
-            if !task.is_instance(&node)? {
+            if !task.is_instance(&node)? && !is_group(&task)? {
                 return Err(PyRuntimeError::new_err(format!(
                     "Relationships can only be set between TaskGroup or operators; received {}",
                     task.get_type().name()?
@@ -813,7 +810,7 @@ fn projection(
         &ids,
         |i| {
             let node = &nodes[i];
-            let ids = if all_edges && is_group(node)? {
+            let ids = if is_group(node)? {
                 // Traversing mapped roots would enforce trigger rules during cycle checks.
                 let mut ids = node
                     .getattr("upstream_task_ids")?
@@ -824,7 +821,10 @@ fn projection(
                         .into_iter()
                         .flatten(),
                 );
-                for task in node.call_method0("iter_tasks")?.try_iter()? {
+                for task in node
+                    .call_method0(if all_edges { "iter_tasks" } else { "get_roots" })?
+                    .try_iter()?
+                {
                     ids.extend(
                         task?
                             .getattr("upstream_task_ids")?
@@ -833,7 +833,7 @@ fn projection(
                 }
                 ids
             } else {
-                node.getattr("_topological_upstream_ids")?
+                node.getattr("upstream_task_ids")?
                     .extract::<HashSet<String>>()?
             };
             Ok(ids)

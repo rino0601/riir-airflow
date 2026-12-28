@@ -356,7 +356,9 @@ fn as_teardown<'py>(
         }
         if let Some(setups) = setups {
             let singleton;
-            let setups = if setups.is_instance(&dependency)? {
+            let setups = if setups.is_instance(&dependency)?
+                || setups.is_instance(&symbol(py, super::taskgroup::MODULE_PATH, "TaskGroup")?)?
+            {
                 singleton = PyTuple::new(py, [setups])?.into_any();
                 &singleton
             } else {

@@ -201,3 +201,32 @@ assert set(dependencies.partial_subset(["setup"], include_upstream=False).task_i
     "setup",
     "cleanup",
 }
+
+with DAG("group_relatives", schedule=None) as workflow:
+    prepare = EmptyOperator(task_id="prepare").as_setup()
+    before = EmptyOperator(task_id="before")
+    with TaskGroup("stage") as stage:
+        item = EmptyOperator(task_id="item")
+    after = EmptyOperator(task_id="after")
+    cleanup = EmptyOperator(task_id="cleanup").as_teardown(setups=prepare)
+    prepare >> before >> stage >> after >> cleanup
+
+assert stage.get_dag() is workflow and stage.dag_id == workflow.dag_id
+assert stage.upstream_list == [before] and stage.downstream_list == [after]
+assert stage.get_direct_relative_ids(upstream=True) == {"before"}
+assert stage.get_flat_relative_ids(depth=0) == set()
+assert stage.get_flat_relative_ids(depth=1) == {"after"}
+assert stage.get_flat_relative_ids() == {"after", "cleanup"}
+assert {t.task_id for t in stage.get_flat_relatives(upstream=True)} == {
+    "prepare",
+    "before",
+}
+assert list(stage.get_upstreams_only_setups()) == [prepare]
+assert list(stage.get_upstreams_only_setups_and_teardowns()) == [prepare, cleanup]
+assert {t.task_id for t in stage.get_upstreams_follow_setups()} == {
+    "before",
+    "prepare",
+    "cleanup",
+}
+with pytest.raises(ValueError, match="depth"):
+    stage.get_flat_relative_ids(depth=-1)

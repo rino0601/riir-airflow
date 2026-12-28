@@ -1484,9 +1484,21 @@ def test_standalone_airflow_packages(tmp_path, provider):
     import importlib.util
     from pathlib import Path
 
-    for name in ("riir_airflow", "pluggy", "wrapt", "attrs", "attr"):
+    for name in (
+        "riir_airflow",
+        "pluggy",
+        "wrapt",
+        "attrs",
+        "attr",
+        "pendulum",
+        "jinja2",
+        "markupsafe",
+        "dateutil",
+    ):
         package = Path(importlib.util.find_spec(name).origin).parent
         (tmp_path / name).symlink_to(package, target_is_directory=True)
+    if (six := importlib.util.find_spec("six")) is not None:
+        (tmp_path / "six.py").symlink_to(six.origin)
     (tmp_path / "airflow.cfg").write_text(
         "[core]\nparallelism = 17\n[blue=core]\nparallelism = 19\n"
     )
@@ -1515,6 +1527,33 @@ from airflow.utils.state import TaskInstanceState
 
 assert airflow.__version__ == "3.4.0"
 assert airflow.sdk.__version__ == "1.4.0"
+from airflow.sdk import TaskGroup, DAG
+from airflow.sdk.definitions.taskgroup import TaskGroup as Group
+from airflow.sdk.definitions.dag import DAG as Dag
+assert TaskGroup is Group and DAG is Dag
+class Workflow:
+    dag_id = "workflow"
+dag = Workflow()
+root = dag.task_group = TaskGroup.create_root(dag=dag)
+def group(name):
+    return TaskGroup(name, dag=dag, parent_group=root)
+end, middle, start = map(group, ["end", "middle", "start"])
+assert (start >> middle) is middle
+assert ([middle] >> end) is end
+assert end.upstream_group_ids == {"middle"}
+assert middle.downstream_group_ids == {"end"}
+assert middle.upstream_group_ids == {"start"}
+assert start.downstream_group_ids == {"middle"}
+assert start.get_dag() is dag and start.has_dag() and start.dag_id == "workflow"
+assert not start.get_flat_relative_ids()
+assert not end.get_direct_relatives(upstream=True)
+assert root.topological_sort() == [start, middle, end]
+try:
+    group("invalid.id")
+except ValueError:
+    pass
+else:
+    raise AssertionError
 from airflow.sdk import conf
 from airflow.sdk import configuration as sdk
 assert sdk.conf is conf

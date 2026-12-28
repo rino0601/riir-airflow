@@ -2,6 +2,7 @@ pub(crate) mod asgi;
 pub(crate) mod async_support;
 mod class;
 pub(crate) mod cli;
+mod dag_node;
 pub(crate) mod datamodels;
 pub(crate) mod local_dags;
 mod logging;

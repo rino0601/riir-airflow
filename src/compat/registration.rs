@@ -143,13 +143,18 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
         .import("importlib.util")?
         .call_method1("find_spec", ("airflow",))?;
     // Provider distributions alone can contribute a namespace package.
-    if spec.is_none() || spec.getattr("loader")?.is_none() {
+    let standalone = spec.is_none() || spec.getattr("loader")?.is_none();
+    if standalone {
         param::register_defaults(&params)?;
         modules.set_item("airflow", super::python::package(py)?)?;
         modules.set_item("airflow.sdk", super::python::sdk::package(py)?)?;
     } else {
         // These adapters require the installed provider managers and their child modules.
         super::providers_discovery::register(&modules)?;
+    }
+    for name in modules.keys() {
+        crate::python::validate_registration(name.extract()?, standalone)
+            .map_err(pyo3::exceptions::PyImportError::new_err)?;
     }
     Ok(modules)
 }

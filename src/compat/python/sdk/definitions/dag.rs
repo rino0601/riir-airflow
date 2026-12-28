@@ -5,7 +5,7 @@ use pyo3::exceptions::{
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PyList, PySet, PyString, PyTuple};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 type Obj<'p> = Bound<'p, PyAny>;
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.dag";
@@ -1309,7 +1309,7 @@ fn partial_subset<'p>(
     depth: Option<i64>,
 ) -> PyResult<Obj<'p>> {
     let py = dag.py();
-    let mut keep = HashSet::<String>::new();
+    use crate::dag_graph::{Relatives, Subset};
     let string = task_ids.is_instance_of::<PyString>();
     let lookup = if string {
         task_ids
@@ -1326,62 +1326,38 @@ fn partial_subset<'p>(
         } else {
             lookup.contains(&id)?
         } {
-            keep.insert(id.extract()?);
-            matched.push(t);
+            matched.push((id.extract()?, t));
         }
     }
-    let setups = |t: &Obj<'_>, keep: &mut HashSet<String>| -> PyResult<()> {
-        if !t.getattr("is_setup")?.is_truthy()? && !t.getattr("is_teardown")?.is_truthy()? {
-            for rel in t
-                .call_method0("get_upstreams_only_setups_and_teardowns")?
-                .try_iter()?
-            {
-                keep.insert(rel?.getattr("task_id")?.extract()?);
-            }
-        }
-        Ok(())
-    };
-    for t in &matched {
-        if include_downstream {
-            let opts = kw.copy()?;
-            opts.set_item("upstream", false)?;
-            for child in t
-                .call_method("get_flat_relatives", (), Some(&opts))?
-                .try_iter()?
-            {
-                let child = child?;
-                keep.insert(child.getattr("task_id")?.extract()?);
-                setups(&child, &mut keep)?;
-            }
-        } else if t.getattr("is_setup")?.is_truthy()? {
-            for child in t.getattr("downstream_list")?.try_iter()? {
-                let child = child?;
-                if child.getattr("is_teardown")?.is_truthy()? {
-                    keep.insert(child.getattr("task_id")?.extract()?);
+    let keep = Subset {
+        downstream: include_downstream,
+        upstream: include_upstream,
+        direct_upstream: include_direct_upstream,
+    }
+    .select(
+        matched,
+        |task| task.getattr("task_id")?.extract(),
+        |task| task.getattr("is_setup")?.is_truthy(),
+        |task| task.getattr("is_teardown")?.is_truthy(),
+        |task, relation| {
+            match relation {
+                Relatives::Downstream => {
+                    let opts = kw.copy()?;
+                    opts.set_item("upstream", false)?;
+                    task.call_method("get_flat_relatives", (), Some(&opts))?
+                }
+                Relatives::DirectDownstream => task.getattr("downstream_list")?,
+                Relatives::Upstream => {
+                    task.call_method("get_upstreams_follow_setups", (), Some(&kw))?
+                }
+                Relatives::SetupsAndTeardowns => {
+                    task.call_method0("get_upstreams_only_setups_and_teardowns")?
                 }
             }
-        }
-        if include_upstream {
-            for rel in t
-                .call_method("get_upstreams_follow_setups", (), Some(&kw))?
-                .try_iter()?
-            {
-                keep.insert(rel?.getattr("task_id")?.extract()?);
-            }
-        } else {
-            setups(t, &mut keep)?;
-        }
-    }
-    if include_direct_upstream {
-        for id in keep.clone() {
-            keep.extend(
-                tasks
-                    .get_item(id)?
-                    .getattr("upstream_task_ids")?
-                    .extract::<HashSet<String>>()?,
-            );
-        }
-    }
+            .try_iter()
+        },
+        |id| tasks.get_item(id)?.getattr("upstream_task_ids")?.extract(),
+    )?;
     let result = attr(py, "copy", "deepcopy")?.call1((&dag,))?;
     let selected = result.getattr("task_dict")?;
     for id in selected.cast::<PyDict>()?.keys().extract::<Vec<String>>()? {
@@ -1389,33 +1365,40 @@ fn partial_subset<'p>(
             selected.del_item(id)?;
         }
     }
-    fn prune(group: &Obj<'_>, selected: &Obj<'_>, dag: &Obj<'_>) -> PyResult<()> {
-        let children = group.getattr("children")?;
-        let proxy = attr(group.py(), "weakref", "proxy")?.call1((group,))?;
-        for id in children.cast::<PyDict>()?.keys().iter() {
-            let child = children.get_item(&id)?;
-            if child.hasattr("children")? {
-                child.setattr("parent_group", &proxy)?;
-                prune(&child, selected, dag)?;
-                if !child.getattr("children")?.is_empty()? {
-                    continue;
-                }
-            } else if selected.contains(&id)? {
-                let t = selected.get_item(&id)?;
-                t.setattr("task_group", &proxy)?;
-                t.setattr("_dag", dag)?;
-                children.set_item(&id, t)?;
-                continue;
-            }
-            children.del_item(&id)?;
+    let root = result.getattr("task_group")?;
+    let proxy = attr(py, "weakref", "proxy")?;
+    crate::dag_graph::prune_group(
+        &root,
+        &keep,
+        &|group| {
+            let children = group.getattr("children")?;
+            let parent = proxy.call1((group,))?;
+            let keys = children.cast::<PyDict>()?.keys().extract::<Vec<String>>()?;
+            Ok::<_, PyErr>(keys.into_iter().map(move |id| {
+                let child = children.get_item(&id)?;
+                let subgroup = if child.hasattr("children")? {
+                    child.setattr("parent_group", &parent)?;
+                    Some(child)
+                } else {
+                    None
+                };
+                Ok((id, subgroup))
+            }))
+        },
+        &|group, id| {
+            let task = selected.get_item(id)?;
+            task.setattr("task_group", proxy.call1((group,))?)?;
+            task.setattr("_dag", &result)?;
+            group.getattr("children")?.set_item(id, task)
+        },
+        &|group, id| {
+            group.getattr("children")?.del_item(id)?;
             group
                 .getattr("used_group_ids")?
                 .call_method1("discard", (id,))?;
-        }
-        Ok(())
-    }
-    let root = result.getattr("task_group")?;
-    prune(&root, &selected, &result)?;
+            Ok(())
+        },
+    )?;
     let groups = root.call_method0("get_task_group_dict")?;
     for (nodes, group) in [(&groups, true), (&selected, false)] {
         for node in nodes.call_method0("values")?.try_iter()? {

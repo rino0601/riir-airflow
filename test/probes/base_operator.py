@@ -1,6 +1,6 @@
 import sys
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -60,6 +60,7 @@ dates = {
 }
 for dated in (
     BaseOperator(task_id="dated", **dates),
+    identity.override(**dates).expand(value=[1]).operator,
     PythonOperator.partial(
         task_id="mapped_dates", python_callable=increment, **dates
     ).expand(op_args=[[1]]),
@@ -169,7 +170,7 @@ class Attempt:
         return self.start
 
 
-before = sdk.timezone.utcnow()
+before = datetime.now(UTC)
 retry = PythonSensor(
     task_id="retry",
     python_callable=lambda: False,
@@ -184,7 +185,7 @@ with pytest.raises(AirflowRescheduleException) as scheduled:
 assert (
     before + timedelta(seconds=5)
     <= scheduled.value.reschedule_date
-    <= sdk.timezone.utcnow() + timedelta(seconds=5)
+    <= datetime.now(UTC) + timedelta(seconds=5)
 )
 expired = Attempt(before - timedelta(minutes=3))
 with pytest.raises(AirflowSensorTimeout):

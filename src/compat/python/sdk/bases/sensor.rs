@@ -330,10 +330,7 @@ impl<'p> Clock<'p> {
         let py = task.py();
         let wall = task.getattr("reschedule")?.is_truthy()?;
         let (now, start) = if wall {
-            let now = py
-                .import("airflow.sdk")?
-                .getattr("timezone")?
-                .getattr("utcnow")?;
+            let now = py.import("airflow.sdk.timezone")?.getattr("utcnow")?;
             let first = context
                 .get_item("ti")?
                 .call_method1("get_first_reschedule_date", (context,))?;

@@ -125,3 +125,15 @@ pub(crate) fn select_importer<T, E>(
     }
     Ok(None)
 }
+
+/// Airflow keys imported modules by the full source path, including archive members.
+pub(crate) fn dag_module_name(reference: &str) -> String {
+    use sha1::{Digest, Sha1};
+    let hash = Sha1::digest(reference.as_bytes());
+    let stem = Path::new(reference)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .replace(['.', '-'], "_");
+    format!("unusual_prefix_{hash:x}_{stem}")
+}

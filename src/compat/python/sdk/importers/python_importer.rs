@@ -1,4 +1,5 @@
 use super::*;
+use crate::compat::definition_context as scope;
 use pyo3::exceptions::{PyFileNotFoundError, PyImportError, PyKeyboardInterrupt};
 use pyo3::types::{PyBytes, PyFloat, PyInt};
 
@@ -191,27 +192,25 @@ fn record_error(result: &Obj<'_>, reference: &Obj<'_>, e: PyErr, limited: bool) 
 }
 fn load<'py>(
     definition: &Obj<'py>,
-    ctx: &Obj<'py>,
+    registered: &Bound<'py, PySet>,
     result: &Obj<'py>,
 ) -> PyResult<Option<Obj<'py>>> {
     let py = definition.py();
     let reference = definition.repr()?;
-    let name = py
-        .import(DAG_FILE)?
-        .call_method1("get_unique_dag_module_name", (&reference,))?;
+    let name =
+        PyString::new(py, &crate::local_dags::dag_module_name(reference.to_str()?)).into_any();
     let modules = py.import("sys")?.getattr("modules")?;
     modules.call_method1("pop", (&name, py.None()))?;
     within(&timeout(&reference)?, |_| {
-        ctx.setattr("current_autoregister_module_name", &name)?;
-        let loaded = definition
-            .call_method0("import_context")
-            .and_then(|cm| within(&cm, |_| execute(definition, &name, &modules)));
-        ctx.setattr("current_autoregister_module_name", py.None())?;
+        let loaded = scope::collecting(&name, registered, || {
+            definition
+                .call_method0("import_context")
+                .and_then(|cm| within(&cm, |_| execute(definition, &name, &modules)))
+        });
         match loaded {
             Ok(module) => Ok(Some(module)),
             Err(e) => {
                 modules.call_method1("pop", (&name, py.None()))?;
-                ctx.getattr("autoregistered_dags")?.call_method0("clear")?;
                 if e.is_instance_of::<PyKeyboardInterrupt>(py) {
                     return Err(e);
                 }
@@ -229,18 +228,14 @@ fn import_definition<'py>(
 ) -> PyResult<Obj<'py>> {
     let py = definition.py();
     let result = base(py, "DagImportResult")?.call1((definition,))?;
-    let ctx = py
-        .import("airflow.sdk.definitions._internal.contextmanager")?
-        .getattr("DagContext")?;
-    let registered = ctx.getattr("autoregistered_dags")?;
-    registered.call_method0("clear")?;
+    let registered = PySet::empty(py)?;
     let kw = PyDict::new(py);
     kw.set_item("record", true)?;
     let catch = py
         .import("warnings")?
         .call_method("catch_warnings", (), Some(&kw))?;
     let loaded = within(&catch, |warnings| {
-        Ok((load(definition, &ctx, &result)?, warnings))
+        Ok((load(definition, &registered, &result)?, warnings))
     });
     let (module, warnings) = match loaded {
         Ok(pair) => pair,
@@ -290,7 +285,6 @@ fn import_definition<'py>(
             }
         }
         dags.call_method1("update", (&registered,))?;
-        registered.call_method0("clear")?;
         for pair in dags.iter() {
             let dag = pair.get_item(0)?;
             dag.setattr("bundle_name", bundle.getattr("name")?)?;

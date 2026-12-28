@@ -1,10 +1,10 @@
+use crate::compat::definition_context as scope;
 use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{IntoPyDict, PyDict, PyList, PySet, PyString};
 use std::collections::{HashSet, VecDeque};
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.taskgroup";
-const CONTEXT: &str = "airflow.sdk.definitions._internal.contextmanager";
 type Obj<'p> = Bound<'p, PyAny>;
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
@@ -154,10 +154,6 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )
 }
 
-fn context(py: Python<'_>) -> PyResult<Obj<'_>> {
-    py.import(CONTEXT)?.getattr("TaskGroupContext")
-}
-
 fn is_group(node: &Obj<'_>) -> PyResult<bool> {
     node.is_instance(&node.py().import(MODULE_PATH)?.getattr("TaskGroup")?)
 }
@@ -175,17 +171,14 @@ fn error<'p>(py: Python<'p>, name: &str, args: impl pyo3::call::PyCallArgs<'p>) 
 
 #[pyfunction]
 fn default_parent(py: Python<'_>) -> PyResult<Obj<'_>> {
-    context(py)?.call_method0("get_current")
+    scope::current_group(py, None)
 }
 
 #[pyfunction]
 fn default_dag(s: Obj<'_>) -> PyResult<Obj<'_>> {
     let p = s.getattr("parent_group")?;
     if p.is_none() {
-        s.py()
-            .import(CONTEXT)?
-            .getattr("DagContext")?
-            .call_method0("get_current")
+        Ok(scope::current_dag(s.py()))
     } else {
         p.getattr("dag")
     }
@@ -371,7 +364,7 @@ fn add<'p>(s: Obj<'p>, task: Obj<'p>) -> PyResult<Obj<'p>> {
     let py = s.py();
     let old = task.getattr("task_group")?;
     if !old.is_none() && old.ne(&s)? {
-        if context(py)?.getattr("active")?.is_truthy()? {
+        if scope::group_active() {
             old.getattr("children")?
                 .call_method1("pop", (task.getattr("node_id")?, py.None()))?;
         } else if task.is_instance(
@@ -445,7 +438,7 @@ fn remove(s: Obj<'_>, task: Obj<'_>) -> PyResult<()> {
 
 #[pyfunction]
 fn enter(s: Obj<'_>) -> PyResult<Obj<'_>> {
-    context(s.py())?.call_method1("push", (&s,))?;
+    scope::push_group(&s);
     Ok(s)
 }
 
@@ -460,7 +453,7 @@ fn exit(s: Obj<'_>, _type: Obj<'_>, _value: Obj<'_>, _tb: Obj<'_>) -> PyResult<(
             s.call_method1("set_upstream", (pair?.get_item(0)?,))?;
         }
     }
-    context(s.py())?.call_method0("pop")?;
+    scope::pop_group()?;
     Ok(())
 }
 

@@ -1551,6 +1551,51 @@ assert params["count"] == count.resolve() == 2
 dag = DAG("parameters", schedule=BaseTimetable(), params={"count": count})
 assert type(dag.params) is ParamsDict and dag.params["count"] == 2
 assert dag.param("fallback", 3).resolve({}) == 3
+with dag as entered:
+    assert entered is dag
+    try:
+        with DAG("inner", schedule=BaseTimetable()) as inner:
+            assert TaskGroup("inside").dag is inner
+            raise LookupError
+    except LookupError:
+        pass
+    with TaskGroup("outer") as outer:
+        assert outer.dag is dag and outer.parent_group is dag.task_group
+        try:
+            with TaskGroup("nested") as nested:
+                assert nested.parent_group is outer
+                raise LookupError
+        except LookupError:
+            pass
+        assert TaskGroup("restored").parent_group is outer
+    assert TaskGroup("sibling").parent_group is dag.task_group
+    class Task:
+        node_id = task_id = "sample"
+        start_date = end_date = task_group = None
+        trigger_rule = "all_success"
+    with TaskGroup("tasks") as tasks:
+        task = Task()
+        dag.add_task(task)
+        assert task.dag is dag and task.task_group == tasks
+        assert dag.task_dict["tasks.sample"] is task
+from pathlib import Path
+from types import SimpleNamespace
+from airflow.sdk import importers
+root = Path(sys.argv[1])
+source = root / "auto-register.py"
+source.write_text('''from airflow.sdk import DAG
+from airflow.sdk.bases.timetable import BaseTimetable
+with DAG("registered", schedule=BaseTimetable()): pass
+with DAG("ignored", schedule=BaseTimetable(), auto_register=False): pass
+''')
+os.environ["AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"] = "0"
+result = importers.PythonDagImporter().import_definition(
+    importers.FilesystemDagDefinition(source), SimpleNamespace(path=root, name="test")
+)
+del os.environ["AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"]
+assert result.success, result.errors
+registered, = result.dags
+assert type(registered) is DAG and registered.dag_id == "registered"
 assert dag.param("count").resolve({"params": {"count": 4}}) == 4
 try:
     DAG("required", schedule=BaseTimetable(), params={"missing": Param()})

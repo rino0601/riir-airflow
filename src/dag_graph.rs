@@ -78,6 +78,31 @@ where
     Ok(tasks)
 }
 
+pub(crate) fn valid_setup_dependencies<T, I, E>(
+    tasks: impl Iterator<Item = Result<T, E>>,
+    is_setup: impl Fn(&T) -> Result<bool, E>,
+    downstream: impl Fn(&T) -> Result<I, E>,
+    is_teardown: impl Fn(&T) -> Result<bool, E>,
+    trigger_rule_matches: impl Fn(&T, &str) -> Result<bool, E>,
+) -> Result<bool, E>
+where
+    I: Iterator<Item = Result<T, E>>,
+{
+    for task in tasks {
+        let task = task?;
+        if !is_setup(&task)? {
+            continue;
+        }
+        for child in downstream(&task)? {
+            let child = child?;
+            if !is_teardown(&child)? && !trigger_rule_matches(&child, "all_success")? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn boundary<T, E>(
     tasks: Vec<T>,
     upstream: bool,

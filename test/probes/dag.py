@@ -32,6 +32,24 @@ with pytest.raises(ValueError, match="MANUAL"):
     DAG("invalid", allowed_run_types=["scheduled"])
 
 
+with DAG("setup_dependencies", schedule=None) as dependencies:
+    setup = EmptyOperator(task_id="setup").as_setup()
+    work = EmptyOperator(task_id="work")
+    finish = EmptyOperator(task_id="finish", trigger_rule="all_done")
+    setup >> work >> finish
+    EmptyOperator(task_id="cleanup").as_teardown(setups=setup)
+
+dependencies.validate_setup_teardown()
+dependencies.validate()
+setup >> finish
+for validate in (dependencies.validate_setup_teardown, dependencies.validate):
+    with pytest.raises(ValueError) as error:
+        validate()
+    assert str(error.value) == (
+        "Setup tasks must be followed with trigger rule ALL_SUCCESS."
+    )
+
+
 @dag(schedule=None, tags=["example"], default_args={"owner": "team"})
 def assembled(region="east"):
     """A small graph."""

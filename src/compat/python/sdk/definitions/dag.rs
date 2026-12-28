@@ -815,20 +815,16 @@ fn validate(dag: Obj<'_>) -> PyResult<()> {
 }
 #[pyfunction]
 fn validate_setup_teardown(dag: Obj<'_>) -> PyResult<()> {
-    for t in dag.getattr("tasks")?.try_iter()? {
-        let t = t?;
-        if t.getattr("is_setup")?.is_truthy()? {
-            for child in t.getattr("downstream_list")?.try_iter()? {
-                let child = child?;
-                if !child.getattr("is_teardown")?.is_truthy()?
-                    && !child.getattr("trigger_rule")?.eq("all_success")?
-                {
-                    return Err(PyValueError::new_err(
-                        "Setup tasks must be followed with trigger rule ALL_SUCCESS.",
-                    ));
-                }
-            }
-        }
+    if !crate::dag_graph::valid_setup_dependencies(
+        dag.getattr("tasks")?.try_iter()?,
+        |task| task.getattr("is_setup")?.is_truthy(),
+        |task| task.getattr("downstream_list")?.try_iter(),
+        |task| task.getattr("is_teardown")?.is_truthy(),
+        |task, rule| task.getattr("trigger_rule")?.eq(rule),
+    )? {
+        return Err(PyValueError::new_err(
+            "Setup tasks must be followed with trigger rule ALL_SUCCESS.",
+        ));
     }
     Ok(())
 }

@@ -51,7 +51,11 @@ use pyo3::{prelude::*, types::PyDict};
 pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
     let loaded_modules = py.import("sys")?.getattr("modules")?;
-    importers::register_group(&modules, &loaded_modules)?;
+    // A preloaded DAG registers with the installed importer and decorator scopes.
+    let native_dag = !loaded_modules.contains(dag::MODULE_PATH)?;
+    if native_dag {
+        importers::register_group(&modules, &loaded_modules)?;
+    }
     super::python::configuration::register(&modules, &loaded_modules)?;
     super::python::sdk::configuration::register(&modules, &loaded_modules)?;
     super::providers_discovery::register(&modules, &loaded_modules)?;
@@ -68,7 +72,7 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
     modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
     modules.set_item(retry_policy::MODULE_PATH, retry_policy::module(py)?)?;
     // An already-imported DAG captures DeadlineAlert in its attrs validator.
-    if !loaded_modules.contains(dag::MODULE_PATH)? {
+    if native_dag {
         modules.set_item(dag::MODULE_PATH, dag::module(py)?)?;
         modules.set_item(deadline::MODULE_PATH, deadline::module(py)?)?;
     }
@@ -225,7 +229,7 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
         modules.set_item(operator::MODULE_PATH, operator::module(py)?)?;
         modules.set_item(mappedoperator::MODULE_PATH, mappedoperator::module(py)?)?;
     }
-    if !loaded_modules.contains(decorator::MODULE_PATH)? {
+    if native_dag && !loaded_modules.contains(decorator::MODULE_PATH)? {
         modules.set_item(decorator::MODULE_PATH, decorator::module(py)?)?;
     }
     // Keep any group classes already captured by DAGs and provider factories.

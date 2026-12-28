@@ -135,3 +135,45 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow):
         ).fetchall() == [(str(probe), probe.read_text())] * 2 + [
             (str(tmp_path / "selected/extra.sample"), "source of selected_extra")
         ]
+
+
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
+@pytest.mark.parametrize("zone, hour", [("UTC", 12), ("Asia/Seoul", 3)])
+def test_dag_timezone(tmp_path, mode, zone, hour):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env.update(AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__DEFAULT_TIMEZONE=zone)
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from datetime import datetime, UTC
+from zoneinfo import ZoneInfo
+
+if sys.argv[1] == "riir":
+    from riir_airflow import _bootstrap
+    _bootstrap.activate()
+from airflow.sdk import DAG
+
+assert str(DAG("minimal").timezone) == sys.argv[2]
+expected = datetime(2026, 1, 1, int(sys.argv[3]), tzinfo=UTC)
+for start in (datetime(2026, 1, 1, 12), "2026-01-01T12:00:00"):
+    dag = DAG("defaults", default_args={"start_date": start})
+    assert str(dag.timezone) == sys.argv[2]
+    assert dag.start_date == dag.default_args["start_date"] == expected
+
+dag = DAG("explicit", start_date=datetime(2026, 1, 1, 12, tzinfo=ZoneInfo("America/New_York")),
+          default_args={"end_date": "2026-01-02T12:00:00"})
+assert str(dag.timezone) == "America/New_York"
+assert dag.start_date.isoformat() == "2026-01-01T17:00:00+00:00"
+assert dag.default_args["end_date"].isoformat() == "2026-01-02T17:00:00+00:00"
+""",
+            mode,
+            zone,
+            str(hour),
+        ],
+        env=env,
+        check=True,
+        timeout=90,
+    )

@@ -652,3 +652,56 @@ check("current", "probe", "winner")
         timeout=120,
         check=True,
     )
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["stock", "riir"])
+def test_sdk_configuration(tmp_path, native):
+    secrets = tmp_path / "configs.json"
+    secrets.write_text('{"probe":"worker-value"}')
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env.update(
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__WORKERS__SECRETS_BACKEND="airflow.secrets.local_filesystem.LocalFilesystemBackend",
+        AIRFLOW__WORKERS__SECRETS_BACKEND_KWARG__CONFIGS_FILE_PATH=str(secrets),
+        AIRFLOW__CORE__FERNET_KEY_SECRET="probe",
+        AIRFLOW__SCHEDULER__DAG_DIR_LIST_INTERVAL="8",
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            r"""
+import sys
+if sys.argv[1] == "riir":
+    from riir_airflow import _bootstrap
+    _bootstrap.activate()
+
+from airflow.sdk import configuration as sdk
+from airflow.sdk.exceptions import AirflowConfigException
+
+assert sdk.conf.get("standard", "venv_install_method") == "auto"
+assert sdk.conf.getint("dag_processor", "refresh_interval") == 8
+assert sdk.conf.get("core", "fernet_key") == "worker-value"
+assert sdk.get_custom_secret_backend(worker_mode=True).get_config("probe") == "worker-value"
+first = sdk.ensure_secrets_loaded([])
+assert first[0].get_config("probe") == "worker-value"
+assert sdk.ensure_secrets_loaded([]) is first
+sdk.clear_secrets_backends_cache()
+assert sdk.ensure_secrets_loaded([]) is not first
+other = sdk.AirflowSDKConfigParser("[custom]\nflag = invalid")
+try:
+    other.getboolean("custom", "flag")
+except AirflowConfigException:
+    pass
+else:
+    raise AssertionError("invalid boolean accepted")
+other.load_test_config()
+assert other.getint("core", "killed_task_cleanup_time") == 5
+assert other.get("core", "fernet_key", raw=True) == "worker-value"
+""",
+            "riir" if native else "stock",
+        ],
+        env=env,
+        timeout=120,
+        check=True,
+    )

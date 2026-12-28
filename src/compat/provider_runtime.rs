@@ -44,7 +44,7 @@ pub(super) fn core_registry(py: Python<'_>) -> PyResult<Option<&'static Registry
     })
 }
 
-fn registry(py: Python<'_>) -> PyResult<Option<&'static Registry>> {
+pub(super) fn registry(py: Python<'_>) -> PyResult<Option<&'static Registry>> {
     static REGISTRY: PyOnceLock<Registry> = PyOnceLock::new();
     cached(py, &REGISTRY, &DISCOVERING, || discover_registry(py, None))
 }

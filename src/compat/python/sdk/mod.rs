@@ -1,4 +1,5 @@
 pub(crate) mod bases;
+pub(crate) mod configuration;
 pub(crate) mod definitions;
 pub(crate) mod exceptions;
 pub(crate) mod execution_time;
@@ -19,6 +20,7 @@ pub(crate) fn package(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 #[pyfunction]
 fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
     let module = match name {
+        "conf" => py.import("airflow.sdk.configuration")?,
         "DAG" | "dag" => py.import("airflow.sdk.definitions.dag")?,
         "Asset" => py.import("airflow.sdk.definitions.asset")?,
         "XComArg" => py.import("airflow.sdk.definitions.xcom_arg")?,

@@ -1,3 +1,4 @@
+use crate::compat::definition_context as scope;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -7,7 +8,6 @@ pub const MODULE_PATH: &str = "airflow.sdk.bases.decorator";
 const OP: &str = "airflow.sdk.bases.operator";
 const MAP: &str = "airflow.sdk.definitions.mappedoperator";
 const INPUT: &str = "airflow.sdk.definitions._internal.expandinput";
-const CTX: &str = "airflow.sdk.definitions._internal.contextmanager";
 const LOOP: &str = "airflow.sdk.definitions._internal.loop";
 const XCOM: &str = "airflow.sdk.definitions.xcom_arg";
 type Obj<'p> = Bound<'p, PyAny>;
@@ -707,7 +707,7 @@ fn mapped<'p>(s: &Obj<'p>, opts: Dict<'p>, input: Obj<'p>, strict: bool) -> PyRe
     sym(py, MAP, "ensure_xcomarg_return_value")?.call1((input.getattr("value")?,))?;
     let mut dag = pop(&opts, "dag")?;
     if !dag.is_truthy()? {
-        dag = sym(py, CTX, "DagContext")?.call_method0("get_current")?;
+        dag = scope::current_dag(py);
     }
     let g = group(&dag, pop(&opts, "task_group")?)?;
     let args = PyDict::new(py);
@@ -875,7 +875,7 @@ fn group<'p>(dag: &Obj<'p>, group: Obj<'p>) -> PyResult<Obj<'p>> {
     if group.is_truthy()? {
         Ok(group)
     } else {
-        sym(dag.py(), CTX, "TaskGroupContext")?.call_method1("get_current", (dag,))
+        scope::current_group(dag.py(), Some(dag))
     }
 }
 
@@ -908,7 +908,7 @@ fn get_unique_task_id(
 ) -> PyResult<String> {
     let dag = match dag {
         Some(d) => d,
-        None => sym(py, CTX, "DagContext")?.call_method0("get_current")?,
+        None => scope::current_dag(py),
     };
     if dag.is_none() {
         return Ok(task_id);

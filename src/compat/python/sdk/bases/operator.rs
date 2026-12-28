@@ -1,3 +1,4 @@
+use crate::compat::definition_context as scope;
 use crate::compat::setup_teardown::SetupTeardownContext;
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -975,14 +976,11 @@ fn context<'p>(
     mut dag: Obj<'p>,
     mut group: Obj<'p>,
 ) -> PyResult<(Obj<'p>, Obj<'p>)> {
-    let context = py.import("airflow.sdk.definitions._internal.contextmanager")?;
     if dag.is_none() {
-        dag = context.getattr("DagContext")?.call_method0("get_current")?;
+        dag = scope::current_dag(py);
     }
     if dag.is_truthy()? && !group.is_truthy()? {
-        group = context
-            .getattr("TaskGroupContext")?
-            .call_method1("get_current", (&dag,))?;
+        group = scope::current_group(py, Some(&dag))?;
     }
     Ok((dag, group))
 }

@@ -4,6 +4,7 @@ mod class;
 pub(crate) mod cli;
 mod dag_node;
 pub(crate) mod datamodels;
+mod definition_context;
 pub(crate) mod local_dags;
 mod logging;
 pub(crate) mod objects;

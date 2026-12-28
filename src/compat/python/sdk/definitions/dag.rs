@@ -1,4 +1,5 @@
 use super::timetables::interval::delta_type;
+use crate::compat::definition_context as scope;
 use crate::dag_test::{self, Backoff, Input, Runtime, Task};
 use pyo3::exceptions::{
     PyAttributeError, PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError,
@@ -9,7 +10,6 @@ use std::collections::HashMap;
 
 type Obj<'p> = Bound<'p, PyAny>;
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.dag";
-const CONTEXT: &str = "airflow.sdk.definitions._internal.contextmanager";
 const PARAM: &str = "airflow.sdk.definitions.param";
 const LOOP: &str = "airflow.sdk.definitions._internal.loop";
 fn attr<'p>(py: Python<'p>, module: &str, name: &str) -> PyResult<Obj<'p>> {
@@ -163,12 +163,12 @@ fn get_serialized_fields(cls: Obj<'_>) -> PyResult<Obj<'_>> {
 }
 #[pyfunction]
 fn __enter__(dag: Obj<'_>) -> PyResult<Obj<'_>> {
-    attr(dag.py(), CONTEXT, "DagContext")?.call_method1("push", (&dag,))?;
+    scope::push_dag(&dag);
     Ok(dag)
 }
 #[pyfunction]
 fn __exit__(dag: Obj<'_>, _ty: Obj<'_>, _err: Obj<'_>, _tb: Obj<'_>) -> PyResult<()> {
-    attr(dag.py(), CONTEXT, "DagContext")?.call_method0("pop")?;
+    scope::pop_dag(dag.py())?;
     Ok(())
 }
 #[pyfunction]
@@ -1077,7 +1077,7 @@ fn add_task(dag: Obj<'_>, task: Obj<'_>) -> PyResult<()> {
     }
     let mut id = task.getattr("node_id")?;
     if !task.getattr("task_group")?.is_truthy()? {
-        let group = attr(py, CONTEXT, "TaskGroupContext")?.call_method1("get_current", (&dag,))?;
+        let group = scope::current_group(py, Some(&dag))?;
         if group.is_truthy()? {
             id = group.call_method1("child_id", (id,))?;
             group.call_method1("add", (&task,))?;

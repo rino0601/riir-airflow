@@ -177,3 +177,36 @@ assert dag.default_args["end_date"].isoformat() == "2026-01-02T17:00:00+00:00"
         check=True,
         timeout=90,
     )
+
+
+def test_preloaded_dag_auto_registration(tmp_path):
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            r"""
+from airflow.sdk import DAG
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+from airflow.sdk import importers
+
+root = Path(sys.argv[1])
+source = root / "unnamed.py"
+source.write_text('from airflow.sdk import DAG\nwith DAG("unnamed", schedule=None): pass\n')
+result = importers.PythonDagImporter().import_definition(
+    importers.FilesystemDagDefinition(source), SimpleNamespace(path=root, name="test")
+)
+assert result.success, result.errors
+dag, = result.dags
+assert type(dag) is DAG and dag.dag_id == "unnamed"
+""",
+            str(tmp_path),
+        ],
+        env={**os.environ, "AIRFLOW_HOME": str(tmp_path)},
+        check=True,
+        timeout=90,
+    )

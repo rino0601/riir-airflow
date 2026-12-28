@@ -51,7 +51,18 @@ use pyo3::{prelude::*, types::PyDict};
 pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let modules = PyDict::new(py);
     let loaded_modules = py.import("sys")?.getattr("modules")?;
-    importers::register_group(&modules, &loaded_modules)?;
+    // DAG entry, implicit task ownership and importer registration must use
+    // the same stacks, including when a provider loaded only BaseOperator.
+    let native_scopes = !loaded_modules.contains(dag::MODULE_PATH)?
+        && !loaded_modules.contains(taskgroup::MODULE_PATH)?
+        && !loaded_modules.contains(operator::MODULE_PATH)?
+        && !loaded_modules.contains(mappedoperator::MODULE_PATH)?
+        && !loaded_modules.contains(xcom_arg::MODULE_PATH)?
+        && !loaded_modules.contains(decorator::MODULE_PATH)?
+        && !loaded_modules.contains(decorators::MODULE_PATH)?;
+    if native_scopes {
+        importers::register_group(&modules, &loaded_modules)?;
+    }
     super::python::configuration::register(&modules, &loaded_modules)?;
     super::python::sdk::configuration::register(&modules, &loaded_modules)?;
     super::providers_discovery::register(&modules, &loaded_modules)?;
@@ -68,7 +79,7 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
     modules.set_item(policies::MODULE_PATH, policies::module(py)?)?;
     modules.set_item(retry_policy::MODULE_PATH, retry_policy::module(py)?)?;
     // An already-imported DAG captures DeadlineAlert in its attrs validator.
-    if !loaded_modules.contains(dag::MODULE_PATH)? {
+    if native_scopes {
         modules.set_item(dag::MODULE_PATH, dag::module(py)?)?;
         modules.set_item(deadline::MODULE_PATH, deadline::module(py)?)?;
     }
@@ -170,7 +181,7 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
         )?;
     }
     // An already-loaded branching operator can hold the upstream mixin as a base.
-    if !loaded_modules.contains(resumablejobmixin::MODULE_PATH)? {
+    if native_scopes && !loaded_modules.contains(resumablejobmixin::MODULE_PATH)? {
         modules.set_item(
             resumablejobmixin::MODULE_PATH,
             resumablejobmixin::module(py)?,
@@ -214,22 +225,11 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
             base_auth_manager::module(py)?,
         )?;
     }
-    // Operators collect work in the scope opened by XComArg or ContextWrapper.
-    // Keep one implementation across these types when providers captured SDK classes.
-    let native_scopes = !loaded_modules.contains(operator::MODULE_PATH)?
-        && !loaded_modules.contains(mappedoperator::MODULE_PATH)?
-        && !loaded_modules.contains(xcom_arg::MODULE_PATH)?
-        && !loaded_modules.contains(decorators::MODULE_PATH)?;
     if native_scopes {
         modules.set_item(xcom_arg::MODULE_PATH, xcom_arg::module(py)?)?;
         modules.set_item(operator::MODULE_PATH, operator::module(py)?)?;
         modules.set_item(mappedoperator::MODULE_PATH, mappedoperator::module(py)?)?;
-    }
-    if !loaded_modules.contains(decorator::MODULE_PATH)? {
         modules.set_item(decorator::MODULE_PATH, decorator::module(py)?)?;
-    }
-    // Keep any group classes already captured by DAGs and provider factories.
-    if !loaded_modules.contains(taskgroup::MODULE_PATH)? {
         modules.set_item(taskgroup::MODULE_PATH, taskgroup::module(py)?)?;
     }
     decorators::register_legacy(&modules)?;

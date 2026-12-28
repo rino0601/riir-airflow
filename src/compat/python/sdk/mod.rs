@@ -6,3 +6,23 @@ pub(crate) mod importers;
 pub(crate) mod io;
 pub(crate) mod lineage;
 pub(crate) mod types;
+
+use pyo3::prelude::*;
+
+pub(crate) fn package(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let module = PyModule::new(py, "airflow.sdk")?;
+    module.add("__version__", "1.4.0")?;
+    module.add_function(wrap_pyfunction!(__getattr__, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    let module = match name {
+        "DAG" | "dag" => py.import("airflow.sdk.definitions.dag")?,
+        "Asset" => py.import("airflow.sdk.definitions.asset")?,
+        "XComArg" => py.import("airflow.sdk.definitions.xcom_arg")?,
+        _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
+    };
+    Ok(module.getattr(name)?.unbind())
+}

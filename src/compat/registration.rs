@@ -249,5 +249,15 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
         )?;
         modules.set_item(decorators::MODULE_PATH, decorators::module(py)?)?;
     }
+    if !loaded_modules.contains("airflow")? {
+        let spec = py
+            .import("importlib.util")?
+            .call_method1("find_spec", ("airflow",))?;
+        // Provider distributions alone can contribute a namespace package.
+        if spec.is_none() || spec.getattr("loader")?.is_none() {
+            modules.set_item("airflow", super::python::package(py)?)?;
+            modules.set_item("airflow.sdk", super::python::sdk::package(py)?)?;
+        }
+    }
     Ok(modules)
 }

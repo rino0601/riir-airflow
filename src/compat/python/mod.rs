@@ -11,3 +11,21 @@ pub(crate) mod secrets;
 pub(crate) mod timetables;
 pub(crate) mod triggers;
 pub(crate) mod utils;
+
+use pyo3::prelude::*;
+
+pub(super) fn package(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let module = PyModule::new(py, "airflow")?;
+    module.add("__version__", "3.4.0")?;
+    module.add("__all__", vec!["__version__", "DAG", "Asset", "XComArg"])?;
+    module.add_function(wrap_pyfunction!(__getattr__, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    match name {
+        "DAG" | "Asset" | "XComArg" => Ok(py.import("airflow.sdk")?.getattr(name)?.unbind()),
+        _ => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
+    }
+}

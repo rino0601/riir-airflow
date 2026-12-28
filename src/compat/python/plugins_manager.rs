@@ -1,3 +1,4 @@
+use crate::compat::objects::qualname;
 use pyo3::exceptions::{PyAttributeError, PyException, PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -98,13 +99,6 @@ fn shared_export<'py>(m: &Bound<'py, PyModule>, name: &str) -> PyResult<Bound<'p
 fn logger(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     py.import("logging")?
         .call_method1("getLogger", (MODULE_PATH,))
-}
-
-fn qualname<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    value
-        .py()
-        .import(MODULE_LOADING)?
-        .call_method1("qualname", (value,))
 }
 
 fn source_key<'py>(plugin: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {

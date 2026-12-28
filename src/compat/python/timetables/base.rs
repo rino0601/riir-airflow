@@ -604,10 +604,7 @@ fn _type_name<'py>(timetable: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
             return class.getattr("__name__");
         }
     }
-    timetable
-        .py()
-        .import("airflow._shared.module_loading")?
-        .call_method1("qualname", (class,))
+    crate::compat::objects::qualname(&class)
 }
 
 #[pyfunction(signature = (_timetable, /, *, run_type, run_after, data_interval, **extra))]

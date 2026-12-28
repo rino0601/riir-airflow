@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "${1:-}" != "--no-sync" ]]; then
-    uv sync --locked --inexact
-fi
-
 python examples/basic/run.py

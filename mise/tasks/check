@@ -3,4 +3,4 @@ set -euo pipefail
 
 mise run check-code
 mise run test -- -o addopts=""
-zensical build
+mise run docs-check

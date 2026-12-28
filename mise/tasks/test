@@ -2,12 +2,27 @@
 set -euo pipefail
 
 # Build once and use the same artifact in the dev and dependency-free environments.
-uv sync --locked --no-install-project
 wheel_dir="$(mktemp -d)"
-trap 'rm -rf "$wheel_dir"' EXIT
+target=
+cleanup() {
+    if [[ -n "$target" ]]; then
+        rm -f "$target"
+        if [[ -e "$wheel_dir/original" || -L "$wheel_dir/original" ]]; then
+            mv "$wheel_dir/original" "$target"
+        fi
+    fi
+    rm -rf "$wheel_dir"
+}
+trap cleanup EXIT
+
 uv build --wheel --out-dir "$wheel_dir"
 wheel=("$wheel_dir"/riir_airflow-*.whl)
 uv pip install --reinstall --no-deps "${wheel[0]}"
 extension="$(python -c 'import pathlib, riir_airflow, sysconfig; print(pathlib.Path(riir_airflow.__file__).parent / ("_lowlevel" + sysconfig.get_config_var("EXT_SUFFIX")))')"
-cp "$extension" python/riir_airflow/
+destination="python/riir_airflow/${extension##*/}"
+if [[ -e "$destination" || -L "$destination" ]]; then
+    mv "$destination" "$wheel_dir/original"
+fi
+target="$destination"
+cp "$extension" "$target"
 RIIR_TEST_WHEEL="${wheel[0]}" pytest -q --durations=0 "$@"

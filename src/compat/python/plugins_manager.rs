@@ -22,7 +22,7 @@ use pyo3::types::{PyAny, PyDict, PyFrozenSet, PyList, PyModule, PySet, PyString,
 
 pub const MODULE_PATH: &str = "airflow.plugins_manager";
 const SHARED: &str = "airflow._shared.plugins_manager";
-const MODULE_LOADING: &str = "airflow._shared.module_loading";
+use crate::compat::objects::{import_object, qualname};
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 
 const SHARED_EXPORTS: &[&str] = &[
@@ -100,13 +100,6 @@ fn logger(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         .call_method1("getLogger", (MODULE_PATH,))
 }
 
-fn qualname<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    value
-        .py()
-        .import(MODULE_LOADING)?
-        .call_method1("qualname", (value,))
-}
-
 fn source_key<'py>(plugin: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let source = plugin.getattr("source")?;
     if source.is_truthy()? {
@@ -129,10 +122,9 @@ fn load_provider_plugins<'py>(
     let Some(registry) = crate::compat::provider_runtime::core_registry(py)? else {
         return Ok(plugins);
     };
-    let import_string = py.import(MODULE_LOADING)?.getattr("import_string")?;
     let valid = shared.getattr("is_valid_plugin")?;
     for (path, name, _) in &registry.plugins {
-        let plugin = match import_string.call1((path,)) {
+        let plugin = match import_object(&PyString::new(py, path)) {
             Ok(plugin) if plugin.is_truthy()? => plugin,
             Ok(_) => continue,
             Err(error) if error.is_instance_of::<PyException>(py) => {

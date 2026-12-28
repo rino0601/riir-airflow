@@ -57,8 +57,7 @@ fn discover_registry(py: Python<'_>, check: Option<&Bound<'_, PyAny>>) -> PyResu
 }
 
 fn load<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyAny>> {
-    py.import("airflow.sdk._shared.module_loading")?
-        .call_method1("import_string", (path,))
+    super::objects::import_object(&pyo3::types::PyString::new(py, path))
 }
 
 fn optional<'py>(py: Python<'py>, path: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
@@ -154,10 +153,7 @@ pub(super) fn hook<'py>(py: Python<'py>, name: &str) -> PyResult<Option<Bound<'p
         Some(HookTarget::Class(path)) => path,
         Some(HookTarget::Placeholder) => {
             // Core's display-only hooks have a null class path.
-            return py
-                .import("airflow.sdk._shared.module_loading")?
-                .call_method1("import_string", (py.None(),))
-                .map(Some);
+            return super::objects::import_object(py.None().bind(py)).map(Some);
         }
         Some(HookTarget::Unavailable) | None => return Ok(None),
     };

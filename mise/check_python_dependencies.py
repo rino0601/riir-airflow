@@ -103,6 +103,8 @@ DAG_CONFIG_IMPORT = (
     "module",
 )
 DYNAMIC_RUST_IMPORTS = {
+    # Configured objects previously covered by the global import_string exemption.
+    ("src/compat/objects.rs", '"import_module"', "& module"),
     (
         "src/compat/providers_discovery.rs",
         "import",
@@ -144,7 +146,11 @@ def rust_imports(path, tokens, constants, errors):
                 value = string_literal(target[0]) if len(target) == 1 else None
                 if value is not None:
                     yield value
-                elif args[0] != ['"import_string"']:
+                else:
+                    key = (path.as_posix(), args[0][0], " ".join(target))
+                    dynamic_counts[key] += 1
+                    if key in DYNAMIC_RUST_IMPORTS and dynamic_counts[key] == 1:
+                        continue
                     errors.add(f"{path}: unresolved Python import: {' '.join(target)}")
             continue
         if token in {"import", "import_bound"} and tokens[i - 1] in {".", "::"}:

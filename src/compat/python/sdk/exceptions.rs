@@ -543,12 +543,6 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let permission_error = py.get_type::<PyPermissionError>().into_any();
     let deprecation_warning = py.get_type::<PyDeprecationWarning>().into_any();
 
-    let config = py.import("airflow.sdk._shared.configuration.exceptions")?;
-    module.add(
-        "AirflowConfigException",
-        config.getattr("AirflowConfigException")?,
-    )?;
-
     let http_status = py.import("http")?.getattr("HTTPStatus")?;
     let internal_server_error = http_status.getattr("INTERNAL_SERVER_ERROR")?;
     let not_found_status = http_status.getattr("NOT_FOUND")?;
@@ -936,6 +930,16 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(MODULE
         .get_or_try_init(py, || {
             let module = PyModule::new(py, MODULE_PATH)?;
+            module.add(
+                "AirflowConfigException",
+                PyErr::new_type(
+                    py,
+                    c"airflow.sdk.exceptions.AirflowConfigException",
+                    Some(c"Raise when there is a configuration problem."),
+                    None,
+                    None,
+                )?,
+            )?;
             module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
             Ok::<_, PyErr>(module.unbind())
         })?

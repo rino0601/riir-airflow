@@ -1435,6 +1435,48 @@ print(json.dumps({
     assert all(report.values()), report
 
 
+def _check_registration(names, *, standalone):
+    from pathlib import Path
+
+    layout = Path(__file__).resolve().parents[1] / "mise/compat-python-layout.txt"
+    public = set()
+    packages = set()
+    for line in layout.read_text().splitlines():
+        if not line.endswith(".py") or line.startswith("#"):
+            continue
+        path = Path("airflow") / line
+        if path.name == "__init__.py":
+            packages.add(".".join(path.parent.parts))
+        else:
+            public.add(".".join(path.with_suffix("").parts))
+    # Existing public aliases have no separate source files.
+    aliases = {"airflow.decorators", "airflow.decorators.base", "airflow.lineage"}
+    direct = set(names) - public - packages - aliases
+    if standalone:
+        parents = {
+            ".".join(name.split(".")[:depth])
+            for name in names
+            for depth in range(1, name.count(".") + 1)
+        }
+        assert not parents - packages - {"airflow.decorators"}
+    else:
+        # Only installed Airflow supplies the children of these two adapters.
+        direct -= {
+            "airflow._shared.providers_discovery",
+            "airflow.sdk._shared.providers_discovery",
+        }
+    assert not direct
+
+
+def test_installed_airflow_registration():
+    names = _child("""
+import json
+from riir_airflow import _lowlevel
+print(json.dumps(dict.fromkeys(_lowlevel.airflow_module_replacements())))
+""")
+    _check_registration(names, standalone=False)
+
+
 @pytest.mark.parametrize("provider", [False, True])
 def test_standalone_airflow_packages(tmp_path, provider):
     import importlib.util
@@ -1462,7 +1504,7 @@ def test_standalone_airflow_packages(tmp_path, provider):
         providers = tmp_path / "airflow" / "providers"
         providers.mkdir(parents=True)
         (providers / "example.py").write_text("value = 42")
-    subprocess.run(
+    result = subprocess.run(
         [
             sys.executable,
             "-IS",
@@ -1475,8 +1517,24 @@ for key in list(os.environ):
         del os.environ[key]
 os.environ["AIRFLOW_HOME"] = sys.argv[1]
 sys.path.insert(0, sys.argv[1])
-from riir_airflow import _bootstrap
-_bootstrap.activate()
+from importlib import import_module
+import json
+from riir_airflow import _bootstrap, _lowlevel
+
+modules = _lowlevel.airflow_module_replacements()
+print(json.dumps(list(modules)))
+_bootstrap.activate(modules)
+for name in (
+    "airflow._shared.configuration",
+    "airflow.sdk._shared.configuration",
+    "airflow.sdk._shared.configuration.exceptions",
+):
+    try:
+        import_module(name)
+    except ModuleNotFoundError as error:
+        assert name == error.name or name.startswith(error.name + ".")
+    else:
+        raise AssertionError(name)
 import airflow
 import airflow.sdk
 from airflow.utils.state import TaskInstanceState
@@ -1620,6 +1678,9 @@ if sys.argv[2] == "True":
             str(tmp_path),
             str(provider),
         ],
+        stdout=subprocess.PIPE,
+        text=True,
         check=True,
         timeout=30,
     )
+    _check_registration(json.loads(result.stdout.splitlines()[0]), standalone=True)

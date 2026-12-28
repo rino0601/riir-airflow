@@ -165,6 +165,22 @@ if sys.argv[1] == "riir":
 from airflow.configuration import conf
 from airflow.exceptions import AirflowConfigException
 
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import DAG
+
+for path, expected in (("airflow.sdk.DAG", DAG), ("airflow.providers.standard.operators.empty.EmptyOperator", EmptyOperator)):
+    conf.set("core", "probe", path)
+    assert conf.getimport("core", "probe") is expected
+for path in ("invalid", "airflow.sdk.UnknownClass", "missing_package.Class"):
+    conf.set("core", "probe", path)
+    try:
+        conf.getimport("core", "probe")
+    except AirflowConfigException as error:
+        assert path in str(error)
+    else:
+        raise AssertionError(path)
+conf.remove_option("core", "probe")
+
 for value in (True, 1, " T ", "TrUe # comment"):
     assert conf.getboolean(section="Core", key="Probe", fallback=value) is True
 for value in (False, 0, " f ", "FALSE#comment"):

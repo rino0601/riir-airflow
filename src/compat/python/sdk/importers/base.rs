@@ -552,8 +552,7 @@ pub(super) fn specs<'py>(configs: &Obj<'py>, context: &str) -> PyResult<Vec<Spec
 impl<'py> Spec<'py> {
     pub fn build(&self) -> PyResult<Obj<'py>> {
         let py = self.path.py();
-        let importer = py
-            .import("airflow.sdk._shared.module_loading")?
+        let importer = crate::compat::objects::loader(py)?
             .call_method1("import_string", (&self.path,))
             .and_then(|cls| cls.call((), Some(&self.kwargs)))
             .map_err(|e| {
@@ -618,9 +617,14 @@ fn __init__(slf: &Obj<'_>, register_defaults: bool) -> PyResult<()> {
     slf.setattr("_ordered", PyList::empty(py))?;
     slf.setattr("coordinator_importer_error", py.None())?;
     if register_defaults {
-        for (path, name) in [(PYTHON, "PythonDagImporter"), (ZIP, "ZipImporter")] {
-            slf.call_method1("register", (py.import(path)?.getattr(name)?.call0()?,))?;
-        }
+        slf.call_method1(
+            "register",
+            (py.import(PYTHON)?.getattr("PythonDagImporter")?.call0()?,),
+        )?;
+        slf.call_method1(
+            "register",
+            (py.import(ZIP)?.getattr("ZipImporter")?.call0()?,),
+        )?;
     }
     Ok(())
 }

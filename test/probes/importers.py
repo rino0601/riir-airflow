@@ -140,6 +140,21 @@ with pytest.raises(AirflowConfigException, match="missing.Loader"):
     registry.get_importer("example.foo")
 
 
+for path, detail in (
+    ("Invalid", "Invalid doesn't look like a module path"),
+    (
+        "airflow.sdk.NoImporter",
+        'Module "airflow.sdk" does not define a "NoImporter" attribute/class',
+    ),
+):
+    invalid = importers.DagImporterRegistry()
+    invalid.register_specs([{"classpath": path, "extensions": ["foo"]}], context="test")
+    with pytest.raises(AirflowConfigException) as failure:
+        invalid.get_importer("example.foo")
+    assert isinstance(failure.value.__cause__, ImportError)
+    assert str(failure.value.__cause__) == detail
+
+
 class Fallback(Custom):
     supported_extensions = []
 

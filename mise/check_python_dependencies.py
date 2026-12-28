@@ -111,7 +111,7 @@ DYNAMIC_RUST_IMPORTS = {
     ("src/compat/python/sdk/definitions/decorators/mod.rs", "import", "target"),
     ("src/compat/python/executors/base_executor.rs", "attr", "module"),
     ("src/compat/python/executors/base_executor.rs", "import", "module"),
-    ("src/compat/python/sdk/importers/base.rs", "import", "path"),
+    ("src/compat/objects.rs", "import", "path"),
     ("src/compat/python/sdk/definitions/xcom_arg.rs", "import", "module"),
     ("src/compat/python/sdk/definitions/mappedoperator.rs", "sym", "module"),
     ("src/compat/python/sdk/definitions/mappedoperator.rs", "import", "module"),

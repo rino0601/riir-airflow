@@ -179,30 +179,42 @@ assert dag.default_args["end_date"].isoformat() == "2026-01-02T17:00:00+00:00"
     )
 
 
-def test_preloaded_dag_auto_registration(tmp_path):
+def test_dag_auto_registration(tmp_path):
     subprocess.run(
         [
             sys.executable,
             "-c",
             r"""
-from airflow.sdk import DAG
 from pathlib import Path
 from types import SimpleNamespace
 import sys
 
 from riir_airflow import _bootstrap
 _bootstrap.activate()
-from airflow.sdk import importers
+from airflow.sdk import DAG, importers
 
 root = Path(sys.argv[1])
 source = root / "unnamed.py"
-source.write_text('from airflow.sdk import DAG\nwith DAG("unnamed", schedule=None): pass\n')
+source.write_text('''
+from airflow.sdk import DAG, TaskGroup
+from airflow.providers.standard.operators.empty import EmptyOperator
+
+with DAG("unnamed", schedule=None):
+    with DAG("ignored", schedule=None, auto_register=False):
+        EmptyOperator(task_id="ignored_task")
+    with TaskGroup("outer"):
+        with TaskGroup("inner"):
+            EmptyOperator(task_id="nested")
+        EmptyOperator(task_id="sibling")
+    EmptyOperator(task_id="root")
+''')
 result = importers.PythonDagImporter().import_definition(
     importers.FilesystemDagDefinition(source), SimpleNamespace(path=root, name="test")
 )
 assert result.success, result.errors
 dag, = result.dags
 assert type(dag) is DAG and dag.dag_id == "unnamed"
+assert set(dag.task_ids) == {"outer.inner.nested", "outer.sibling", "root"}
 """,
             str(tmp_path),
         ],

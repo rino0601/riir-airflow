@@ -5,14 +5,11 @@ use pyo3::{
     types::PyDict,
 };
 
-pub(super) fn register(modules: &Bound<'_, PyDict>, loaded: &Bound<'_, PyAny>) -> PyResult<()> {
+pub(super) fn register(modules: &Bound<'_, PyDict>) -> PyResult<()> {
     for path in [
         "airflow._shared.providers_discovery",
         "airflow.sdk._shared.providers_discovery",
     ] {
-        if loaded.contains(path)? {
-            continue;
-        }
         let module = PyModule::new(modules.py(), path)?;
         module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
         module.add_function(wrap_pyfunction!(

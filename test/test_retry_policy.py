@@ -9,22 +9,8 @@ import pytest
     [
         "",
         "from riir_airflow import _bootstrap\n_bootstrap.activate()",
-        """
-from airflow.sdk import RetryAction as upstream_action
-from airflow.sdk.definitions import retry_policy as upstream_module
-
-from riir_airflow import _bootstrap
-
-_bootstrap.activate()
-
-from airflow.sdk import RetryAction
-from airflow.sdk.definitions import retry_policy
-
-assert retry_policy is not upstream_module
-assert RetryAction is not upstream_action
-""",
     ],
-    ids=["upstream", "riir", "cached-sdk"],
+    ids=["upstream", "riir"],
 )
 def test_retry_policy_contract(startup):
     result = subprocess.run(

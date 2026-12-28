@@ -6,7 +6,7 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "sdk-first", "provider-first"])
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
 def test_sdk_types_through_public_imports(tmp_path, mode):
     result = subprocess.run(
         [
@@ -22,11 +22,6 @@ def test_sdk_types_through_public_imports(tmp_path, mode):
                 from typing import get_args, get_type_hints, is_protocol
 
                 mode = sys.argv[1]
-                if mode in {"sdk-first", "provider-first"}:
-                    from airflow import sdk
-                if mode == "provider-first":
-                    from airflow.providers.common.compat.sdk import TaskInstanceKey as PreloadedKey
-                    from airflow.sdk import TaskInstance as PreloadedTI
 
                 if mode != "airflow":
                     from riir_airflow import _bootstrap
@@ -36,7 +31,7 @@ def test_sdk_types_through_public_imports(tmp_path, mode):
                 from airflow import sdk
                 from airflow.providers.common.compat.sdk import TaskInstanceKey as ProviderKey
                 from airflow.sdk import DAG, TaskInstance, types
-                if mode in {"riir", "sdk-first"}:
+                if mode == "riir":
                     from riir_airflow.datamodels import WeightRule
                 else:
                     from airflow.sdk.api.datamodels._generated import WeightRule
@@ -47,9 +42,6 @@ def test_sdk_types_through_public_imports(tmp_path, mode):
                 assert types.__all__ == ["TaskInstance", "TaskInstanceKey"]
                 assert types.TaskInstance is TaskInstance is sdk.TaskInstance
                 assert types.TaskInstanceKey is TaskInstanceKey is ProviderKey
-                if mode == "provider-first":
-                    assert TaskInstanceKey is PreloadedKey
-                    assert TaskInstance is PreloadedTI
                 assert TaskInstanceKey.__module__ == "airflow.sdk.types"
                 assert TaskInstance.__module__ == "airflow.sdk.types"
                 assert DAG("sdk_types_test").dag_id == "sdk_types_test"

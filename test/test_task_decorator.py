@@ -30,7 +30,7 @@ def without_upstream_decorators(root):
         target = target / excluded
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "provider-first"])
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
 def test_task_decorator(tmp_path, migrated_db_factory, mode):
     probe = Path(__file__).with_name("probes") / "task_decorator.py"
     env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
@@ -57,8 +57,6 @@ def test_task_decorator(tmp_path, migrated_db_factory, mode):
         timeout=90,
     )
     assert result.returncode == 0, result.stdout
-    if mode == "provider-first":
-        return
     for message in (
         "Task was skipped due to condition.",
         "configured reason",

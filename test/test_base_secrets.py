@@ -10,9 +10,8 @@ import pytest
     [
         "",
         "from riir_airflow import _bootstrap\n_bootstrap.activate()",
-        "import airflow\nfrom riir_airflow import _bootstrap\n_bootstrap.activate()",
     ],
-    ids=["airflow", "riir", "airflow-preloaded"],
+    ids=["airflow", "riir"],
 )
 def test_core_secrets_backend_contract(startup, tmp_path):
     subprocess.run(

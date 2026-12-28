@@ -112,10 +112,13 @@ def test_listener_manager_contract(tmp_path, native):
     )
 
 
-def test_activation_preserves_preloaded_listener_manager(tmp_path):
+def test_listener_manager_identity(tmp_path):
     _run(
         tmp_path,
         """
+        from riir_airflow import _bootstrap
+
+        _bootstrap.activate()
         from airflow.listeners import hookimpl, listener
         from airflow.listeners.listener import get_listener_manager
 
@@ -127,9 +130,6 @@ def test_activation_preserves_preloaded_listener_manager(tmp_path):
         original = get_listener_manager()
         original.add_listener(Listener())
 
-        from riir_airflow import _bootstrap
-
-        _bootstrap.activate()
         from airflow.listeners import listener as active
 
         assert active is listener

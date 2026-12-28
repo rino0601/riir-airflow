@@ -4,7 +4,7 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("startup", ["upstream", "riir", "preloaded", "base_preloaded"])
+@pytest.mark.parametrize("startup", ["upstream", "riir"])
 def test_partition_mapper_contract(startup):
     result = subprocess.run(
         [
@@ -18,14 +18,7 @@ from inspect import Parameter, signature
 import attrs
 import pytest
 
-if startup == "preloaded":
-    from airflow.sdk import ChainMapper as ExistingChainMapper
-    from airflow.sdk import IdentityMapper as ExistingIdentityMapper
-    from airflow.sdk import RollupMapper as ExistingRollupMapper
-    from airflow.serialization.serialized_objects import DagSerialization
 
-if startup == "base_preloaded":
-    from airflow.sdk.definitions.partition_mappers.base import PartitionMapper as ExistingPartitionMapper
 
 if startup != "upstream":
     from riir_airflow import _bootstrap
@@ -56,14 +49,8 @@ assert IdentityMapper is identity.IdentityMapper
 assert ChainMapper is chain.ChainMapper
 assert chain.PartitionMapper is PartitionMapper
 assert identity.PartitionMapper is PartitionMapper
-if startup == "base_preloaded":
-    assert PartitionMapper is ExistingPartitionMapper
 assert base.WaitForAll is WaitForAll
 assert PartitionMapper.__module__ == RollupMapper.__module__ == base.__name__
-if startup == "preloaded":
-    assert RollupMapper is ExistingRollupMapper
-    assert IdentityMapper is ExistingIdentityMapper
-    assert ChainMapper is ExistingChainMapper
 
 assert all(p.kind == Parameter.KEYWORD_ONLY for p in signature(RollupMapper).parameters.values())
 assert PartitionMapper.expected_decoded_type is str

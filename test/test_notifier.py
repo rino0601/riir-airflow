@@ -169,10 +169,13 @@ def test_notifier_callbacks_and_templating(tmp_path, mode):
     )
 
 
-def test_notifier_preserves_preloaded_provider_base(tmp_path):
+def test_provider_notifier_base(tmp_path):
     _run(
         tmp_path,
         """
+        from riir_airflow import _bootstrap
+
+        _bootstrap.activate()
         from airflow.providers.smtp.notifications.smtp import SmtpNotifier
         from airflow.sdk import BaseNotifier
         from airflow.sdk.bases import notifier
@@ -181,9 +184,6 @@ def test_notifier_preserves_preloaded_provider_base(tmp_path):
             def notify(self, context):
                 context["sent"] = True
 
-        from riir_airflow import _bootstrap
-
-        _bootstrap.activate()
         from airflow.sdk import BaseNotifier as ActiveBase
         from airflow.sdk.bases import notifier as active
 
@@ -196,5 +196,5 @@ def test_notifier_preserves_preloaded_provider_base(tmp_path):
         callback(context)
         assert context == {"sent": True}
         """,
-        "preloaded",
+        "riir",
     )

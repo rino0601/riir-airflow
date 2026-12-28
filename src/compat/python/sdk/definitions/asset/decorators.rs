@@ -324,8 +324,7 @@ fn instantiate(definition: &Obj<'_>, f: &Obj<'_>) -> PyResult<()> {
     kw.set_item("python_callable", f)?;
     kw.set_item("inlets", inlets)?;
     kw.set_item("outlets", outlets)?;
-    // Inherit PythonOperator's constructor so provider-first imports retain
-    // their original BaseOperatorMeta defaults and initialization behavior.
+    // Inherit PythonOperator defaults and initialization behavior.
     let task = py
         .import(MODULE_PATH)?
         .call_method("_AssetMainOperator", (), Some(&kw))?;

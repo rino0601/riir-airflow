@@ -5,7 +5,7 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("startup", ["airflow", "riir", "provider-first"])
+@pytest.mark.parametrize("startup", ["airflow", "riir"])
 def test_trigger_module_contract(startup, tmp_path):
     subprocess.run(
         [
@@ -24,9 +24,6 @@ import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 startup = sys.argv[1]
-if startup == "provider-first":
-    from airflow.providers.standard.triggers.temporal import DateTimeTrigger
-    from airflow.triggers import base as original
 if startup != "airflow":
     from riir_airflow import _bootstrap
 
@@ -48,8 +45,6 @@ from airflow.triggers.base import (
 from airflow.utils.state import TaskInstanceState
 
 assert importlib.import_module("airflow.triggers.base") is base
-if startup == "provider-first":
-    assert base is original
 assert shared_stream.reject_shared_stream_event() is None
 
 with pytest.raises(TypeError, match="abstract"):

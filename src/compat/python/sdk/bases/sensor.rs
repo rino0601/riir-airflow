@@ -40,8 +40,6 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     ns.set_item("_is_sensor", true)?;
     ns.set_item("ui_color", "#e6f1f2")?;
     ns.set_item("valid_modes", vec!["poke", "reschedule"])?;
-    // A preloaded Provider can leave stock BaseOperatorMeta in charge. Its
-    // defaults decorator expects a Python function with a globals dictionary.
     ns.set_item("__init__", method.call1((wrap_pyfunction!(init, m)?,))?)?;
     ns.set_item("execute", wrap_pyfunction!(execute, m)?)?;
     ns.set_item("poke", method.call1((wrap_pyfunction!(poke, m)?,))?)?;

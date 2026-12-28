@@ -6,7 +6,7 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "provider-first", "legacy-first"])
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
 @pytest.mark.parametrize("reader_enabled", [False, True])
 def test_hook_lineage(tmp_path, mode, reader_enabled):
     plugins = tmp_path / "plugins"
@@ -39,11 +39,6 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
                 from pathlib import Path
 
                 mode, reader_enabled = sys.argv[1:]
-                if mode == "provider-first":
-                    from airflow.providers.common.compat import sdk as preloaded
-                    original = preloaded.get_hook_lineage_collector()
-                if mode == "legacy-first":
-                    from airflow.lineage.hook import HookLineage as original_type
                 if mode != "airflow":
                     from riir_airflow import _bootstrap
 
@@ -76,16 +71,12 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
                 assert legacy_reader is lineage.HookLineageReader
                 assert legacy_collector is get_hook_lineage_collector
                 assert not hasattr(hook_module, "__unknown__")
-                if mode == "legacy-first":
-                    assert original_type is HookLineage
 
                 assert provider.HookLineage is HookLineage is lineage.HookLineage
                 assert provider.HookLineageReader is lineage.HookLineageReader
                 assert provider.get_hook_lineage_collector is get_hook_lineage_collector
                 collector = get_hook_lineage_collector()
                 assert provider_collector() is collector
-                if mode == "provider-first":
-                    assert collector is original
 
                 Path("source.txt").write_text("lineage")
                 source = ObjectStoragePath(Path("source.txt").resolve().as_uri())

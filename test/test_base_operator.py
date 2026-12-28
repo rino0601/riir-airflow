@@ -7,9 +7,7 @@ from pathlib import Path
 import pytest
 
 
-@pytest.mark.parametrize(
-    "mode", ["airflow", "riir", "without-timezone", "provider-first"]
-)
+@pytest.mark.parametrize("mode", ["airflow", "riir", "without-timezone"])
 def test_base_operator(tmp_path, mode):
     probe = Path(__file__).with_name("probes") / "base_operator.py"
     env = {

@@ -97,16 +97,12 @@ if not activate:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_activation_preserves_preloaded_backend():
+def test_provider_xcom_backend():
     result = subprocess.run(
         [
             sys.executable,
             "-c",
             """
-from airflow.providers.common.compat.sdk import XCom as PreloadedXCom
-from airflow.sdk.bases.xcom import BaseXCom as PreloadedBase
-from airflow.sdk.execution_time import xcom as preloaded
-
 from riir_airflow import _bootstrap
 
 _bootstrap.activate()
@@ -115,9 +111,8 @@ from airflow.providers.common.compat.sdk import XCom
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.execution_time import xcom
 
-assert xcom is preloaded
-assert XCom is PreloadedXCom is xcom.resolve_xcom_backend()
-assert BaseXCom is PreloadedBase is xcom.BaseXCom
+assert XCom is xcom.resolve_xcom_backend()
+assert BaseXCom is xcom.BaseXCom
 """,
         ],
         env={

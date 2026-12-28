@@ -5,7 +5,7 @@ from textwrap import dedent
 import pytest
 
 
-@pytest.mark.parametrize("mode", ["airflow", "riir", "core-first"])
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
 def test_core_exception_contract(mode):
     result = subprocess.run(
         [
@@ -22,9 +22,6 @@ def test_core_exception_contract(mode):
                 import pytest
 
                 mode = sys.argv[1]
-                if mode == "core-first":
-                    from airflow import exceptions as preloaded
-                    from airflow.exceptions import AirflowBadRequest as PreloadedBadRequest
                 if mode != "airflow":
                     from riir_airflow import _bootstrap
 
@@ -38,8 +35,6 @@ def test_core_exception_contract(mode):
                 from airflow.utils.types import DagRunType
 
                 assert importlib.import_module("airflow.exceptions") is core
-                if mode == "core-first":
-                    assert core is preloaded and core.AirflowBadRequest is PreloadedBadRequest
                 assert core.AirflowConfigException is AirflowConfigException
                 for name in (
                     "AirflowException", "AirflowNotFoundException", "AirflowOptionalProviderFeatureException",

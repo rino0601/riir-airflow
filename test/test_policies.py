@@ -164,20 +164,18 @@ assert settings.get_dagbag_import_timeout("default.py") == 23.0
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("preload", [False, True], ids=["fresh", "preloaded"])
-def test_native_policy_module_supports_a_public_plugin_manager(tmp_path, preload):
-    if not preload:
-        source = distribution("apache-airflow-core").locate_file("airflow")
-        # Airflow extends its namespace across sys.path, so expose the other
-        # installed packages through the same isolated directory.
-        for package in source.parent.iterdir():
-            if package.name not in ("airflow", "__pycache__"):
-                (tmp_path / package.name).symlink_to(package)
-        target = tmp_path / "airflow"
-        target.mkdir()
-        for child in source.iterdir():
-            if child.name not in ("policies.py", "__pycache__"):
-                (target / child.name).symlink_to(child)
+def test_native_policy_module_supports_a_public_plugin_manager(tmp_path):
+    source = distribution("apache-airflow-core").locate_file("airflow")
+    # Airflow extends its namespace across sys.path, so expose the other
+    # installed packages through the same isolated directory.
+    for package in source.parent.iterdir():
+        if package.name not in ("airflow", "__pycache__"):
+            (tmp_path / package.name).symlink_to(package)
+    target = tmp_path / "airflow"
+    target.mkdir()
+    for child in source.iterdir():
+        if child.name not in ("policies.py", "__pycache__"):
+            (target / child.name).symlink_to(child)
 
     result = subprocess.run(
         [
@@ -191,11 +189,7 @@ from types import SimpleNamespace
 
 import pluggy
 
-if sys.argv[1] == "preloaded":
-    from airflow import policies as upstream
-else:
-    sys.path.remove(sys.argv[2])
-    upstream = None
+sys.path.remove(sys.argv[1])
 
 from riir_airflow import _bootstrap
 
@@ -206,9 +200,7 @@ from airflow import policies
 assert policies is airflow.policies
 assert policies is sys.modules["airflow.policies"]
 assert policies is importlib.import_module("airflow.policies")
-assert policies is not upstream
-if upstream is None:
-    assert importlib.machinery.PathFinder.find_spec("airflow.policies", airflow.__path__) is None
+assert importlib.machinery.PathFinder.find_spec("airflow.policies", airflow.__path__) is None
 
 pm = pluggy.PluginManager("airflow.policy")
 pm.add_hookspecs(policies)
@@ -249,13 +241,7 @@ assert pm.hook.get_dagbag_import_timeout(dag_file_path="plugin.py") == 17
 assert pm.hook.get_dagbag_import_timeout(dag_file_path="default.py") == 23.0
 assert pm.hook.get_airflow_context_vars(context={}) == {}
 
-if upstream is not None:
-    original_pm = pluggy.PluginManager("airflow.policy")
-    original_pm.add_hookspecs(upstream)
-    original_pm.register(upstream.DefaultPolicy)
-    assert original_pm.hook.get_dagbag_import_timeout(dag_file_path="local.py") == 23.0
 """,
-            "preloaded" if preload else "fresh",
             str(distribution("apache-airflow-core").locate_file("")),
         ],
         env={

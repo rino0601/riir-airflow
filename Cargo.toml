@@ -36,6 +36,7 @@ jsonschema = { version = "0.67", default-features = false, features = ["arbitrar
 speedate = "0.17"
 sha1 = "0.10"
 pep440_rs = "0.7.3"
+ignore = "0.4.23"
 
 [dev-dependencies]
 tempfile = "3"

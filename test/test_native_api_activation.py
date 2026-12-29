@@ -1514,6 +1514,17 @@ from airflow.sdk import TaskGroup, DAG
 from airflow.sdk.definitions.taskgroup import TaskGroup as Group
 from airflow.sdk.definitions.dag import DAG as Dag
 assert TaskGroup is Group and DAG is Dag
+import datetime
+from jinja2.sandbox import SandboxedEnvironment
+from jinja2.nativetypes import NativeEnvironment
+templated = DAG("templated", schedule=None, render_template_as_native_obj=True,
+                user_defined_macros={"n": 21}, user_defined_filters={"double": lambda n: n * 2})
+env = templated.get_template_env()
+assert isinstance(env, NativeEnvironment)
+assert env.from_string("{{ n | double }}").render() == 42
+sandbox = templated.get_template_env(force_sandboxed=True)
+assert isinstance(sandbox, SandboxedEnvironment)
+assert sandbox.from_string("{{ day | ds_nodash }}").render(day=datetime.date(2026, 1, 2)) == "20260102"
 from airflow.sdk import Param, ParamsDict
 from airflow.sdk.bases.timetable import BaseTimetable
 from airflow.sdk.definitions import param

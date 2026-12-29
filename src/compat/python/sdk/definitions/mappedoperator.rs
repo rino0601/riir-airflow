@@ -187,7 +187,10 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::compat::setup_teardown::install_operator_context(m, &ns, &method)?;
     let mapped = class.call1((
         "MappedOperator",
-        (sym(py, ABSTRACT, "AbstractOperator")?,),
+        (
+            crate::compat::templater::class(py)?,
+            sym(py, ABSTRACT, "AbstractOperator")?,
+        ),
         ns,
     ))?;
     m.add(

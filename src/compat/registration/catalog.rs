@@ -36,8 +36,7 @@ macro_rules! catalog {
         $add!(hook::module, "airflow.sdk.bases.hook" => &[], &["airflow.sdk.definitions._internal.logging_mixin"]);
         $add!(notifier::module, "airflow.sdk.bases.notifier" =>
             &[],
-            &["airflow.sdk.definitions._internal.templater",
-              "airflow.sdk.definitions._internal.logging_mixin"]);
+            &["airflow.sdk.definitions._internal.logging_mixin"]);
         $add!(operatorlink::module, "airflow.sdk.bases.operatorlink" => &[], &[]);
         $add!(state::module, "airflow.utils.state" => &[], &[]);
         $add!(timetable::module, "airflow.sdk.bases.timetable" => &[], &[]);
@@ -70,8 +69,7 @@ macro_rules! catalog {
             &[]);
         $add!(triggers::module, "airflow.triggers.base" =>
             &["airflow.utils.state"],
-            &["airflow.sdk.definitions._internal.templater",
-              "airflow.utils.log.logging_mixin"]);
+            &["airflow.utils.log.logging_mixin"]);
         $add!(connection::module, "airflow.sdk.definitions.connection" => &[], &[]);
         $add!(variable::module, "airflow.sdk.definitions.variable" =>
             &["airflow.sdk.definitions.param"], &[]);

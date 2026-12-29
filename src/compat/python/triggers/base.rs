@@ -754,8 +754,7 @@ fn register_trigger_classes(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "BaseTrigger",
         &[
             abc.getattr("ABC")?,
-            py.import("airflow.sdk.definitions._internal.templater")?
-                .getattr("Templater")?,
+            crate::compat::templater::class(py)?,
             py.import("airflow.utils.log.logging_mixin")?
                 .getattr("LoggingMixin")?,
         ],

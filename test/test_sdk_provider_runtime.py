@@ -111,7 +111,6 @@ def test_sdk_provider_lookup(tmp_path, mode):
 
 
 def test_asset_in_provider_metadata(tmp_path):
-    # Make the provider available only after upstream configuration has loaded.
     providers = tmp_path / "extensions"
     providers.mkdir()
     dist = providers / "nested_asset-1.dist-info"
@@ -148,16 +147,17 @@ def test_asset_in_provider_metadata(tmp_path):
             dedent("""
                 import sys
                 from riir_airflow import _bootstrap
+                sys.path.insert(0, sys.argv[1])
                 _bootstrap.activate()
                 from airflow.sdk import Asset, task
-                sys.path.insert(0, sys.argv[1])
+                assert "nested_asset" not in sys.modules
                 assert task.nested() == "ready"
                 assert Asset(uri="nested://host/path").normalized_uri == "nested://host/normalized"
             """),
             str(providers),
         ],
         cwd=tmp_path,
-        env={**os.environ, "AIRFLOW_HOME": str(tmp_path)},
+        env={**os.environ, "AIRFLOW_HOME": str(tmp_path), "_AIRFLOW__AS_LIBRARY": "1"},
         capture_output=True,
         text=True,
         timeout=90,

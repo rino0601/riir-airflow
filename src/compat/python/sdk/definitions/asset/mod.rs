@@ -589,12 +589,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         py.import("collections.abc")?.getattr("Collection")?,
     )?;
     module.add_function(wrap_pyfunction!(normalize_noop, module)?)?;
-    let conf = py.import("airflow.sdk.configuration")?.getattr("conf")?;
-    let options = [("fallback", "NOT AVAILABLE")].into_py_dict(py)?;
-    module.add(
-        "SQL_ALCHEMY_CONN",
-        conf.call_method("get", ("database", "SQL_ALCHEMY_CONN"), Some(&options))?,
-    )?;
+    module.add_function(wrap_pyfunction!(__getattr__, module)?)?;
     module.add(
         "__all__",
         PyList::new(
@@ -917,4 +912,19 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         })?
         .bind(py)
         .clone())
+}
+
+#[pyfunction(pass_module)]
+fn __getattr__<'py>(module: &Bound<'py, PyModule>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let py = module.py();
+    let value = match name {
+        "SQL_ALCHEMY_CONN" => {
+            let conf = py.import("airflow.sdk.configuration")?.getattr("conf")?;
+            let options = [("fallback", "NOT AVAILABLE")].into_py_dict(py)?;
+            conf.call_method("get", ("database", name), Some(&options))?
+        }
+        _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
+    };
+    module.setattr(name, &value)?;
+    Ok(value)
 }

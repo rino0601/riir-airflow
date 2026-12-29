@@ -16,12 +16,10 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let base = py
         .import(crate::compat::python::sdk::bases::xcom::MODULE_PATH)?
         .getattr("BaseXCom")?;
-    let conf = py.import("airflow.sdk.configuration")?.getattr("conf")?;
+    module.add_function(wrap_pyfunction!(__getattr__, module)?)?;
     module.add("BaseXCom", &base)?;
-    module.add("conf", &conf)?;
     module.add_function(wrap_pyfunction!(resolve_xcom_backend, module)?)?;
-    // The default configuration imports BaseXCom from this same module.
-    module.add("XCom", resolve_xcom_backend(module)?)
+    Ok(())
 }
 
 /// Resolve the configured Task SDK XCom backend class.
@@ -43,4 +41,16 @@ fn resolve_xcom_backend<'py>(module: &Bound<'py, PyModule>) -> PyResult<Bound<'p
         )));
     }
     Ok(backend)
+}
+
+#[pyfunction(pass_module)]
+fn __getattr__<'py>(module: &Bound<'py, PyModule>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let py = module.py();
+    let value = match name {
+        "conf" => py.import("airflow.sdk.configuration")?.getattr("conf")?,
+        "XCom" => resolve_xcom_backend(module)?,
+        _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
+    };
+    module.setattr(name, &value)?;
+    Ok(value)
 }

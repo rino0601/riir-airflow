@@ -41,9 +41,6 @@ const DAG_FIELDS: &[(&str, &str)] = &[
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     let assets = py.import(super::MODULE_PATH)?;
-    let operator = py
-        .import("airflow.providers.standard.operators.python")?
-        .getattr("PythonOperator")?;
     let builtins = py.import("builtins")?;
     let field = |factory: &str| {
         py.import("attrs")?.call_method(
@@ -62,18 +59,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
             )?
         };
     }
-    let ns = PyDict::new(py);
-    ns.set_item("determine_kwargs", method!(determine_kwargs))?;
-    register_class(
-        m,
-        "_AssetMainOperator",
-        &[&operator],
-        "Execute an asset materialization.",
-        &[],
-        &ns,
-        None,
-    )?;
-
+    m.add_function(wrap_pyfunction!(__getattr__, m)?)?;
     let options = Some(&[("kw_only", true)][..]);
     for (name, base, source) in [
         ("AssetDefinition", "Asset", "asset"),
@@ -379,4 +365,34 @@ fn determine_kwargs<'p>(task: Obj<'p>, context: Obj<'p>) -> PyResult<Bound<'p, P
         kw.set_item(name, value)?;
     }
     Ok(kw)
+}
+
+#[pyfunction(pass_module)]
+fn __getattr__<'py>(m: &Bound<'py, PyModule>, name: &str) -> PyResult<Obj<'py>> {
+    if name != "_AssetMainOperator" {
+        return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned()));
+    }
+    let py = m.py();
+    let operator = py
+        .import("airflow.providers.standard.operators.python")?
+        .getattr("PythonOperator")?;
+    let ns = PyDict::new(py);
+    ns.set_item(
+        "determine_kwargs",
+        Py::new(
+            py,
+            AssetMethod {
+                function: wrap_pyfunction!(determine_kwargs, m)?.unbind(),
+            },
+        )?,
+    )?;
+    register_class(
+        m,
+        "_AssetMainOperator",
+        &[&operator],
+        "Execute an asset materialization.",
+        &[],
+        &ns,
+        None,
+    )
 }

@@ -3,6 +3,14 @@ use pyo3::prelude::*;
 type Obj<'p> = Bound<'p, PyAny>;
 
 pub(super) fn register_default(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(__getattr__, m)?)
+}
+
+#[pyfunction(pass_module)]
+fn __getattr__<'py>(m: &Bound<'py, PyModule>, name: &str) -> PyResult<Obj<'py>> {
+    if name != "_default_timezone" {
+        return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned()));
+    }
     let py = m.py();
     let pendulum = py.import("pendulum")?;
     let zone = py
@@ -17,7 +25,8 @@ pub(super) fn register_default(m: &Bound<'_, PyModule>) -> PyResult<()> {
             }
         })
         .or_else(|_| pendulum.getattr("UTC"))?;
-    m.add("_default_timezone", zone)
+    m.setattr(name, &zone)?;
+    Ok(zone)
 }
 
 pub(super) fn utc_date<'p>(date: Obj<'p>, default: &Obj<'p>) -> PyResult<Obj<'p>> {

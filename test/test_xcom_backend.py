@@ -48,6 +48,9 @@ try:
 
         _bootstrap.activate()
     from airflow.sdk.execution_time import xcom
+    if activate:
+        assert "backend" not in sys.modules
+    selected = xcom.XCom
 except TypeError as error:
     assert backend == "backend.InvalidBackend"
     assert str(error) == (
@@ -62,7 +65,7 @@ else:
     assert backend != "backend.InvalidBackend"
     assert xcom.BaseXCom is BaseXCom
     assert xcom.resolve_xcom_backend is resolve_xcom_backend
-    assert resolve_xcom_backend() is XCom is ProviderXCom
+    assert resolve_xcom_backend() is selected is XCom is ProviderXCom
     if backend == "backend.CustomBackend":
         from backend import CustomBackend
 

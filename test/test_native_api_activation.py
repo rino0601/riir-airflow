@@ -2024,9 +2024,13 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
     from contextlib import closing
     from pathlib import Path
 
+    from cryptography.fernet import Fernet
+
+    key = Fernet.generate_key()
     python, _, env = compat_runtime
     env = dict(
         env,
+        AIRFLOW__CORE__FERNET_KEY=key.decode(),
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__CORE__EXECUTOR="LocalExecutor",
@@ -2042,8 +2046,41 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
         "dag.test(**options)", "dag.test(use_executor=True, **options)"
     )
     with closing(sqlite3.connect(database)) as db:
+        db.execute(
+            "INSERT INTO variable(key, val, is_encrypted) VALUES ('service', '42', 0)"
+        )
+        db.commit()
         for body, state in [
             ("return os.getpid()", "success"),
+            (
+                """from airflow.sdk import Variable
+        from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
+        assert Variable.get("service", deserialize_json=True) == 42
+        Variable.set("service", {"count": 3}, description="probe", serialize_json=True)
+        assert Variable.get("service", deserialize_json=True) == {"count": 3}
+        Variable.set("new_service", "created")
+        os.environ["AIRFLOW_VAR_SERVICE"] = "override"
+        assert Variable.get("service") == "override"
+        assert Variable.get("missing", default=None) is None
+        try:
+            Variable.get("missing")
+        except AirflowRuntimeError as error:
+            assert error.error.error == ErrorType.VARIABLE_NOT_FOUND
+        else:
+            raise AssertionError("missing variable accepted")
+        return os.getpid()""",
+                "success",
+            ),
+            (
+                """from airflow.sdk import Variable
+        assert Variable.get("new_service") == "created"
+        return os.getpid()""",
+                "success",
+            ),
+            (
+                'from airflow.sdk import Variable; return Variable.get("missing")',
+                "failed",
+            ),
             ('raise ValueError("task failed")', "failed"),
             ("os._exit(0)", "failed"),
         ]:
@@ -2062,4 +2099,9 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
             assert task == run == state
             assert pid and pid != parent.pid
             assert value == (pid if state == "success" else None)
+        value, encrypted, description = db.execute(
+            "SELECT val, is_encrypted, description FROM variable WHERE key='service'"
+        ).fetchone()
+        assert encrypted and description == "probe"
+        assert Fernet(key).decrypt(value.encode()) == b'{\n  "count": 3\n}'
         assert not db.execute("PRAGMA foreign_key_check").fetchall()

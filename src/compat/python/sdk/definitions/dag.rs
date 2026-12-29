@@ -1493,7 +1493,22 @@ fn run_view(py: Python<'_>, database: &str, run: i64) -> PyResult<Py<PyAny>> {
 }
 
 #[pyclass(dict, module = "riir_airflow")]
-struct InlineTaskInstance(dag_test::InlineInstance);
+pub(super) struct InlineTaskInstance(pub(super) dag_test::InlineInstance);
+
+pub(super) fn current_instance(py: Python<'_>) -> PyResult<Option<Py<InlineTaskInstance>>> {
+    let stack = crate::compat::python::sdk::execution_time::context::stack(py)?;
+    let Some(context) = stack.iter().next_back() else {
+        return Ok(None);
+    };
+    Ok(context
+        .cast::<PyDict>()
+        .ok()
+        .map(|dict| dict.get_item("ti"))
+        .transpose()?
+        .flatten()
+        .and_then(|ti| ti.cast_into::<InlineTaskInstance>().ok())
+        .map(Bound::unbind))
+}
 
 fn encode_xcom(value: &Obj<'_>) -> PyResult<String> {
     let py = value.py();

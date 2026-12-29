@@ -37,6 +37,7 @@ speedate = "0.17"
 sha1 = "0.10"
 pep440_rs = "0.7.3"
 ignore = "0.4.23"
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
 
 [dev-dependencies]
 tempfile = "3"

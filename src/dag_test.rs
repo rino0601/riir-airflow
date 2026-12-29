@@ -723,7 +723,70 @@ pub(crate) struct InlineInstance {
     pub run: String,
 }
 
+fn variable_cipher(keys: &str) -> Result<Option<fernet::MultiFernet>, Error> {
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    let keys = keys
+        .split(',')
+        .map(|key| fernet::Fernet::new(key).ok_or(Error::Invalid("Invalid Fernet key")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(fernet::MultiFernet::new(keys)))
+}
+
 impl InlineInstance {
+    pub fn set_variable(
+        &self,
+        key: &str,
+        value: String,
+        description: Option<String>,
+        keys: &str,
+    ) -> Result<(), Error> {
+        let cipher = variable_cipher(keys)?;
+        let stored = match &cipher {
+            Some(cipher) => cipher.encrypt(value.as_bytes()),
+            None => value,
+        };
+        let db = open_database(&self.database)?;
+        let changed = db.execute(
+            "INSERT INTO variable(key,val,description,is_encrypted)
+             SELECT ?,?,?,? FROM task_instance WHERE id=? AND working_set AND state='running'
+             ON CONFLICT(key) DO UPDATE SET val=excluded.val, description=excluded.description,
+                is_encrypted=excluded.is_encrypted WHERE variable.team_name IS NULL",
+            params![key, stored, description, cipher.is_some(), self.id],
+        )?;
+        if changed != 1 {
+            return Err(Error::Invalid(
+                "Variable write outside active task or team scope",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn variable(&self, key: &str, keys: &str) -> Result<Option<String>, Error> {
+        let db = open_database(&self.database)?;
+        let (value, encrypted): (Option<String>, Option<bool>) = db.query_row(
+            "SELECT v.val, v.is_encrypted FROM task_instance t
+             LEFT JOIN variable v ON v.key = ? AND v.team_name IS NULL
+             WHERE t.id = ? AND t.working_set AND t.state = 'running'",
+            params![key, self.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if encrypted == Some(true) {
+            let cipher = variable_cipher(keys)?.ok_or(Error::Invalid("Missing Fernet key"))?;
+            return value
+                .map(|token| {
+                    let bytes = cipher
+                        .decrypt(&token)
+                        .map_err(|_| Error::Invalid("Cannot decrypt variable"))?;
+                    String::from_utf8(bytes)
+                        .map_err(|_| Error::Invalid("Invalid variable encoding"))
+                })
+                .transpose();
+        }
+        Ok(value)
+    }
+
     pub fn push(&self, key: &str, value: &str) -> Result<(), Error> {
         let mut db = open_database(&self.database)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

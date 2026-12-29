@@ -6,7 +6,7 @@ use crate::scheduler;
 
 use pyo3::exceptions::{PyKeyboardInterrupt, PyOSError, PySystemExit};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::types::PyString;
 
 const INVALID_MODE: &str = "Invalid parameter. Use 'prod' or 'dev'.";
 
@@ -81,31 +81,9 @@ fn run_dags(py: Python<'_>, import_errors: bool, output: &str) -> PyResult<()> {
     let result = super::local_dags::collect(py);
     sys.setattr("stdout", &out)?;
     let collection = result?;
-    let errors = &collection.errors;
-    let rows = if import_errors {
-        errors
-    } else {
-        &collection.dags
-    };
+    write_line(&out, &collection.render(import_errors, output))?;
 
-    let data = PyList::empty(py);
-    for (key, detail) in rows {
-        let row = PyDict::new(py);
-        if import_errors {
-            row.set_item("filepath", key)?;
-            row.set_item("error", detail)?;
-        } else {
-            row.set_item("dag_id", key)?;
-            row.set_item("fileloc", detail)?;
-        }
-        data.append(row)?;
-    }
-    py.import("airflow.cli.simple_table")?
-        .getattr("AirflowConsole")?
-        .call0()?
-        .call_method1("print_as", (data, output))?;
-
-    if !errors.is_empty() {
+    if !collection.errors.is_empty() {
         if !import_errors {
             write_line(
                 &stderr(py)?,

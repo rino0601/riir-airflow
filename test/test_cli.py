@@ -130,6 +130,44 @@ def test_cli_invalid_serve_mode(monkeypatch, capsys, mode):
     assert capsys.readouterr().out == INVALID_MODE + "\n"
 
 
+def test_compat_local_dag_collection(tmp_path, compat_runtime):
+    _, cli, env = compat_runtime
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    source = folder / "local.py"
+    source.write_text(
+        "from airflow.sdk import DAG, BaseOperator\n"
+        "with DAG('local', schedule=None) as dag:\n"
+        "    BaseOperator(task_id='run')\n"
+    )
+
+    def run(*args):
+        return subprocess.run(
+            [str(cli), "dags", *args],
+            cwd=tmp_path,
+            env={**env, "AIRFLOW_HOME": str(tmp_path)},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    table = run("list")
+    assert table.returncode == 0, table.stderr
+    assert "local" in table.stdout and str(source) in table.stdout
+    broken = folder / "bad.py"
+    broken.write_text(
+        "from airflow.sdk import DAG\nraise ValueError('bad definition')\n"
+    )
+    result = run("list", "--output", "json")
+    assert result.returncode == 1, result.stderr
+    assert json.loads(result.stdout) == [{"dag_id": "local", "fileloc": str(source)}]
+    errors = run("list-import-errors", "--output", "json")
+    assert errors.returncode == 1, errors.stderr
+    (error,) = json.loads(errors.stdout)
+    assert error["filepath"] == str(broken)
+    assert "bad definition" in error["error"]
+
+
 def test_local_dag_collection(tmp_path, isolated_airflow):
     isolated_airflow("dag_processing/bundles/local.py")
     folder = tmp_path / "dags"

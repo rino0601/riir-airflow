@@ -92,7 +92,15 @@ def migrated_db_factory(tmp_path_factory):
 @pytest.fixture(scope="session")
 def standalone_runtime(tmp_path_factory):
     """Install the same wheel as the normal suite, without any dependencies."""
-    root = tmp_path_factory.mktemp("standalone-runtime")
+    return _wheel_runtime(tmp_path_factory.mktemp("standalone-runtime"))
+
+
+@pytest.fixture(scope="session")
+def compat_runtime(tmp_path_factory):
+    return _wheel_runtime(tmp_path_factory.mktemp("compat-runtime"), compat=True)
+
+
+def _wheel_runtime(root, *, compat=False):
     wheel = os.environ.get("RIIR_TEST_WHEEL")
     if not wheel:
         # Direct pytest invocations may not have been given a build artifact.
@@ -129,8 +137,8 @@ def standalone_runtime(tmp_path_factory):
             "install",
             "--python",
             str(python),
-            "--offline",
-            str(Path(wheel).resolve()),
+            *([] if compat else ["--offline"]),
+            str(Path(wheel).resolve()) + ("[compat]" if compat else ""),
         ],
         cwd=root,
         env=env,
@@ -152,7 +160,10 @@ def standalone_runtime(tmp_path_factory):
         text=True,
         timeout=30,
     )
-    assert result.stdout.strip() == "['riir-airflow']"
+    if compat:
+        assert "apache-airflow" not in result.stdout.lower().replace("_", "-")
+    else:
+        assert result.stdout.strip() == "['riir-airflow']"
     return python, cli, env
 
 

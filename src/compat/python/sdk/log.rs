@@ -7,6 +7,7 @@ use std::sync::Mutex;
 #[pyclass(frozen)]
 struct Masker {
     policy: Policy,
+    enum_type: Py<PyAny>,
     adapter: Option<Py<PyAny>>,
     masks: Mutex<Masks>,
 }
@@ -39,6 +40,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "_masker",
         Masker {
             policy: Policy::new(hide, &extra, minimum),
+            enum_type: m.py().import("enum")?.getattr("Enum")?.unbind(),
             adapter,
             masks: Mutex::default(),
         },
@@ -197,6 +199,9 @@ impl<'py> Redaction<'_, 'py> {
             } else {
                 Ok(PyTuple::new(py, items)?.into_any())
             };
+        }
+        if !hidden && value.is_instance(self.masker.enum_type.bind(py))? {
+            return self.walk(&value.getattr("value")?, false, depth + 1);
         }
         if let Ok(text) = value.cast::<PyString>() {
             let result = self

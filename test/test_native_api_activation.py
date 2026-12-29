@@ -2145,9 +2145,11 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
         script.replace(
             "return 42",
             """from airflow.sdk.log import mask_secret, redact
+        from enum import Enum
         token = "synthetic.+[360]"
         assert redact(token) == token
         assert mask_secret(token) is None
+        assert redact(Enum("Credential", {"TOKEN": token}).TOKEN) == "***"
         assert redact(f"prefix {token}/{token}") == "prefix ***/***"
         mask_secret({"apiToken": ["demo-value"], "label": "visible"})
         mask_secret("tiny")

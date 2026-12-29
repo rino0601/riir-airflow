@@ -69,8 +69,11 @@ class _ReplacementLoader:
             # Link it without publishing the uninitialized package.
             if name in self.modules and name not in ready:
                 return self.modules[name]
-            if name in sys.modules:
-                return sys.modules[name]
+            original = sys.modules.get(name)
+            if original is not None:
+                if name not in self.modules or original is self.modules[name]:
+                    return original
+                _invalidate_caches(name, original)
             parent_name, _, child = name.rpartition(".")
             parent = link(parent_name) if parent_name else None
             path = getattr(parent, "__path__", []) if parent is not None else None

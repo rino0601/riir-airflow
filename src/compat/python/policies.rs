@@ -279,3 +279,30 @@ fn forward_policy<'py>(
     let positional = bound.getattr("args")?.cast_into::<PyTuple>()?;
     target.call1(positional.get_slice(0, arity))
 }
+
+// Airflow initializes its policy manager during activation. Without that
+// runtime, bind the same public hooks and policy entry points once.
+pub(crate) fn collection_hooks(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    if let Some(settings) = py
+        .import("sys")?
+        .getattr("modules")?
+        .cast::<PyDict>()?
+        .get_item("airflow.settings")?
+    {
+        return settings
+            .call_method0("get_policy_plugin_manager")?
+            .getattr("hook");
+    }
+    static MANAGER: pyo3::sync::PyOnceLock<Py<PyAny>> = pyo3::sync::PyOnceLock::new();
+    let manager = MANAGER.get_or_try_init(py, || -> PyResult<_> {
+        let policies = py.import("airflow.policies")?;
+        let manager = py
+            .import("pluggy")?
+            .call_method1("PluginManager", ("airflow.policy",))?;
+        manager.call_method1("add_hookspecs", (&policies,))?;
+        manager.call_method1("register", (policies.getattr("DefaultPolicy")?,))?;
+        manager.call_method1("load_setuptools_entrypoints", ("airflow.policy",))?;
+        Ok(manager.unbind())
+    })?;
+    manager.bind(py).getattr("hook")
+}

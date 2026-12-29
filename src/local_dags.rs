@@ -20,6 +20,35 @@ pub(crate) fn discovery_scope(root: &Path) -> Option<&Path> {
 }
 
 impl LocalDags {
+    pub(crate) fn render(&self, import_errors: bool, output: &str) -> String {
+        let (rows, key, value) = if import_errors {
+            (&self.errors, "filepath", "error")
+        } else {
+            (&self.dags, "dag_id", "fileloc")
+        };
+        if output == "json" {
+            let data = rows
+                .iter()
+                .map(|(id, detail)| serde_json::json!({(key): id, (value): detail}))
+                .collect();
+            return serde_json::Value::Array(data).to_string();
+        }
+        if rows.is_empty() {
+            return "No data found".to_owned();
+        }
+        let width = rows
+            .keys()
+            .map(|id| id.chars().count())
+            .max()
+            .unwrap_or_default()
+            .max(key.len());
+        let mut lines = vec![format!("{key:width$} | {value}")];
+        for (id, detail) in rows {
+            lines.push(format!("{id:width$} | {detail}"));
+        }
+        lines.join("\n")
+    }
+
     pub(crate) fn rejected(&mut self, path: &str, kind: &str, reason: &str) {
         self.errors
             .insert(path.to_owned(), format!("{kind}: {reason}"));

@@ -18,8 +18,11 @@ fn record(scan: &mut LocalDags, bundle: &Obj<'_>, error: &Obj<'_>) -> PyResult<(
 
 fn policies(dag: &Obj<'_>) -> PyResult<()> {
     let py = dag.py();
-    let settings = py.import("airflow.settings")?;
-    settings.call_method1("dag_policy", (dag,))?;
+    let hook = super::python::policies::collection_hooks(py)?;
+    let args = PyDict::new(py);
+    args.set_item("dag", dag)?;
+    hook.call_method("dag_policy", (), Some(&args))?;
+    args.clear();
     for task in dag.getattr("tasks")?.try_iter()? {
         let task = task?;
         if task.hasattr("end_from_trigger")?
@@ -35,7 +38,8 @@ fn policies(dag: &Obj<'_>) -> PyResult<()> {
                 task.getattr("task_id")?, dag.getattr("dag_id")?,
             ))?));
         }
-        settings.call_method1("task_policy", (task,))?;
+        args.set_item("task", task)?;
+        hook.call_method("task_policy", (), Some(&args))?;
     }
     Ok(())
 }
@@ -115,8 +119,7 @@ fn validate<'py>(
     dag.call_method0("resolve_template_files")?;
     dag.setattr(
         "last_loaded",
-        py.import("airflow._shared.timezones.timezone")?
-            .call_method0("utcnow")?,
+        py.import("pendulum")?.call_method1("now", ("UTC",))?,
     )?;
     if let Err(err) = policies(dag) {
         let value = err.value(py);
@@ -283,6 +286,24 @@ pub(crate) fn _collect_bundle<'py>(
     Ok(data)
 }
 
+#[pyclass(frozen)]
+struct LocalDagBundle {
+    #[pyo3(get)]
+    name: String,
+    #[pyo3(get)]
+    path: Py<PyAny>,
+}
+
+#[pymethods]
+impl LocalDagBundle {
+    #[getter]
+    fn supports_versioning(&self) -> bool {
+        false
+    }
+    fn refresh(&self) {}
+    fn get_current_version(&self) {}
+}
+
 #[pyfunction]
 fn local_noop() {}
 
@@ -323,12 +344,43 @@ fn scan_folder<'py>(
     super::provider_runtime::core_registry(py)?;
     let mut scan = LocalDags::default();
     let name = output.map(|out| out.name.as_str());
-    let local = local_bundle_factory(py, name.unwrap_or("dags-folder"))?;
-    let bundle = local(folder)?;
-    let root = bundle.getattr("path")?.extract::<PathBuf>()?;
-    let Some(scope) = discovery_scope(&root) else {
+    let root = folder;
+    let Some(scope) = discovery_scope(root) else {
         return Ok(scan);
     };
+    let bundle_name = name.unwrap_or("dags-folder");
+    // Keep the upstream lifecycle for installed third-party importers.
+    let installed = py
+        .import("sys")?
+        .getattr("modules")?
+        .contains("airflow.settings")?;
+    let external = installed
+        && (name.is_some()
+            || py
+                .import("airflow.configuration")?
+                .getattr("conf")?
+                .call_method1("getjson", ("dag_processor", "dag_importer_configs"))?
+                .is_truthy()?);
+    let factory = external
+        .then(|| local_bundle_factory(py, bundle_name))
+        .transpose()?;
+    let local = |path: &std::path::Path| -> PyResult<Obj<'py>> {
+        if let Some(factory) = &factory {
+            return factory(path);
+        }
+        Ok(Bound::new(
+            py,
+            LocalDagBundle {
+                name: bundle_name.to_owned(),
+                path: py
+                    .import("pathlib")?
+                    .call_method1("Path", (path,))?
+                    .unbind(),
+            },
+        )?
+        .into_any())
+    };
+    let bundle = local(root)?;
     let scoped = local(scope)?;
     let sdk = py.import("airflow.sdk.importers")?;
     let registry = sdk.call_method1("get_importer_registry", (name,))?;

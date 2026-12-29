@@ -183,35 +183,66 @@ fn execute<'py>(definition: &Obj<'py>, name: &Obj<'py>, modules: &Obj<'py>) -> P
     Ok(module)
 }
 
+#[pyfunction]
+fn import_expired(py: Python<'_>, message: &str, _signal: i32, _frame: &Obj<'_>) -> PyResult<()> {
+    Err(PyErr::from_value(
+        py.import("airflow.sdk.exceptions")?
+            .getattr("AirflowTaskTimeout")?
+            .call1((message,))?,
+    ))
+}
+
 fn timeout<'py>(reference: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = reference.py();
-    let seconds = match py
-        .import("airflow.settings")
-        .and_then(|s| s.call_method1("get_dagbag_import_timeout", (reference,)))
-    {
-        Ok(s) => s,
-        Err(e)
-            if e.is_instance_of::<PyImportError>(py)
-                || e.is_instance_of::<PyAttributeError>(py) =>
-        {
-            conf(py)?.call_method1("getfloat", ("core", "dagbag_import_timeout"))?
-        }
-        Err(e) => return Err(e),
-    };
+    let args = PyDict::new(py);
+    args.set_item("dag_file_path", reference)?;
+    let seconds = crate::compat::python::policies::collection_hooks(py)?.call_method(
+        "get_dagbag_import_timeout",
+        (),
+        Some(&args),
+    )?;
     if !seconds.is_instance_of::<PyInt>() && !seconds.is_instance_of::<PyFloat>() {
         return Err(base::config_error(
             py,
             format!("Value ({seconds}) from get_dagbag_import_timeout must be int or float"),
         ));
     }
+    let stack = py.import("contextlib")?.call_method0("ExitStack")?;
     if seconds.le(0)? {
-        return py.import("contextlib")?.call_method0("nullcontext");
+        return Ok(stack);
     }
-    let msg = format!(
-        "DagBag import timeout for {reference} after {seconds}s.\nPlease take a look at these docs to improve your DAG import time:\n* https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html#top-level-python-code\n* https://airflow.apache.org/docs/apache-airflow/stable/best-practices.html#reducing-dag-complexity"
-    );
-    py.import("airflow.sdk.execution_time.timeout")?
-        .call_method1("timeout", (seconds, msg))
+    let signal = py.import("signal")?;
+    let threads = py.import("threading")?;
+    if !signal.hasattr("SIGALRM")?
+        || !threads
+            .call_method0("current_thread")?
+            .is(&threads.call_method0("main_thread")?)
+    {
+        return Ok(stack);
+    }
+    let alarm = signal.getattr("SIGALRM")?;
+    let timer = signal.getattr("ITIMER_REAL")?;
+    let message = format!("DagBag import timeout for {reference} after {seconds}s");
+    let handler = py
+        .import("functools")?
+        .call_method1("partial", (wrap_pyfunction!(import_expired, py)?, message))?;
+    let (delay, interval) = signal
+        .call_method1("getitimer", (&timer,))?
+        .extract::<(f64, f64)>()?;
+    let previous = signal.call_method1("signal", (&alarm, handler))?;
+    if delay > 0.0 {
+        stack.call_method1(
+            "callback",
+            (signal.getattr("setitimer")?, &timer, delay, interval),
+        )?;
+    }
+    stack.call_method1("callback", (signal.getattr("signal")?, alarm, previous))?;
+    stack.call_method1("callback", (signal.getattr("setitimer")?, &timer, 0))?;
+    if let Err(err) = signal.call_method1("setitimer", (&timer, seconds)) {
+        stack.call_method0("close")?;
+        return Err(err);
+    }
+    Ok(stack)
 }
 
 fn record_error(result: &Obj<'_>, reference: &Obj<'_>, e: PyErr, limited: bool) -> PyResult<()> {

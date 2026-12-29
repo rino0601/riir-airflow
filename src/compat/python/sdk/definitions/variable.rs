@@ -170,6 +170,13 @@ fn deserialize(value: &Py<PyAny>, key: &Py<PyAny>, py: Python<'_>) -> PyResult<S
     }))
 }
 
+fn fernet_keys(py: Python<'_>) -> PyResult<String> {
+    py.import("airflow.configuration")?
+        .getattr("conf")?
+        .call_method1("get", ("core", "fernet_key"))?
+        .extract()
+}
+
 struct Lookup {
     local: Option<Py<super::dag::InlineTaskInstance>>,
     key: Py<PyAny>,
@@ -228,7 +235,7 @@ impl Lookup {
                 if !value.is_none() {
                     return self.local_value(value.unbind(), py);
                 }
-                if let Some(value) = ti.borrow(py).0.variable(&key)? {
+                if let Some(value) = ti.borrow(py).0.variable(&key, &fernet_keys(py)?)? {
                     return self.local_value(value.into_pyobject(py)?.into_any().unbind(), py);
                 }
                 return match self.default {
@@ -492,6 +499,23 @@ fn write(
     description: Py<PyAny>,
     serialize_json: bool,
 ) -> PyResult<Step> {
+    if let Some(ti) = super::dag::current_instance(py)? {
+        let encoded = if serialize_json {
+            let options = PyDict::new(py);
+            options.set_item("indent", 2)?;
+            py.import("json")?
+                .call_method("dumps", (value,), Some(&options))?
+        } else {
+            value.bind(py).str()?.into_any()
+        };
+        ti.borrow(py).0.set_variable(
+            &key.extract::<String>(py)?,
+            encoded.extract()?,
+            description.extract(py)?,
+            &fernet_keys(py)?,
+        )?;
+        return Ok(Step::Done(py.None()));
+    }
     let write = Write {
         channel: supervisor(py)?.unbind(),
         key,

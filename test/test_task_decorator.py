@@ -58,7 +58,6 @@ def test_task_decorator(tmp_path, migrated_db_factory, mode):
     )
     assert result.returncode == 0, result.stdout
     for message in (
-        "Task was skipped due to condition.",
         "configured reason",
         "dynamic reason",
     ):

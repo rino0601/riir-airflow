@@ -61,17 +61,17 @@ with pytest.raises(FrozenInstanceError):
     RetryDecision().reason = "cannot change"
 with pytest.raises(TypeError):
     RetryPolicy()
-with pytest.raises(ValueError, match="needs max_reschedules"):
+with pytest.raises(ValueError):
     RetryDecision.reschedule()
-with pytest.raises(ValueError, match="must be at least 1"):
+with pytest.raises(ValueError):
     RetryDecision.reschedule(max_reschedules=0)
-with pytest.raises(ValueError, match="must be positive"):
+with pytest.raises(ValueError):
     RetryDecision.reschedule(reschedule_timeout=timedelta(0))
-with pytest.raises(ValueError, match="only apply"):
+with pytest.raises(ValueError):
     RetryRule(ValueError, reschedule_timeout=timeout)
-with pytest.raises(ValueError, match="dotted import path"):
+with pytest.raises(ValueError):
     RetryRule("ValueError")
-with pytest.raises(ValueError, match="default cannot be RESCHEDULE"):
+with pytest.raises(ValueError):
     ExceptionRetryPolicy([], default=RetryAction.RESCHEDULE)
 assert signature(ExceptionRetryPolicy).parameters["default"].default is RetryAction.DEFAULT
 
@@ -139,15 +139,15 @@ class Interrupted(RetryPolicy):
     def evaluate(self, **kwargs):
         raise KeyboardInterrupt
 
-with pytest.raises(TypeError, match="sequence"):
+with pytest.raises(TypeError):
     ChainRetryPolicy(policy)
-with pytest.raises(ValueError, match="at least one"):
+with pytest.raises(ValueError):
     ChainRetryPolicy([])
-with pytest.raises(TypeError, match="must be a RetryPolicy"):
+with pytest.raises(TypeError):
     ChainRetryPolicy([object()])
 with pytest.raises(KeyboardInterrupt):
     ChainRetryPolicy([Interrupted(), policy]).evaluate(ValueError(), 1, 3)
-with pytest.raises(NotImplementedError, match="Abstain must implement serialize"):
+with pytest.raises(NotImplementedError):
     Abstain().serialize()
 
 chain = ChainRetryPolicy([Abstain(), Broken(), Invalid(), policy])

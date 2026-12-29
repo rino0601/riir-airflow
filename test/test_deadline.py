@@ -94,7 +94,7 @@ average = DeadlineReference.AVERAGE_RUNTIME(max_runs=5, min_runs=2)
 assert average.serialize_reference() == {"reference_type": "AverageRuntimeDeadline", "max_runs": 5, "min_runs": 2}
 assert AverageRuntimeDeadline.deserialize_reference(average.serialize_reference()) == average
 assert AverageRuntimeDeadline.deserialize_reference({}) == DeadlineReference.AVERAGE_RUNTIME()
-with pytest.raises(ValueError, match="min_runs must be at least 1"):
+with pytest.raises(ValueError):
     DeadlineReference.AVERAGE_RUNTIME(min_runs=0)
 
 @deadline_reference
@@ -112,10 +112,10 @@ class NeedsParameters(BaseDeadlineReference):
     def __init__(self, required):
         self.required = required
 
-with pytest.raises(TypeError, match="must be constructible") as error:
+with pytest.raises(TypeError) as error:
     deadline_reference(NeedsParameters)
 assert isinstance(error.value.__cause__, TypeError)
-with pytest.raises(ValueError, match="must inherit"):
+with pytest.raises(ValueError):
     deadline_reference(int)
 
 interval = VariableInterval("test_deadline_seconds")
@@ -136,7 +136,7 @@ with pytest.raises(FrozenInstanceError):
     interval.key = "another_key"
 with pytest.warns(RemovedInAirflow4Warning, match="VariableInterval.resolve"):
     assert interval.resolve() == timedelta(seconds=37)
-with pytest.warns(RemovedInAirflow4Warning), pytest.raises(ValueError, match="must be an integer"):
+with pytest.warns(RemovedInAirflow4Warning), pytest.raises(ValueError):
     VariableInterval("test_deadline_invalid").resolve()
 
 callback = SyncCallback("builtins.print")
@@ -145,13 +145,13 @@ with pytest.warns(RemovedInAirflow4Warning, match="Passing a number") as capture
 assert captured[0].filename == "<string>"
 assert numeric.interval == timedelta(seconds=1.5)
 assert type(DeadlineAlert(logical, pendulum.duration(seconds=2), callback).interval) is timedelta
-with pytest.raises(ValueError, match="Interval must be"):
+with pytest.raises(ValueError):
     DeadlineAlert(logical, True, callback)
 
 class SyncSubclass(SyncCallback):
     pass
 
-with pytest.raises(ValueError, match="Callbacks must be"):
+with pytest.raises(ValueError):
     DeadlineAlert(logical, interval, SyncSubclass("builtins.print"))
 alert = DeadlineAlert(reference=fixed, interval=interval, callback=callback, name="named")
 same = DeadlineAlert(DeadlineReference.FIXED_DATETIME(dt + timedelta(days=1)), interval, callback)

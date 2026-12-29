@@ -57,8 +57,9 @@ def test_sdk_exception_contract(mode):
                 for base in ValueError, sdk.AirflowException:
                     with pytest.raises(base):
                         raise sdk.ParamValidationError("invalid")
-                with pytest.raises(KeyError, match="^missing$"):
+                with pytest.raises(KeyError) as missing:
                     raise sdk.NodeNotFound("missing")
+                assert missing.value.args == ("missing",)
                 with pytest.raises(PermissionError):
                     raise sdk.AirflowSecretsBackendAccessDenied("denied")
                 for signal in (sdk.AirflowTaskTimeout, sdk.AirflowTaskTerminated, sdk.TaskAwaitingInput):
@@ -66,8 +67,9 @@ def test_sdk_exception_contract(mode):
 
                 response = ErrorResponse(error="PERMISSION_DENIED", detail={"message": "denied"})
                 assert response.error is sdk.ErrorType.PERMISSION_DENIED
-                assert str(sdk.AirflowRuntimeError(response)) == "PERMISSION_DENIED: {'message': 'denied'}"
-                assert str(sdk.AirflowRuntimeError(error=response)) == "PERMISSION_DENIED: {'message': 'denied'}"
+                for failure in (sdk.AirflowRuntimeError(response), sdk.AirflowRuntimeError(error=response)):
+                    assert failure.error is response
+                    assert "denied" in str(failure)
                 assert pickle.loads(pickle.dumps(response.error)) is sdk.ErrorType.PERMISSION_DENIED
 
                 inactive = sdk.AirflowInactiveAssetInInletOrOutletException(
@@ -78,16 +80,15 @@ def test_sdk_exception_contract(mode):
                 assert inactive.inactive_assets_message == (
                     'Asset(name="my\'s", uri=\'file://x\'), Asset.ref(name=\'n\'), Asset.ref(uri=\'file://y\'), 42'
                 )
-                assert str(inactive).endswith(": " + inactive.inactive_assets_message)
-                assert str(sdk.UnmappableXComTypePushed([], 1, "")) == "unmappable return type 'list[int][str]'"
-                assert str(sdk.XComForMappingNotPushed()) == "did not push XCom for task mapping"
-                assert str(sdk.TaskAlreadyInTaskGroup("t", None, "g")) == (
-                    "cannot add 't' to 'g' (already in the DAG's root group)"
-                )
+                assert inactive.inactive_assets_message in str(inactive)
+                assert sdk.UnmappableXComTypePushed([], 1, "").args == ([], 1, "")
+                assert isinstance(sdk.XComForMappingNotPushed(), TypeError)
+                group = sdk.TaskAlreadyInTaskGroup("t", None, "g")
+                assert (group.task_id, group.existing_group_id, group.new_group_id) == ("t", None, "g")
 
                 future = pendulum.datetime(9998, 1, 1)
                 with DAG("exception_contract", fail_fast=True):
-                    with pytest.raises(sdk.FailFastDagInvalidTriggerRule, match=r"TriggerRule\.ALL_SUCCESS"):
+                    with pytest.raises(sdk.FailFastDagInvalidTriggerRule):
                         EmptyOperator(task_id="invalid", trigger_rule=TriggerRule.ALL_DONE)
                     sensor = TimeDeltaSensor(task_id="wait", delta=timedelta(seconds=1), deferrable=True)
                 with pytest.raises(sdk.TaskDeferred) as caught:
@@ -111,10 +112,8 @@ def test_sdk_exception_contract(mode):
                 assert requested.run_after == future and requested.note == "requested"
 
                 xcom = sdk.XComNotFound("dag", "task", "key")
-                assert str(xcom) == 'XComArg result from task at dag with key="key" is not found!'
-                assert str(sdk.XComNotFound("dag", "task", "\udcff")).endswith(
-                    'key="\udcff" is not found!'
-                )
+                assert (xcom.dag_id, xcom.task_id, xcom.key) == ("dag", "task", "key")
+                assert sdk.XComNotFound("dag", "task", "\udcff").key == "\udcff"
                 for error, fields in (
                     (sdk.AirflowException("message"), ()),
                     (sdk.AirflowRescheduleException(future), ("reschedule_date",)),

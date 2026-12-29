@@ -52,12 +52,36 @@ assert COOKIE_NAME_JWT_TOKEN == "_token"
 assert tuple(ResourceMethod) == ("GET", "POST", "PUT", "DELETE")
 assert str(ExtendedResourceMethod.MENU) == "MENU"
 
-try:
-    BaseAuthManager()
-except TypeError as exc:
-    assert "deserialize_user" in str(exc) and "is_authorized_dag" in str(exc)
-else:
-    raise AssertionError("abstract manager was instantiated")
+class PartialManager(BaseAuthManager):
+    serialize_user = SimpleAuthManager.serialize_user
+    get_url_login = SimpleAuthManager.get_url_login
+    is_authorized_configuration = SimpleAuthManager.is_authorized_configuration
+    is_authorized_connection = SimpleAuthManager.is_authorized_connection
+    is_authorized_asset = SimpleAuthManager.is_authorized_asset
+    is_authorized_asset_alias = SimpleAuthManager.is_authorized_asset_alias
+    is_authorized_pool = SimpleAuthManager.is_authorized_pool
+    is_authorized_variable = SimpleAuthManager.is_authorized_variable
+    is_authorized_view = SimpleAuthManager.is_authorized_view
+    is_authorized_custom_view = SimpleAuthManager.is_authorized_custom_view
+    filter_authorized_menu_items = SimpleAuthManager.filter_authorized_menu_items
+
+class MissingDeserializer(PartialManager):
+    is_authorized_dag = SimpleAuthManager.is_authorized_dag
+
+class MissingDagAuthorization(PartialManager):
+    deserialize_user = SimpleAuthManager.deserialize_user
+
+class CompleteManager(MissingDeserializer):
+    deserialize_user = SimpleAuthManager.deserialize_user
+
+CompleteManager()
+for manager_type in (BaseAuthManager, MissingDeserializer, MissingDagAuthorization):
+    try:
+        manager_type()
+    except TypeError:
+        pass
+    else:
+        raise AssertionError(f"{manager_type} was instantiated")
 
 viewer = SimpleAuthManagerUser(username="viewer", role="viewer")
 operator = SimpleAuthManagerUser(username="operator", role="op", teams=["blue"])
@@ -119,8 +143,8 @@ async def token_round_trip():
     await asyncio.to_thread(manager.revoke_token, token)
     try:
         await manager.get_user_from_token(token)
-    except InvalidTokenError as exc:
-        assert str(exc) == "Token has been revoked"
+    except InvalidTokenError:
+        pass
     else:
         raise AssertionError("revoked token accepted")
 

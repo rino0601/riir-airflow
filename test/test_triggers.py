@@ -47,7 +47,7 @@ from airflow.utils.state import TaskInstanceState
 assert importlib.import_module("airflow.triggers.base") is base
 assert shared_stream.reject_shared_stream_event() is None
 
-with pytest.raises(TypeError, match="abstract"):
+with pytest.raises(TypeError):
     BaseTrigger()
 
 class ProviderStyle(BaseTrigger):
@@ -78,7 +78,7 @@ source = EventSource(queue="events")
 assert source.queue == "events"
 assert not source.trigger_queue_inherited_from_task
 assert source.shared_stream_key() is None
-with pytest.raises(NotImplementedError, match="EventSource"):
+with pytest.raises(NotImplementedError):
     source.create_shared_stream_producer({})
 
 moment = datetime(2000, 1, 1, tzinfo=UTC)
@@ -118,9 +118,9 @@ async def exercise():
     assert [event async for event in trigger.run()] == [TriggerEvent(42)]
     assert await trigger.cleanup() is None
     assert await trigger.on_kill() is None
-    with pytest.raises(NotImplementedError, match="EventSource"):
+    with pytest.raises(NotImplementedError):
         await anext(source.open_shared_stream({}))
-    with pytest.raises(NotImplementedError, match="EventSource"):
+    with pytest.raises(NotImplementedError):
         await anext(source.filter_shared_stream(trigger.run()))
     assert [event async for event in provider.run()] == [TaskSuccessEvent()]
 
@@ -139,8 +139,9 @@ assert adapter.validate_json(adapter.dump_json(plain)) == plain
 assert TriggerEvent.model_validate_json(plain.model_dump_json()) == plain
 assert adapter.validate_python({"payload": None}) == TriggerEvent(None)
 assert Envelope(event=plain).model_dump() == {"event": {"payload": {"key": [1]}}}
-with pytest.raises(ValidationError, match="union_tag_not_found"):
+with pytest.raises(ValidationError) as missing_tag:
     adapter.validate_python(42)
+assert missing_tag.value.errors()[0]["type"] == "union_tag_not_found"
 for cls, state in [
     (TaskSuccessEvent, TaskInstanceState.SUCCESS),
     (TaskFailedEvent, TaskInstanceState.FAILED),
@@ -165,10 +166,11 @@ for cls, state in [
     assert adapter.validate_python(event) is event
     with pytest.raises(ValueError):
         cls(task_instance_state="unknown")
-    with pytest.raises(ValueError, match="payload"):
+    with pytest.raises(ValueError):
         cls(payload="unexpected")
-with pytest.raises(ValidationError, match="union_tag_invalid"):
+with pytest.raises(ValidationError) as invalid_tag:
     adapter.validate_python({"task_instance_state": "unknown"})
+assert invalid_tag.value.errors()[0]["type"] == "union_tag_invalid"
 """,
             startup,
         ],

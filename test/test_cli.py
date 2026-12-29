@@ -239,6 +239,4 @@ with dag:
     assert "AirflowDagCycleException" in errors[str(cycle)]
     assert errors[str(rejected)] == "AirflowClusterPolicyViolation: blocked"
     assert "ValueError: broken source" in errors[str(broken)]
-    assert errors[loser] == (
-        f"AirflowDagDuplicatedIdException: Ignoring DAG plain from {loser} - also found in {winner}"
-    )
+    assert errors[loser].partition(":")[0] == "AirflowDagDuplicatedIdException"

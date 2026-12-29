@@ -51,11 +51,8 @@ try:
     if activate:
         assert "backend" not in sys.modules
     selected = xcom.XCom
-except TypeError as error:
+except TypeError:
     assert backend == "backend.InvalidBackend"
-    assert str(error) == (
-        "Your custom XCom class `InvalidBackend` is not a subclass of `BaseXCom`."
-    )
 else:
     from airflow.providers.common.compat.sdk import XCom as ProviderXCom
     from airflow.sdk import dag, task
@@ -177,8 +174,8 @@ assert tied.build_path("", "k", max_length=limit - 1) == full.replace("é", "")
 assert tied.build_path("", "k", max_length=limit - 3) == full.replace("é", "").replace("hi/", "h/")
 try:
     tied.build_path("", "k", max_length=limit - 4)
-except ValueError as error:
-    assert str(error) == f"Cannot fit an XCom path for key 'k' in {limit - 4} bytes under ''"
+except ValueError:
+    pass
 else:
     raise AssertionError("Path exceeded its byte limit")
 

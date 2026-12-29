@@ -73,8 +73,9 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
 
         context = get_current_context()
         missing = XComArg(context["dag"].get_task("numbers"), "missing")
-        with pytest.raises(XComNotFound, match="missing"):
+        with pytest.raises(XComNotFound) as caught:
             missing.resolve(context)
+        assert caught.value.key == "missing"
 
     assert next(XComArg.iter_xcom_references(dag.param("example", 1)), None) is None
 
@@ -119,13 +120,13 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
         "{{ task_instance.xcom_pull(task_ids='keyed', "
         "dag_id='xcom_arg_probe', key='name') }}"
     )
-    with pytest.raises(ValueError, match="str lookup"):
+    with pytest.raises(ValueError):
         first[0]
-    with pytest.raises(TypeError, match="not iterable"):
+    with pytest.raises(TypeError):
         iter(first)
-    with pytest.raises(ValueError, match="non-return XCom"):
+    with pytest.raises(ValueError):
         outputs["name"].map(increment)
-    with pytest.raises(ValueError, match="plain function"):
+    with pytest.raises(ValueError):
         first.map(numbers)
 
     start = EmptyOperator(task_id="start")

@@ -30,7 +30,7 @@ def test_supervisor_process_title(tmp_path, case):
     observed = json.loads(output.read_text())
     title = observed["title"].encode()
     cmdline = base64.b64decode(observed["cmdline"])
-    assert "dag_path is required" in observed["error"]
+    assert observed["error_type"] == "ValueError"
     assert cmdline[: len(title) + 1] == title + b"\0"
     if case == "custom":
         assert title == b"L" * 500

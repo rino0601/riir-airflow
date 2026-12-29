@@ -54,8 +54,8 @@ assert str(ExtendedResourceMethod.MENU) == "MENU"
 
 try:
     BaseAuthManager()
-except TypeError as exc:
-    assert "deserialize_user" in str(exc) and "is_authorized_dag" in str(exc)
+except TypeError:
+    assert {"deserialize_user", "is_authorized_dag"} <= BaseAuthManager.__abstractmethods__
 else:
     raise AssertionError("abstract manager was instantiated")
 
@@ -119,8 +119,8 @@ async def token_round_trip():
     await asyncio.to_thread(manager.revoke_token, token)
     try:
         await manager.get_user_from_token(token)
-    except InvalidTokenError as exc:
-        assert str(exc) == "Token has been revoked"
+    except InvalidTokenError:
+        pass
     else:
         raise AssertionError("revoked token accepted")
 

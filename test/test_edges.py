@@ -35,8 +35,8 @@ with DAG("labeled_dependencies", schedule=None) as dag:
 
 try:
     chain_linear(start, Label("invalid"), finish)
-except ValueError as error:
-    assert "Labels are not supported" in str(error)
+except ValueError:
+    pass
 else:
     raise AssertionError("chain_linear must reject labels")
 

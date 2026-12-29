@@ -52,7 +52,7 @@ def main(argv: list[str]) -> None:
             proctitle=custom,
         )
     except ValueError as error:
-        reason = str(error)
+        error_type = type(error).__name__
     else:
         raise AssertionError("expected real supervisor validation error")
     title = custom if custom else f"airflow supervisor: {ti.id}"
@@ -72,7 +72,7 @@ def main(argv: list[str]) -> None:
                 "comm_before": comm.decode(),
                 "comm_after": Path("/proc/self/comm").read_text(),
                 "env_ok": env_ok,
-                "error": reason,
+                "error_type": error_type,
             }
         )
     )

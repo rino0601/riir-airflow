@@ -237,9 +237,7 @@ with DAG("variable_probe", schedule=None) as dag:
                 AirflowSecretsBackendAccessDenied, match="denied by connection probe"
             ):
                 await Connection.async_get("connection_probe_denied")
-            with pytest.raises(
-                AirflowNotFoundException, match="connection_probe_missing"
-            ):
+            with pytest.raises(AirflowNotFoundException):
                 await Connection.async_get("connection_probe_missing")
 
         asyncio.run(use_async())

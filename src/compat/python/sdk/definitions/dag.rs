@@ -1492,7 +1492,81 @@ fn run_view(py: Python<'_>, database: &str, run: i64) -> PyResult<Py<PyAny>> {
         .unbind())
 }
 
+#[pyclass(dict, module = "riir_airflow")]
+struct InlineTaskInstance(dag_test::InlineInstance);
+
+fn encode_xcom(value: &Obj<'_>) -> PyResult<String> {
+    let py = value.py();
+    let options = PyDict::new(py);
+    options.set_item("allow_nan", false)?;
+    py.import("json")?
+        .call_method("dumps", (value,), Some(&options))?
+        .extract()
+}
+
+#[pymethods]
+impl InlineTaskInstance {
+    fn xcom_push(&self, key: &str, value: &Obj<'_>) -> PyResult<()> {
+        Ok(self.0.push(key, &encode_xcom(value)?)?)
+    }
+
+    #[pyo3(signature=(task_ids=None,dag_id=None,key="return_value",include_prior_dates=false,*,map_indexes=None,default=None,run_id=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn xcom_pull<'p>(
+        &self,
+        py: Python<'p>,
+        task_ids: Option<Obj<'p>>,
+        dag_id: Option<&str>,
+        key: &str,
+        include_prior_dates: bool,
+        map_indexes: Option<Obj<'p>>,
+        default: Option<Obj<'p>>,
+        run_id: Option<&str>,
+    ) -> PyResult<Obj<'p>> {
+        let (tasks, single) = match task_ids {
+            None => (vec![self.0.task.clone()], true),
+            Some(t) if t.is_instance_of::<PyString>() => (vec![t.extract()?], true),
+            Some(t) => (
+                t.try_iter()?
+                    .map(|v| v?.extract::<String>())
+                    .collect::<PyResult<Vec<_>>>()?,
+                false,
+            ),
+        };
+        let (indexes, scalar) = match map_indexes {
+            None => (vec![-1], true),
+            Some(i) if i.is_instance_of::<pyo3::types::PyInt>() => (vec![i.extract()?], true),
+            Some(i) => (
+                i.try_iter()?
+                    .map(|v| v?.extract::<i64>())
+                    .collect::<PyResult<Vec<_>>>()?,
+                false,
+            ),
+        };
+        let values = PyList::empty(py);
+        for task in tasks {
+            for index in &indexes {
+                match self
+                    .0
+                    .pull(&task, dag_id, run_id, key, include_prior_dates, *index)?
+                {
+                    Some(value) => {
+                        values.append(py.import("json")?.call_method1("loads", (value,))?)?
+                    }
+                    None => values.append(default.as_ref())?,
+                }
+            }
+        }
+        if single && scalar {
+            values.get_item(0)
+        } else {
+            Ok(values.into_any())
+        }
+    }
+}
+
 fn execute_inline(
+    database: &str,
     dag: &Obj<'_>,
     run: &Obj<'_>,
     fields: &Bound<'_, PyDict>,
@@ -1502,6 +1576,16 @@ fn execute_inline(
     let task = dag
         .call_method1("get_task", (fields.as_any().get_item("task_id")?,))?
         .call_method0("prepare_for_execution")?;
+    let ti = Bound::new(
+        py,
+        InlineTaskInstance(dag_test::InlineInstance {
+            database: database.to_owned(),
+            id: fields.as_any().get_item("id")?.extract()?,
+            task: fields.as_any().get_item("task_id")?.extract()?,
+            dag: fields.as_any().get_item("dag_id")?.extract()?,
+            run: fields.as_any().get_item("run_id")?.extract()?,
+        }),
+    )?;
     for key in ["id", "dag_version_id"] {
         fields.set_item(
             key,
@@ -1511,7 +1595,7 @@ fn execute_inline(
     fields.set_item("task", &task)?;
     fields.set_item("dag_run", run)?;
     fields.set_item("state", "running")?;
-    let ti = attr(py, "types", "SimpleNamespace")?.call((), Some(fields))?;
+    ti.getattr("__dict__")?.call_method1("update", (fields,))?;
     let context = PyDict::new(py);
     context.set_item("dag", dag)?;
     context.set_item("task", &task)?;
@@ -1544,18 +1628,14 @@ fn execute_inline(
             attr(py, "airflow.sdk.bases.operator", "ExecutorSafeguard")?
                 .getattr("sentinel_value")?,
         )?;
+        task.call_method1("render_template_fields", (&context,))?;
         task.call_method1("pre_execute", (&context,))?;
         let value = task.call_method("execute", (), Some(&kwargs))?;
         task.call_method1("post_execute", (&context, &value))?;
         if value.is_none() || !task.getattr("do_xcom_push")?.is_truthy()? {
             return Ok(InlineOutcome::Success(None));
         }
-        let options = PyDict::new(py);
-        options.set_item("allow_nan", false)?;
-        let json = py
-            .import("json")?
-            .call_method("dumps", (value,), Some(&options))?
-            .extract()?;
+        let json = encode_xcom(&value)?;
         Ok(InlineOutcome::Success(Some(json)))
     })();
     scope.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
@@ -1660,7 +1740,7 @@ impl Runtime for TestRuntime<'_, '_> {
             let id: String = fields.as_any().get_item("id")?.extract()?;
             let run = run_view(py, self.database, self.run)?;
             return dag_test::run_inline(self.database, &id, || {
-                execute_inline(self.dag, run.bind(py), &fields)
+                execute_inline(self.database, self.dag, run.bind(py), &fields)
             });
         }
         self.queue.call1((self.executor, payload, path, bundle))?;

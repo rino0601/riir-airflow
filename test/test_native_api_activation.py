@@ -1638,6 +1638,28 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert not db.execute(
             "SELECT 1 FROM xcom_v2 WHERE task_instance_id=?", (failed[0],)
         ).fetchall()
+        pipeline = source.read_text().replace(
+            "    run()",
+            """
+    @task
+    def consume(message):
+        from airflow.sdk import get_current_context
+        ti = get_current_context()["ti"]
+        ti.xcom_push(key="message", value=message)
+        assert ti.xcom_pull(key="message") == "hello"
+        return ti.xcom_pull(task_ids="run") + 1
+
+    run() >> consume("{{ dag_run.conf['message'] }}")
+""",
+        )
+        probe.write_text(pipeline)
+        (folder / probe.name).write_text(pipeline)
+        parse()
+        assert db.execute(
+            """SELECT x.key, x.value FROM xcom_v2 x
+               JOIN task_instance t ON t.id=x.task_instance_id
+               WHERE t.task_id='consume' ORDER BY x.key"""
+        ).fetchall() == [("message", '"hello"'), ("return_value", 43)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

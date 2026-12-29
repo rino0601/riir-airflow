@@ -670,13 +670,57 @@ pub(crate) fn run_inline<E: From<Error>>(
         return Err(Error::Invalid("inline attempt no longer running").into());
     }
     if let Ok(InlineOutcome::Success(Some(value))) = &outcome {
-        tx.execute(
-            "INSERT INTO xcom_v2(id,task_instance_id,key,value,timestamp,dag_result)
-            VALUES(?,?,'return_value',json(?),CURRENT_TIMESTAMP,0)",
-            params![uuid::Uuid::now_v7().simple().to_string(), id, value],
-        )
-        .map_err(Error::Sql)?;
+        write_xcom(&tx, id, "return_value", value)?;
     }
     tx.commit().map_err(Error::Sql)?;
     outcome.map(drop)
+}
+
+fn write_xcom(db: &Connection, id: &str, key: &str, value: &str) -> Result<(), Error> {
+    db.execute("INSERT INTO xcom_v2(id,task_instance_id,key,value,timestamp,dag_result)
+        VALUES(?,?,?,json(?),CURRENT_TIMESTAMP,0)
+        ON CONFLICT(task_instance_id,key) DO UPDATE SET value=excluded.value,timestamp=excluded.timestamp",
+        params![uuid::Uuid::now_v7().simple().to_string(),id,key,value])?;
+    Ok(())
+}
+
+pub(crate) struct InlineInstance {
+    pub database: String,
+    pub id: String,
+    pub task: String,
+    pub dag: String,
+    pub run: String,
+}
+
+impl InlineInstance {
+    pub fn push(&self, key: &str, value: &str) -> Result<(), Error> {
+        let mut db = open_database(&self.database)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM task_instance WHERE id=? AND working_set AND state='running')",[&self.id],|r|r.get::<_,bool>(0))?{
+            return Err(Error::Invalid("inactive XCom writer"));
+        }
+        write_xcom(&tx, &self.id, key, value)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn pull(
+        &self,
+        task: &str,
+        dag: Option<&str>,
+        run: Option<&str>,
+        key: &str,
+        prior: bool,
+        index: i64,
+    ) -> Result<Option<String>, Error> {
+        use rusqlite::OptionalExtension;
+        Ok(open_database(&self.database)?.query_row(
+            "SELECT CAST(x.value AS TEXT) FROM xcom_v2 x JOIN task_instance t ON t.id=x.task_instance_id
+            JOIN dag_run r USING(dag_id,run_id)
+            WHERE t.dag_id=?1 AND t.task_id=?2 AND t.working_set AND t.region_index=?3 AND x.key=?4
+            AND (t.run_id=?5 OR (?6 AND r.logical_date < (SELECT logical_date FROM dag_run WHERE dag_id=?1 AND run_id=?5)))
+            ORDER BY (t.run_id=?5) DESC,r.logical_date DESC LIMIT 1",
+            params![dag.unwrap_or(&self.dag),task,index,key,run.unwrap_or(&self.run),prior],|r|r.get(0)
+        ).optional()?)
+    }
 }

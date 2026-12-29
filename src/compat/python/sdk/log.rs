@@ -170,6 +170,28 @@ impl Redaction<'_> {
                 .replace(text.to_str()?, self.replacement);
             return Ok(PyString::new(py, &result).into_any());
         }
+        // A provider may already have loaded the optional Kubernetes client.
+        // Never import it on behalf of the SDK.
+        if !hidden {
+            let modules = py.import("sys")?.getattr("modules")?;
+            if let Some(client) = modules.cast::<PyDict>()?.get_item("kubernetes.client")? {
+                if let Ok(class) = client.getattr("V1EnvVar") {
+                    if value.is_instance(&class)? {
+                        let data = value.call_method0("to_dict")?.cast_into::<PyDict>()?;
+                        if data.get_item("name")?.is_some_and(|name| {
+                            self.masker
+                                .policy
+                                .sensitive(name.extract().unwrap_or_default())
+                        }) && data.contains("value")?
+                        {
+                            data.set_item("value", self.replacement)?;
+                            return Ok(data.into_any());
+                        }
+                        return self.walk(&data, false, depth);
+                    }
+                }
+            }
+        }
         Ok(value.clone())
     }
 }

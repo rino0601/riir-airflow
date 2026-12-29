@@ -251,7 +251,7 @@ fn fields<'p>(m: &Bound<'p, PyModule>) -> PyResult<Bound<'p, PyDict>> {
     let fields = PyDict::new(py);
     let builtins = py.import("builtins")?;
     let partial = attr(py, "functools", "partial")?;
-    let config = attr(py, "airflow.sdk.configuration", "conf")?;
+    let config = wrap_pyfunction!(config_value, m)?;
     // attrs preserves declaration order for dependent factories and validators.
     for name in [
         "dag_id",
@@ -335,11 +335,7 @@ fn fields<'p>(m: &Bound<'p, PyModule>) -> PyResult<Bound<'p, PyDict>> {
                 kw.set_item("default", attr(py, "jinja2", "StrictUndefined")?)?
             }
             "max_active_tasks" | "max_active_runs" | "max_consecutive_failed_dag_runs" => {
-                let f = partial.call1((
-                    config.getattr("getint")?,
-                    "core",
-                    format!("{name}_per_dag"),
-                ))?;
+                let f = partial.call1((&config, "getint", "core", format!("{name}_per_dag")))?;
                 kw.set_item("factory", &f)?;
                 let opts = PyDict::new(py);
                 opts.set_item("factory", f)?;
@@ -356,7 +352,7 @@ fn fields<'p>(m: &Bound<'p, PyModule>) -> PyResult<Bound<'p, PyDict>> {
                 };
                 kw.set_item(
                     "factory",
-                    partial.call1((config.getattr("getboolean")?, section, key))?,
+                    partial.call1((&config, "getboolean", section, key))?,
                 )?;
             }
             "timezone"
@@ -1645,4 +1641,14 @@ pub(crate) fn _run_test_tasks(
             pattern,
         },
     )
+}
+
+#[pyfunction]
+fn config_value<'py>(
+    py: Python<'py>,
+    method: &str,
+    section: &str,
+    key: &str,
+) -> PyResult<Obj<'py>> {
+    attr(py, "airflow.sdk.configuration", "conf")?.call_method1(method, (section, key))
 }

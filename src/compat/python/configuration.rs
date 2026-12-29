@@ -441,8 +441,35 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     let class = parser_class(m, false)?;
     m.add("AirflowConfigParser", &class)?;
-    let conf = class.call0()?;
-    m.add("conf", &conf)?;
+    m.add_function(wrap_pyfunction!(__getattr__, m)?)
+}
+
+#[pyfunction(pass_module)]
+fn __getattr__<'py>(m: &Bound<'py, PyModule>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let py = m.py();
+    match name {
+        "secrets_backend_list" => {
+            let backends = initialize_secrets_backends(py, None)?;
+            m.setattr(name, &backends)?;
+            Ok(backends)
+        }
+        "conf" => {
+            let conf = m.getattr("AirflowConfigParser")?.call0()?;
+            // Validation may import a backend that reads the same parser.
+            m.setattr(name, &conf)?;
+            if let Err(error) = configure(m, &conf) {
+                m.delattr(name)?;
+                return Err(error);
+            }
+            Ok(conf)
+        }
+        _ => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
+    }
+}
+
+fn configure(m: &Bound<'_, PyModule>, conf: &Bound<'_, PyAny>) -> PyResult<()> {
+    let py = m.py();
+    let path = m.getattr("AIRFLOW_CONFIG")?;
     if !boolean(py, "unit_test_mode")? {
         conf.call_method1("read", (path,))?;
         if conf
@@ -460,12 +487,8 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         }
     }
     if boolean(py, "unit_test_mode")? {
-        load_test_config(py, &conf)?;
+        load_test_config(py, conf)?;
     }
-    m.add(
-        "secrets_backend_list",
-        initialize_secrets_backends(py, None)?,
-    )?;
     conf.call_method0("validate")?;
     Ok(())
 }

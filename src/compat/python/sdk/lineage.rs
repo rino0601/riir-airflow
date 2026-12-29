@@ -602,17 +602,7 @@ fn register_collectors(
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    let conf = py.import("airflow.sdk.configuration")?.getattr("conf")?;
-    for (name, option, default) in [
-        ("MAX_COLLECTED_ASSETS", "max_assets_per_collector", 100),
-        ("MAX_COLLECTED_EXTRA", "max_extras_per_collector", 200),
-    ] {
-        let kwargs = [("fallback", default)].into_py_dict(py)?;
-        module.add(
-            name,
-            conf.call_method("getint", ("lineage", option), Some(&kwargs))?,
-        )?;
-    }
+    module.add_function(wrap_pyfunction!(__getattr__, module)?)?;
     register_record(
         module,
         "AssetLineageInfo",
@@ -746,4 +736,24 @@ pub fn legacy_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         })?
         .bind(py)
         .clone())
+}
+
+#[pyfunction(pass_module)]
+fn __getattr__<'py>(module: &Bound<'py, PyModule>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let py = module.py();
+    let value = match name {
+        "MAX_COLLECTED_ASSETS" | "MAX_COLLECTED_EXTRA" => {
+            let (option, default) = if name == "MAX_COLLECTED_ASSETS" {
+                ("max_assets_per_collector", 100)
+            } else {
+                ("max_extras_per_collector", 200)
+            };
+            let conf = py.import("airflow.sdk.configuration")?.getattr("conf")?;
+            let kwargs = [("fallback", default)].into_py_dict(py)?;
+            conf.call_method("getint", ("lineage", option), Some(&kwargs))?
+        }
+        _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
+    };
+    module.setattr(name, &value)?;
+    Ok(value)
 }

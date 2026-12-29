@@ -10,13 +10,13 @@ macro_rules! catalog {
             "airflow.sdk.importers.zip_importer" => &["airflow.sdk.importers.base"], &[];
         });
         $add!(super::python::configuration::register => {
-            "airflow.configuration" => &["airflow.exceptions"], &["airflow.secrets", "airflow.models"];
+            "airflow.configuration" => &["airflow.exceptions"], &[];
         });
         $add!(super::python::sdk::configuration::register => {
             "airflow.sdk.configuration" => &["airflow.sdk.exceptions"], &[];
         });
         $add!(base_executor::module, "airflow.executors.base_executor" =>
-            &["airflow.configuration"],
+            &[],
             &["airflow.executors.workloads",
               "airflow.executors.executor_loader",
               "airflow.utils.log.logging_mixin"]);
@@ -24,7 +24,7 @@ macro_rules! catalog {
         $add!(plugins_manager::module, "airflow.plugins_manager" => &[], &[]);
         $add!(policies::module, "airflow.policies" => &[], &[]);
         $add!(retry_policy::module, "airflow.sdk.definitions.retry_policy" => &[], &[]);
-        $add!(dag::module, "airflow.sdk.definitions.dag" => &["airflow.sdk.configuration"], &[]);
+        $add!(dag::module, "airflow.sdk.definitions.dag" => &[], &[]);
         $add!(deadline::module, "airflow.sdk.definitions.deadline" =>
             &["airflow.sdk.exceptions",
               "airflow.sdk.definitions.variable"],
@@ -81,17 +81,15 @@ macro_rules! catalog {
             &["airflow.sdk.bases.xcom"],
             &["airflow.sdk.definitions._internal.types"]);
         $add!(xcom_backend::module, "airflow.sdk.execution_time.xcom" =>
-            &["airflow.sdk.bases.xcom",
-              "airflow.sdk.configuration"],
+            &["airflow.sdk.bases.xcom"],
             &[]);
         $add!(listener::module, "airflow.listeners.listener" => &[], &[]);
         $add!(asset::module, "airflow.sdk.definitions.asset" =>
-            &["airflow.sdk.configuration"],
+            &[],
             &["airflow.sdk.definitions.asset.access_control"]);
-        // The fixed PythonOperator base is required even before discovery runs.
         $add!(asset::decorators::module, "airflow.sdk.definitions.asset.decorators" =>
             &["airflow.sdk.definitions.asset"],
-            &["airflow.providers.standard.operators.python"]);
+            &[]);
         $add!(resumablejobmixin::module, "airflow.sdk.bases.resumablejobmixin" =>
             &[],
             &["airflow.sdk._shared.observability.metrics"]);
@@ -110,7 +108,7 @@ macro_rules! catalog {
         $add!(core_exceptions::module, "airflow.exceptions" => &["airflow.sdk.exceptions"], &[]);
         $add!(io_path::module, "airflow.sdk.io.path" => &[], &["airflow.sdk.io.stat", "airflow.sdk.io.store"]);
         $add!(lineage::module, "airflow.sdk.lineage" =>
-            &["airflow.sdk.configuration"],
+            &[],
             &["airflow.sdk.definitions._internal.logging_mixin"]);
         $add!(lineage::legacy_module, "airflow.lineage" => &[], &["airflow.utils.deprecation_tools"]);
         // Standalone supplies NOTSET and ResolveMixin during registration.
@@ -127,7 +125,7 @@ macro_rules! catalog {
             &["airflow.sdk.definitions._internal.mixins",
               "airflow.sdk.definitions._internal.types"]);
         $add!(operator::module, "airflow.sdk.bases.operator" =>
-            &["airflow.sdk.configuration"],
+            &[],
             &["airflow.sdk.definitions._internal.abstractoperator"]);
         $add!(mappedoperator::module, "airflow.sdk.definitions.mappedoperator" =>
             &[],

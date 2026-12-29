@@ -71,8 +71,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let functools = py.import("functools")?;
     let method = functools.getattr("partialmethod")?;
     let property = builtins.getattr("property")?;
-    let parallelism = crate::compat::python::configuration::parallelism(py)?;
-    module.add("PARALLELISM", parallelism)?;
+    module.add_function(wrap_pyfunction!(__getattr__, module)?)?;
     // DAG.test(use_executor=True) imports the loader through this module.
     module.add(
         "ExecutorLoader",
@@ -1442,4 +1441,15 @@ fn copy_fields(
         kwargs.set_item(name, object.getattr(*name)?)?;
     }
     Ok(())
+}
+
+#[pyfunction(pass_module)]
+fn __getattr__<'py>(module: &Bound<'py, PyModule>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let py = module.py();
+    let value = match name {
+        "PARALLELISM" => crate::compat::python::configuration::parallelism(py)?,
+        _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
+    };
+    module.setattr(name, &value)?;
+    Ok(value)
 }

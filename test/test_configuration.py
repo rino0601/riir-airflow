@@ -705,3 +705,46 @@ assert other.get("core", "fernet_key", raw=True) == "worker-value"
         timeout=120,
         check=True,
     )
+
+
+def test_lazy_core_backend(tmp_path):
+    (tmp_path / "probe_backend.py").write_text(
+        """
+from airflow.configuration import conf
+from airflow.secrets.base_secrets import BaseSecretsBackend
+
+class Backend(BaseSecretsBackend):
+    def __init__(self):
+        super().__init__()
+        self.config = conf
+"""
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
+from airflow import configuration
+from airflow.sdk.execution_time import xcom
+
+assert "probe_backend" not in sys.modules
+backends = configuration.ensure_secrets_loaded()
+assert backends is configuration.secrets_backend_list
+assert backends is configuration.ensure_secrets_loaded()
+assert backends[0].config is configuration.conf
+""",
+        ],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "AIRFLOW_HOME": str(tmp_path),
+            "_AIRFLOW__AS_LIBRARY": "1",
+            "AIRFLOW__SECRETS__BACKEND": "probe_backend.Backend",
+        },
+        check=True,
+        timeout=90,
+    )

@@ -64,7 +64,6 @@ class _ReplacementLoader:
                     self.packages.add(name)
 
     def register(self, ready: list[str]) -> None:
-
         def link(name):
             # A ready child may belong to a package with unported imports.
             # Link it without publishing the uninitialized package.
@@ -78,6 +77,12 @@ class _ReplacementLoader:
             spec = self.find_spec(name, path)
             if spec is None:
                 spec = importlib.machinery.PathFinder.find_spec(name, path)
+                if spec is None:
+                    raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+                if spec.submodule_search_locations is None:
+                    # A file shadowing a package must report its own import error.
+                    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+                    raise ModuleNotFoundError(f"{name!r} is not a package", name=name)
             module = importlib.util.module_from_spec(spec)
             sys.modules[name] = module
             self.linked.append(module)

@@ -229,13 +229,6 @@ def _run_test(
 ):
     database = _database_path()
     executor = None
-    if use_executor:
-        from airflow.executors.base_executor import ExecutorLoader
-        from airflow.executors.local_executor import LocalExecutor
-
-        executor = ExecutorLoader.get_default_executor()
-        if executor is not None and not isinstance(executor, LocalExecutor):
-            raise NotImplementedError("DAG test execution requires LocalExecutor")
     pattern = (
         re.compile(mark_success_pattern) if mark_success_pattern is not None else None
     )
@@ -268,6 +261,19 @@ def _run_test(
         local_scan = _lowlevel._prepare_local_bundle(
             str(database), _check_bundle_dag, dag.dag_id
         )
+        separate = bool(
+            use_executor
+            and local_scan
+            and local_scan.get("stored")
+            and conf.get("core", "executor") == "LocalExecutor"
+        )
+        if use_executor and not separate:
+            from airflow.executors.base_executor import ExecutorLoader
+            from airflow.executors.local_executor import LocalExecutor
+
+            executor = ExecutorLoader.get_default_executor()
+            if executor is not None and not isinstance(executor, LocalExecutor):
+                raise NotImplementedError("DAG test execution requires LocalExecutor")
         if local_scan and local_scan.get("stored"):
             identity = _lowlevel._create_manual_run(
                 str(database),
@@ -290,17 +296,18 @@ def _run_test(
         if executor is not None:
             executor.start()
             stack.callback(executor.end)
-        inline = run is None and executor is None
+        native = run is None and executor is None
         result = _lowlevel._run_test_tasks(
             str(database),
             identity,
             dag,
             executor,
-            None if inline else dispatch,
+            None if native else dispatch,
             _wait_for_worker,
             pattern,
+            separate,
         )
-        if inline:
+        if native:
             return result
         if run is None:
             from airflow.models.dagrun import DagRun

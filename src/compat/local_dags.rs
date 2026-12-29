@@ -385,6 +385,38 @@ fn local_bundle_factory<'py>(
     })
 }
 
+pub(super) fn worker_dag<'py>(
+    py: Python<'py>,
+    name: String,
+    path: &str,
+    target: &str,
+) -> PyResult<Obj<'py>> {
+    let root = dags_folder(py)?;
+    py.import("sys")?
+        .getattr("path")?
+        .call_method1("append", (&root,))?;
+    let file = root.join(path);
+    let out = BundleResults {
+        name,
+        root,
+        check: py
+            .import("riir_airflow._dag_test")?
+            .getattr("_check_bundle_dag")?,
+        team: None,
+        dags: PyDict::new(py),
+        sources: PyDict::new(py),
+        warnings: PyDict::new(py),
+        cycles: PyDict::new(py),
+    };
+    let scan = scan_folder(py, &file, Some(&out))?;
+    out.dags.get_item(target)?.ok_or_else(|| {
+        pyo3::exceptions::PyRuntimeError::new_err(format!(
+            "Cannot load {target} from {path}: {:?}",
+            scan.errors
+        ))
+    })
+}
+
 fn scan_folder<'py>(
     py: Python<'py>,
     folder: &std::path::Path,
@@ -393,8 +425,8 @@ fn scan_folder<'py>(
     super::provider_runtime::core_registry(py)?;
     let mut scan = LocalDags::default();
     let name = output.map(|out| out.name.as_str());
-    let root = folder;
-    let Some(scope) = discovery_scope(root) else {
+    let root = output.map_or(folder, |out| out.root.as_path());
+    let Some(scope) = discovery_scope(folder) else {
         return Ok(scan);
     };
     let bundle_name = name.unwrap_or("dags-folder");
@@ -451,7 +483,7 @@ fn scan_folder<'py>(
             continue;
         }
         let path = item.repr()?.extract::<String>()?;
-        if scope != root && std::path::Path::new(&path) != root {
+        if scope != folder && std::path::Path::new(&path) != folder {
             continue;
         }
         if let Err(err) = import(output, &mut scan, &importer, &item, &bundle, &path) {

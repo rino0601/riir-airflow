@@ -1699,7 +1699,28 @@ fn execute_inline(
     }
 }
 
+#[pyfunction]
+pub(crate) fn _execute_local_task(
+    py: Python<'_>,
+    database: &str,
+    run: i64,
+    id: &str,
+) -> PyResult<()> {
+    let (payload, path, bundle) = dag_test::local_workload(database, id)?;
+    let fields = py
+        .import("json")?
+        .call_method1("loads", (payload,))?
+        .cast_into::<PyDict>()?;
+    let target: String = fields.as_any().get_item("dag_id")?.extract()?;
+    let dag = crate::compat::local_dags::worker_dag(py, bundle, &path, &target)?;
+    let view = run_view(py, database, run)?;
+    dag_test::run_inline(database, id, || {
+        execute_inline(database, &dag, view.bind(py), &fields)
+    })
+}
+
 struct TestRuntime<'a, 'py> {
+    separate: bool,
     database: &'a str,
     run: i64,
     dag: &'a Obj<'py>,
@@ -1781,6 +1802,12 @@ impl Runtime for TestRuntime<'_, '_> {
                 .call_method1("loads", (payload,))?
                 .cast_into::<PyDict>()?;
             let id: String = fields.as_any().get_item("id")?.extract()?;
+            if self.separate {
+                let python = attr(py, "sys", "executable")?.extract::<std::path::PathBuf>()?;
+                let database = self.database;
+                let run = self.run;
+                return Ok(py.detach(|| dag_test::run_worker(database, run, &id, &python))?);
+            }
             let run = run_view(py, self.database, self.run)?;
             return dag_test::run_inline(self.database, &id, || {
                 execute_inline(self.database, self.dag, run.bind(py), &fields)
@@ -1837,6 +1864,7 @@ pub(crate) fn _run_test_tasks(
     queue: &Bound<'_, PyAny>,
     wait: &Bound<'_, PyAny>,
     pattern: &Bound<'_, PyAny>,
+    separate: bool,
 ) -> PyResult<Py<PyAny>> {
     let mut graph = HashMap::new();
     for task in dag.getattr("tasks")?.try_iter()? {
@@ -1869,6 +1897,7 @@ pub(crate) fn _run_test_tasks(
         graph,
         !executor.is_none(),
         &TestRuntime {
+            separate,
             database,
             run,
             dag,

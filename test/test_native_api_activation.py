@@ -1425,6 +1425,78 @@ print(json.dumps({
     assert all(report.values()), report
 
 
+def _install_task_provider(tmp_path):
+    providers = tmp_path / "airflow" / "providers"
+    providers.mkdir(parents=True)
+    dist = tmp_path / "example-1.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: example\nVersion: 1\n")
+    (dist / "entry_points.txt").write_text(
+        "[apache_airflow_provider]\ninfo = airflow.providers.example:info\n"
+    )
+    (providers / "example.py").write_text("""
+def info():
+    return {
+        "name": "example", "package-name": "example", "description": "TaskFlow",
+        "task-decorators": [{"name": "python", "class-name": __name__ + ".python_task"}],
+    }
+
+def python_task(fn):
+    from airflow.sdk.bases.decorator import DecoratedOperator, task_decorator_factory
+    return task_decorator_factory(fn, decorated_operator_class=DecoratedOperator)
+""")
+
+
+def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    python, _, env = compat_runtime
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        DAG_TEST_NATIVE="True",
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    _install_task_provider(tmp_path)
+    source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    probe = tmp_path / source.name
+    probe.write_bytes(source.read_bytes())
+    with closing(sqlite3.connect(database)) as db:
+        db.execute("INSERT INTO dag_bundle(name, active) VALUES ('old', 1)")
+        db.commit()
+        missing = subprocess.run(
+            [python, probe],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert missing.returncode and "ValueError" in missing.stderr, missing.stderr
+
+        (folder / probe.name).write_bytes(source.read_bytes())
+        result = subprocess.run(
+            [python, probe],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        # Run creation still requires an installed Airflow session.
+        assert result.returncode and "ModuleNotFoundError" in result.stderr, (
+            result.stderr
+        )
+        assert db.execute(
+            "SELECT name, active FROM dag_bundle ORDER BY name"
+        ).fetchall() == [("dags-folder", 1), ("old", 0)]
+
+
 @pytest.mark.parametrize("provider", [False, True])
 @pytest.mark.parametrize(
     "first_import",
@@ -1460,25 +1532,7 @@ def test_standalone_airflow_packages(tmp_path, provider, first_import):
         "[core]\nparallelism = 17\n[blue=core]\nparallelism = 19\n"
     )
     if provider:
-        providers = tmp_path / "airflow" / "providers"
-        providers.mkdir(parents=True)
-        dist = tmp_path / "example-1.dist-info"
-        dist.mkdir()
-        (dist / "METADATA").write_text("Name: example\nVersion: 1\n")
-        (dist / "entry_points.txt").write_text(
-            "[apache_airflow_provider]\ninfo = airflow.providers.example:info\n"
-        )
-        (providers / "example.py").write_text("""
-def info():
-    return {
-        "name": "example", "package-name": "example", "description": "TaskFlow",
-        "task-decorators": [{"name": "python", "class-name": __name__ + ".python_task"}],
-    }
-
-def python_task(fn):
-    from airflow.sdk.bases.decorator import DecoratedOperator, task_decorator_factory
-    return task_decorator_factory(fn, decorated_operator_class=DecoratedOperator)
-""")
+        _install_task_provider(tmp_path)
         probe = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
         (tmp_path / probe.name).write_bytes(probe.read_bytes())
     subprocess.run(

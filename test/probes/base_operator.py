@@ -117,6 +117,9 @@ with DAG(
     with pytest.raises(ValueError):
         Add(task_id="invalid", pool_slots=0)
 
+with pytest.raises(TypeError):
+    Add(task_id="invalid_queue", queue=42)
+
 detached = Add(
     task_id="detached", task_display_name="Detached", wait_for_downstream=True
 )

@@ -2,6 +2,10 @@
 set -euo pipefail
 
 mise run check-compat-python-layout
+checker="$(mktemp -d)"
+trap 'rm -rf "$checker"' EXIT
+rustc --edition=2024 mise/check_module_init.rs -o "$checker/check-module-init"
+"$checker/check-module-init" "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
 python mise/check_python_dependencies.py
 python mise/check_pyo3_outside_compat.py
 

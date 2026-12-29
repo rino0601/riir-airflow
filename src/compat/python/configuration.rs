@@ -437,7 +437,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     m.add(
         "AirflowConfigException",
-        super::exceptions::module(py)?.getattr("AirflowConfigException")?,
+        super::exceptions::config_exception(py)?,
     )?;
     let class = parser_class(m, false)?;
     m.add("AirflowConfigParser", &class)?;

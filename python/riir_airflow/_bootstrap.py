@@ -24,16 +24,12 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
     loader = _ReplacementLoader(modules)
     sys.meta_path.insert(0, loader)
     try:
-        loader.register(ready)
+        parents = loader.register(ready)
         for name in ready:
             loader.exec_module(modules[name])
         if "airflow" not in modules:
-            # Stock parents can load plugins during import. They must see
-            # initialized replacements, including the native package children.
-            for name in ready:
-                parent_name, _, child = name.rpartition(".")
-                if parent_name not in modules:
-                    setattr(_parent(name), child, modules[name])
+            for package in parents:
+                package.__spec__.loader.exec_module(package)
             for name in sorted(
                 modules.keys() - set(ready), key=lambda n: (n.count("."), n)
             ):
@@ -59,18 +55,33 @@ class _ReplacementLoader:
                     name = name.rpartition(".")[0]
                     self.packages.add(name)
 
-    def register(self, ready: list[str]) -> None:
-        # module_from_spec sets import metadata without executing the module.
-        for name in sorted(ready, key=lambda n: (n.count("."), n)):
+    def register(self, ready: list[str]) -> list[ModuleType]:
+        parents = []
+
+        def link(name):
+            # A ready child may belong to a package with unported imports.
+            # Link it without publishing the uninitialized package.
+            if name in self.modules and name not in ready:
+                return self.modules[name]
+            if name in sys.modules:
+                return sys.modules[name]
             parent_name, _, child = name.rpartition(".")
-            package = self.modules.get(parent_name)
-            if parent_name and package is None and "airflow" in self.modules:
-                package = _parent(name)
-            spec = self.find_spec(name, [])
+            parent = link(parent_name) if parent_name else None
+            path = getattr(parent, "__path__", []) if parent is not None else None
+            spec = self.find_spec(name, path)
+            if spec is None:
+                spec = importlib.machinery.PathFinder.find_spec(name, path)
             module = importlib.util.module_from_spec(spec)
             sys.modules[name] = module
-            if package is not None:
-                setattr(package, child, module)
+            if parent is not None:
+                setattr(parent, child, module)
+            if spec.loader is not self:
+                parents.append(module)
+            return module
+
+        for name in ready:
+            link(name)
+        return parents
 
     def find_spec(self, fullname, path=None, target=None):
         if fullname in self.packages:

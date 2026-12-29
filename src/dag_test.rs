@@ -337,6 +337,41 @@ fn open_database(database: &str) -> Result<Connection, Error> {
     Ok(db)
 }
 
+pub(crate) const LOCAL_BUNDLE: &str = "dags-folder";
+
+pub(crate) fn default_local_bundle(config: &str) -> bool {
+    serde_json::from_str::<Value>(config).is_ok_and(|value| {
+        value
+            == serde_json::json!([{
+                "name": LOCAL_BUNDLE,
+                "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                "kwargs": {}
+            }])
+    })
+}
+
+// Only called when this is the complete bundle configuration, with no examples.
+pub(crate) fn sync_local_bundle(database: &str) -> Result<(), Error> {
+    let mut db = open_database(database)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT INTO dag_bundle(name, active, template_params) VALUES (?1, 1, '{}')
+         ON CONFLICT(name) DO UPDATE SET active=1, signed_url_template=NULL, template_params='{}'",
+        [LOCAL_BUNDLE],
+    )?;
+    tx.execute("DELETE FROM dag_bundle_team", [])?;
+    tx.execute(
+        "DELETE FROM import_error WHERE bundle_name IN (SELECT name FROM dag_bundle WHERE name != ?1)",
+        [LOCAL_BUNDLE],
+    )?;
+    tx.execute(
+        "UPDATE dag_bundle SET active=0 WHERE name != ?1",
+        [LOCAL_BUNDLE],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
 pub(crate) fn queue_inline_task(
     database: &str,
     id: &str,

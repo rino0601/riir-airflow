@@ -13,24 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from airflow.configuration import conf
-from airflow.dag_processing.bundles.manager import DagBundlesManager
-from airflow.dag_processing.collection import update_dag_parsing_results_in_db
-from airflow.executors.base_executor import ExecutorLoader
-from airflow.executors.local_executor import LocalExecutor
-from airflow.executors.workloads import BundleInfo, ExecuteTask, TaskInstanceDTO
-from airflow.models.dagrun import DagRun, get_or_create_dagrun
-from airflow.models.dagwarning import DagWarning, DagWarningType
-from airflow.models.pool import Pool
-from airflow.sdk import timezone
-from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.exceptions import TaskGroupCycleDeprecationWarning
-from airflow.serialization.encoders import coerce_to_core_timetable
-from airflow.serialization.serialized_objects import (
-    DagSerialization,
-    LazyDeserializedDAG,
-)
-from airflow.utils.session import create_session
-from airflow.utils.types import DagRunTriggeredByType, DagRunType
+from airflow.sdk.types import NOTSET
 
 from riir_airflow import _lowlevel
 
@@ -48,6 +32,8 @@ def _database_path() -> Path:
 
 def _check_bundle_dag(dag, team):
     if team:
+        from airflow.models.pool import Pool
+
         for task in dag.tasks:
             if task.pool == Pool.DEFAULT_POOL_NAME:
                 task.pool = Pool.get_default_team_pool_name(team)
@@ -69,7 +55,12 @@ def _check_bundle_dag(dag, team):
     return cycle
 
 
-def _sync_bundle(bundle, scan):
+def _sync_bundle(name, version, scan):
+    from airflow.dag_processing.collection import update_dag_parsing_results_in_db
+    from airflow.models.dagwarning import DagWarning, DagWarningType
+    from airflow.serialization.serialized_objects import LazyDeserializedDAG
+    from airflow.utils.session import create_session
+
     notices = set()
     for dag_id, dag in scan["dags"].items():
         if (cycle := scan["cycles"][dag_id]) is not None:
@@ -83,8 +74,8 @@ def _sync_bundle(bundle, scan):
 
     with create_session() as session:
         update_dag_parsing_results_in_db(
-            bundle.name,
-            bundle.version,
+            name,
+            version,
             [LazyDeserializedDAG.from_dag(dag) for dag in scan["dags"].values()],
             scan["errors"],
             None,
@@ -95,9 +86,9 @@ def _sync_bundle(bundle, scan):
         )
 
 
-def _create_run(dag, session, run_after, logical_date, run_conf):
-    dag.validate()
-    serialized = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
+def _sync_configured_bundle(dag, session):
+    from airflow.dag_processing.bundles.manager import DagBundlesManager
+
     manager = DagBundlesManager()
     manager.sync_bundles_to_db(session=session)
     session.commit()
@@ -115,10 +106,24 @@ def _create_run(dag, session, run_after, logical_date, run_conf):
             bundle.name, bundle.path, _check_bundle_dag, team, dag.dag_id
         )
         if dag.dag_id in scan["dags"]:
-            _sync_bundle(bundle, scan)
+            _sync_bundle(bundle.name, bundle.version, scan)
             break
     else:
         raise ValueError(f"No configured bundle contains {dag.dag_id}")
+
+
+def _create_run(dag, session, run_after, logical_date, run_conf, local_scan):
+    from airflow.models.dagrun import DagRun, get_or_create_dagrun
+    from airflow.sdk import timezone
+    from airflow.serialization.encoders import coerce_to_core_timetable
+    from airflow.serialization.serialized_objects import DagSerialization
+    from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+    serialized = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
+    if local_scan is None:
+        _sync_configured_bundle(dag, session)
+    else:
+        _sync_bundle("dags-folder", None, local_scan)
 
     now = timezone.utcnow()
     logical_date = (
@@ -146,6 +151,8 @@ def _create_run(dag, session, run_after, logical_date, run_conf):
 
 
 def _queue(executor, payload, path, bundle):
+    from airflow.executors.workloads import BundleInfo, ExecuteTask, TaskInstanceDTO
+
     ti = TaskInstanceDTO.model_validate_json(payload)
     workload = ExecuteTask(
         ti=ti,
@@ -168,6 +175,7 @@ def _wait_for_worker(executor):
 
 
 def _run_task(*, ti, task, run_triggerer=False):
+    from airflow.executors.workloads import TaskInstanceDTO
     from airflow.sdk.api.datamodels._generated import TaskInstance
     from airflow.sdk.execution_time.comms import DeferTask
     from airflow.sdk.execution_time.supervisor import (
@@ -220,9 +228,14 @@ def _run_test(
     mark_success_pattern=None,
 ):
     database = _database_path()
-    executor = ExecutorLoader.get_default_executor() if use_executor else None
-    if executor is not None and not isinstance(executor, LocalExecutor):
-        raise NotImplementedError("DAG test execution requires LocalExecutor")
+    executor = None
+    if use_executor:
+        from airflow.executors.base_executor import ExecutorLoader
+        from airflow.executors.local_executor import LocalExecutor
+
+        executor = ExecutorLoader.get_default_executor()
+        if executor is not None and not isinstance(executor, LocalExecutor):
+            raise NotImplementedError("DAG test execution requires LocalExecutor")
     pattern = (
         re.compile(mark_success_pattern) if mark_success_pattern is not None else None
     )
@@ -230,6 +243,8 @@ def _run_test(
     def dispatch(executor, payload, path, bundle):
         if executor is not None:
             return _queue(executor, payload, path, bundle)
+        from airflow.executors.workloads import TaskInstanceDTO
+
         ti = TaskInstanceDTO.model_validate_json(payload)
         return _run_task(ti=ti, task=dag.get_task(ti.task_id), run_triggerer=True)
 
@@ -249,8 +264,14 @@ def _run_test(
                     },
                 )
             )
+        dag.validate()
+        local_scan = _lowlevel._prepare_local_bundle(
+            str(database), _check_bundle_dag, dag.dag_id
+        )
+        from airflow.utils.session import create_session
+
         session = stack.enter_context(create_session(scoped=False))
-        run = _create_run(dag, session, run_after, logical_date, run_conf)
+        run = _create_run(dag, session, run_after, logical_date, run_conf, local_scan)
         identity = run.id
         session.commit()
         if executor is not None:

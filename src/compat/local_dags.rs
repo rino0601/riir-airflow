@@ -229,12 +229,50 @@ fn import<'py>(
     Ok(())
 }
 
-pub(super) fn collect(py: Python<'_>) -> PyResult<LocalDags> {
-    let folder = py
-        .import("airflow.configuration")?
+fn dags_folder(py: Python<'_>) -> PyResult<PathBuf> {
+    py.import("airflow.configuration")?
         .getattr("conf")?
-        .call_method1("get_mandatory_value", ("core", "dags_folder"))?;
-    scan_folder(py, &folder.extract::<PathBuf>()?, None)
+        .call_method1("get_mandatory_value", ("core", "dags_folder"))?
+        .extract()
+}
+
+pub(super) fn collect(py: Python<'_>) -> PyResult<LocalDags> {
+    scan_folder(py, &dags_folder(py)?, None)
+}
+
+#[pyfunction]
+pub(crate) fn _prepare_local_bundle<'py>(
+    py: Python<'py>,
+    database: &str,
+    check: Obj<'py>,
+    target: &str,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    use crate::dag_test::{LOCAL_BUNDLE, default_local_bundle, sync_local_bundle};
+    let conf = py.import("airflow.configuration")?.getattr("conf")?;
+    if conf
+        .call_method1("getboolean", ("core", "load_examples"))?
+        .is_truthy()?
+        || !default_local_bundle(
+            &conf
+                .call_method1("get", ("dag_processor", "dag_bundle_config_list"))?
+                .extract::<String>()?,
+        )
+    {
+        return Ok(None);
+    }
+    let root = dags_folder(py)?;
+    let paths = py.import("sys")?.getattr("path")?;
+    if !paths.contains(&root)? {
+        paths.call_method1("append", (&root,))?;
+    }
+    let scan = _collect_bundle(py, LOCAL_BUNDLE.to_owned(), root, check, None, target)?;
+    if !scan.contains("parsed")? {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "No configured bundle contains {target}"
+        )));
+    }
+    sync_local_bundle(database)?;
+    Ok(Some(scan))
 }
 
 #[pyfunction]

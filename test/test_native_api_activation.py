@@ -1485,19 +1485,19 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             'from airflow.sdk import DAG\nraise ValueError("invalid file")\n'
         )
 
-        def parse():
+        def parse(
+            date="2026-01-01T09:00:00+09:00", failure="airflow.executors.workloads"
+        ):
             result = subprocess.run(
                 [python, probe],
-                env=env,
+                env=dict(env, BUNDLE_TEST_DATE=date),
                 cwd=tmp_path,
                 capture_output=True,
                 text=True,
                 timeout=60,
             )
-            # Run creation still requires an installed Airflow session.
-            assert result.returncode and "airflow.utils.session" in result.stderr, (
-                result.stderr
-            )
+            # Workload dispatch still requires installed Airflow.
+            assert result.returncode and failure in result.stderr, result.stderr
 
         parse()
         assert db.execute("SELECT filename FROM import_error").fetchall() == [
@@ -1516,6 +1516,8 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
                    FROM dag d JOIN dag_version v USING(dag_id)
                    JOIN serialized_dag s ON s.dag_version_id=v.id AND s.dag_id=d.dag_id
                    JOIN dag_code c ON c.dag_version_id=v.id AND c.dag_id=d.dag_id
+                   WHERE v.version_number=(SELECT max(version_number) FROM dag_version
+                                           WHERE dag_id=d.dag_id)
                    ORDER BY d.dag_id"""
             ).fetchall()
 
@@ -1524,6 +1526,31 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             ("bundle_sibling", 1, "bundle_sibling", None, source.read_text()),
             ("bundle_target", 1, "bundle_target", "run", source.read_text()),
         ]
+
+        def instances():
+            return db.execute(
+                """SELECT t.id, t.task_id, t.state, t.try_number, t.dag_version_id,
+                          r.created_dag_version_id, r.state, r.run_type, r.triggered_by,
+                          r.logical_date, r.data_interval_start, r.data_interval_end,
+                          json_extract(r.conf,'$.message'), r.run_id
+                   FROM dag_run r JOIN task_instance t USING(dag_id,run_id)
+                   ORDER BY r.id"""
+            ).fetchall()
+
+        (original,) = instances()
+        assert original[1:] == (
+            "run",
+            "queued",
+            1,
+            first[1][1],
+            first[1][1],
+            "running",
+            "manual",
+            "TEST",
+            *["2026-01-01 00:00:00.000000"] * 3,
+            "hello",
+            "manual__2026-01-02T00:00:00+00:00",
+        )
         broken.write_text("from airflow.sdk import DAG\n")
         db.execute(
             """UPDATE dag SET asset_expression='{}', deadline='[]', is_paused=0
@@ -1539,14 +1566,27 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             "SELECT 1 FROM dag_tag WHERE dag_id='bundle_target'"
         ).fetchall()
         assert stored() == first
+        (replacement,) = instances()
+        assert replacement[0] != original[0]
+        assert replacement[1:] == original[1:]
+        parse("none")
+        parse("none")
+        _, second, third = instances()
+        assert second[9:12] == third[9:12] == (None, None, None)
+        assert second[-1] != third[-1]
         assert not db.execute("SELECT 1 FROM import_error").fetchall()
 
         updated = source.read_text().replace("run()", "renamed()")
         (folder / probe.name).write_text(updated)
+        before = instances()
+        parse(failure="RuntimeError")
+        assert instances() == before
+        probe.write_text(updated)
         parse()
         sibling, target = stored()
         assert sibling[:-1] == first[0][:-1]
-        assert target[:4] == first[1][:4]
+        assert target[2] == 2 and target[1] != first[1][1]
+        assert instances()[-1][1:6] == ("renamed", "queued", 1, target[1], target[1])
         assert target[4] != first[1][4]
         assert target[6] == "renamed"
         assert sibling[-1] == target[-1] == updated
@@ -1561,7 +1601,7 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         parse()
         assert db.execute(
             """SELECT json_extract(data, '$.dag.tasks[0].__var.python_callable_name')
-               FROM serialized_dag WHERE dag_id='bundle_target'"""
+               FROM serialized_dag WHERE dag_id='bundle_target' ORDER BY last_updated DESC LIMIT 1"""
         ).fetchone() == ("int",)
         broken.write_text(
             'from airflow.sdk import DAG\nraise ValueError("invalid again")\n'

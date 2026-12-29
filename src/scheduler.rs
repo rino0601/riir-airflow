@@ -68,7 +68,7 @@ const NATIVE_TASK_REQUIREMENTS: &str = "NOT coalesce(d.has_task_concurrency_limi
     AND NOT coalesce(d.fail_fast, 0)";
 
 // Airflow stores the empty executor configuration as a protocol 5 pickle.
-const EMPTY_EXECUTOR_CONFIG: &[u8] = b"\x80\x05}\x94.";
+pub(crate) const EMPTY_EXECUTOR_CONFIG: &[u8] = b"\x80\x05}\x94.";
 
 const SENTINEL_REGION: &str = "00000000000000000000000000000000";
 

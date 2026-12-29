@@ -1644,3 +1644,49 @@ fn config_value<'py>(
 ) -> PyResult<Obj<'py>> {
     attr(py, "airflow.sdk.configuration", "conf")?.call_method1(method, (section, key))
 }
+
+#[pyfunction]
+pub(crate) fn _create_manual_run(
+    database: &str,
+    dag: &Obj<'_>,
+    hash: String,
+    after: Obj<'_>,
+    logical: Obj<'_>,
+    conf: String,
+) -> PyResult<i64> {
+    let py = dag.py();
+    let default = attr(py, MODULE_PATH, "_default_timezone")?;
+    let now = py.import("pendulum")?.call_method1("now", ("UTC",))?;
+    let after = if after.is_none() {
+        now.clone()
+    } else {
+        utc_date(after, &default)?
+    };
+    let stamp = |date: &Obj<'_>| {
+        date.call_method1("strftime", ("%Y-%m-%d %H:%M:%S.%f",))?
+            .extract::<String>()
+    };
+    let logical = if logical.is_none() {
+        None
+    } else if logical.is(&attr(py, "airflow.sdk.types", "NOTSET")?) {
+        Some(stamp(&now)?)
+    } else {
+        Some(stamp(&utc_date(logical, &default)?)?)
+    };
+    Ok(dag_test::ManualRun {
+        dag: dag.getattr("dag_id")?.extract()?,
+        tasks: dag
+            .getattr("task_ids")?
+            .try_iter()?
+            .map(|v| v?.extract())
+            .collect::<PyResult<_>>()?,
+        hash,
+        start: stamp(&now)?,
+        logical,
+        after: stamp(&after)?,
+        suffix: after.call_method0("isoformat")?.extract()?,
+        conf,
+        user: py.import("getpass")?.call_method0("getuser")?.extract()?,
+    }
+    .create(database)?)
+}

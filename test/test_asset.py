@@ -215,7 +215,9 @@ def test_asset_access_control_without_airflow(tmp_path):
 
                 _bootstrap.activate()
                 from airflow.sdk import DAG
-                assert DAG("example", schedule=None).dag_id == "example"
+                assert DAG("example", schedule=None).timetable.can_be_scheduled is False
+                assert DAG("once", schedule="@once").timetable.can_be_scheduled is True
+                assert DAG("continuous", schedule="@continuous", max_active_runs=1).timetable.active_runs_limit == 1
 
                 from airflow.sdk import Asset, AssetAccessControl
                 from airflow.sdk.definitions.asset import AssetAccessControl as Control

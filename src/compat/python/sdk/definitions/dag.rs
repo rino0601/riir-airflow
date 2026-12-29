@@ -27,6 +27,30 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(m)
 }
 
+pub fn standalone_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let m = PyModule::new(py, MODULE_PATH)?;
+    m.add_function(wrap_pyfunction!(standalone, &m)?)?;
+    Ok(m)
+}
+
+#[pyfunction(name = "_riir_exec_module")]
+fn standalone(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let base = attr(py, "airflow.sdk.bases.timetable", "BaseTimetable")?;
+    let class = attr(py, "builtins", "type")?;
+    for name in ["NullTimetable", "OnceTimetable", "ContinuousTimetable"] {
+        let namespace = PyDict::new(py);
+        namespace.set_item("__module__", MODULE_PATH)?;
+        if name == "NullTimetable" {
+            namespace.set_item("can_be_scheduled", false)?;
+        } else if name == "ContinuousTimetable" {
+            namespace.set_item("active_runs_limit", 1)?;
+        }
+        m.add(name, class.call1((name, (&base,), namespace))?)?;
+    }
+    _riir_exec_module(m)
+}
+
 #[pyfunction]
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dag, m)?)?;
@@ -612,6 +636,10 @@ fn _create_timetable<'p>(interval: Obj<'p>, timezone: Obj<'p>) -> PyResult<Obj<'
         None
     };
     if let Some(name) = simple {
+        if let Some(class) = py.import(MODULE_PATH)?.dict().get_item(name)? {
+            return class.call0();
+        }
+        // The installed Airflow serializer dispatches on the SDK class identity.
         return attr(py, "airflow.sdk.definitions.timetables.simple", name)?.call0();
     }
     let data = attr(py, "airflow.sdk.configuration", "conf")?

@@ -24,7 +24,6 @@ macro_rules! catalog {
         $add!(plugins_manager::module, "airflow.plugins_manager" => &[], &[]);
         $add!(policies::module, "airflow.policies" => &[], &[]);
         $add!(retry_policy::module, "airflow.sdk.definitions.retry_policy" => &[], &[]);
-        $add!(dag::module, "airflow.sdk.definitions.dag" => &[], &[]);
         $add!(deadline::module, "airflow.sdk.definitions.deadline" =>
             &["airflow.sdk.exceptions",
               "airflow.sdk.definitions.variable"],
@@ -153,9 +152,12 @@ macro_rules! catalog {
             &[]);
         $add!(detect);
         if $standalone {
+            $add!(dag::standalone_module, "airflow.sdk.definitions.dag" =>
+                &["airflow.sdk.bases.timetable"], &[]);
             $add!(super::python::package, "airflow" => &[], &[]);
             $add!(super::python::sdk::package, "airflow.sdk" => &[], &[]);
         } else {
+            $add!(dag::module, "airflow.sdk.definitions.dag" => &[], &[]);
             $add!(super::providers_discovery::register => {
                 "airflow._shared.providers_discovery" => &[], &["airflow._shared.providers_discovery.providers_discovery"];
                 "airflow.sdk._shared.providers_discovery" => &[], &["airflow.sdk._shared.providers_discovery.providers_discovery"];

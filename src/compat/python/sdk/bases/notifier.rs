@@ -212,9 +212,7 @@ fn _render_method<'py>(
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     let namespace = PyDict::new(py);
-    let templater = py
-        .import("airflow.sdk.definitions._internal.templater")?
-        .getattr("Templater")?;
+    let templater = crate::compat::templater::class(py)?;
     let logging_mixin = py
         .import("airflow.sdk.definitions._internal.logging_mixin")?
         .getattr("LoggingMixin")?;

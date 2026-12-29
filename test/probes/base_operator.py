@@ -345,3 +345,45 @@ assert row.execute(context={}) == 5
 assert row.params["keep"] == 1 and row.params["extra"] == 2
 with pytest.raises(TypeError):
     render_index(strict, 0)
+
+
+class Envelope:
+    template_fields = ("payload", "parent")
+
+    def __init__(self):
+        self.payload = ["{{ n }}", {"key": "{{ n + 1 }}"}]
+        self.parent = self
+
+
+with DAG("native_render", schedule=None, render_template_as_native_obj=True):
+    envelope = Envelope()
+    templated_task = PythonOperator(
+        task_id="nested",
+        python_callable=increment,
+        op_args=[envelope],
+        op_kwargs=lambda context, jinja_env: {"n": context["n"]},
+    )
+    templated_task.render_template_fields({"n": 41})
+    assert envelope.payload == [41, {"key": 42}]
+    assert envelope.parent is envelope
+    assert templated_task.op_kwargs == {"n": 41}
+
+
+class CustomOperator(BaseOperator):
+    template_fields = ("config",)
+
+    def _render_nested_template_fields(self, value, context, jinja_env, seen_oids):
+        if isinstance(value, SimpleNamespace) and id(value) not in seen_oids:
+            seen_oids.add(id(value))
+            value.name = self.render_template(value.name, context, jinja_env, seen_oids)
+        else:
+            super()._render_nested_template_fields(value, context, jinja_env, seen_oids)
+
+    def execute(self, context):
+        return self.config.name
+
+
+custom = CustomOperator(task_id="custom_template")
+custom.config = SimpleNamespace(name="{{ name }}")
+custom.render_template_fields({"name": "rendered"})
+assert custom.config.name == "rendered"

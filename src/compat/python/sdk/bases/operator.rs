@@ -90,7 +90,14 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "render_template_fields",
         method.call1((wrap_pyfunction!(render_template_fields, m)?,))?,
     )?;
-    let operator = meta.call1(("BaseOperator", (shared.getattr("AbstractOperator")?,), ns))?;
+    let operator = meta.call1((
+        "BaseOperator",
+        (
+            crate::compat::templater::class(py)?,
+            shared.getattr("AbstractOperator")?,
+        ),
+        ns,
+    ))?;
     m.add("BaseOperator", &operator)?;
     let ns = PyDict::new(py);
     ns.set_item("__module__", MODULE_PATH)?;

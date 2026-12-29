@@ -1184,32 +1184,8 @@ fn resolve_template_files(dag: Obj<'_>) -> PyResult<()> {
 }
 #[pyfunction(signature=(dag,*,force_sandboxed=false))]
 fn get_template_env(dag: Obj<'_>, force_sandboxed: bool) -> PyResult<Obj<'_>> {
-    let py = dag.py();
-    let kw = PyDict::new(py);
-    let path = PyList::new(py, [dag.getattr("folder")?])?;
-    let extra = dag.getattr("template_searchpath")?;
-    if extra.is_truthy()? {
-        path.call_method1("extend", (extra,))?;
-    }
-    kw.set_item("searchpath", path)?;
-    kw.set_item(
-        "native",
-        !force_sandboxed && dag.getattr("render_template_as_native_obj")?.is_truthy()?,
-    )?;
-    for name in [
-        "template_undefined",
-        "jinja_environment_kwargs",
-        "user_defined_macros",
-        "user_defined_filters",
-    ] {
-        kw.set_item(name, dag.getattr(name)?)?;
-    }
-    attr(
-        py,
-        "airflow.sdk.definitions._internal.templater",
-        "create_template_env",
-    )?
-    .call((), Some(&kw))
+    let native = !force_sandboxed && dag.getattr("render_template_as_native_obj")?.is_truthy()?;
+    crate::compat::templater::environment(dag.py(), Some(&dag), Some(native))
 }
 #[pyfunction]
 fn get_edge_info<'p>(

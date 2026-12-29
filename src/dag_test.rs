@@ -622,3 +622,61 @@ impl ManualRun {
         Ok(id)
     }
 }
+
+pub(crate) enum InlineOutcome {
+    Success(Option<String>),
+    Failed,
+    Skipped,
+}
+
+pub(crate) fn inline_run(database: &str, run: i64) -> Result<String, Error> {
+    Ok(open_database(database)?.query_row(
+        "SELECT json_object('id',id,'dag_id',dag_id,'run_id',run_id,'state',state,
+        'logical_date',logical_date,'data_interval_start',data_interval_start,
+        'data_interval_end',data_interval_end,'start_date',start_date,'end_date',end_date,
+        'run_after',run_after,'clear_number',clear_number,'run_type',run_type,
+        'triggering_user_name',triggering_user_name,'partition_key',partition_key,
+        'partition_date',partition_date,'conf',json(conf),'note',NULL,
+        'consumed_asset_events',json('[]')) FROM dag_run WHERE id=?",
+        [run],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn run_inline<E: From<Error>>(
+    database: &str,
+    id: &str,
+    execute: impl FnOnce() -> Result<InlineOutcome, E>,
+) -> Result<(), E> {
+    let mut db = open_database(database)?;
+    if db.execute("UPDATE task_instance SET state='running',start_date=strftime('%Y-%m-%d %H:%M:%f','now'),
+        updated_at=CURRENT_TIMESTAMP,pid=? WHERE id=? AND working_set AND state='queued'",
+        params![std::process::id(),id]).map_err(Error::Sql)? != 1 {
+        return Err(Error::Invalid("inactive inline task").into());
+    }
+    // User code must run outside the SQLite write transaction.
+    let outcome = execute();
+    let state = match &outcome {
+        Ok(InlineOutcome::Success(_)) => "success",
+        Ok(InlineOutcome::Skipped) => "skipped",
+        _ => "failed",
+    };
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(Error::Sql)?;
+    if tx.execute("UPDATE task_instance SET state=?,end_date=strftime('%Y-%m-%d %H:%M:%f','now'),
+        duration=max(0,unixepoch('now','subsec')-unixepoch(start_date,'subsec')),updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND working_set AND state='running'",params![state,id]).map_err(Error::Sql)? != 1 {
+        return Err(Error::Invalid("inline attempt no longer running").into());
+    }
+    if let Ok(InlineOutcome::Success(Some(value))) = &outcome {
+        tx.execute(
+            "INSERT INTO xcom_v2(id,task_instance_id,key,value,timestamp,dag_result)
+            VALUES(?,?,'return_value',json(?),CURRENT_TIMESTAMP,0)",
+            params![uuid::Uuid::now_v7().simple().to_string(), id, value],
+        )
+        .map_err(Error::Sql)?;
+    }
+    tx.commit().map_err(Error::Sql)?;
+    outcome.map(drop)
+}

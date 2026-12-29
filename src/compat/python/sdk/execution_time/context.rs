@@ -84,13 +84,8 @@ fn dump<'py>(response: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
         .cast_into()?)
 }
 
-fn stack(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
-    Ok(object(
-        py,
-        "airflow.sdk.definitions._internal.contextmanager",
-        "_CURRENT_CONTEXT",
-    )?
-    .cast_into()?)
+pub(crate) fn stack(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
+    Ok(object(py, MODULE_PATH, "_CURRENT_CONTEXT")?.cast_into()?)
 }
 
 pub(crate) fn current(py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -442,6 +437,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "_preset_connections",
         object(py, "contextvars", "ContextVar")?.call(("_preset_connections",), Some(&kwargs))?,
     )?;
+    module.add("_CURRENT_CONTEXT", PyList::empty(py))?;
     module.add("log", crate::compat::logging::task_logger(py)?)?;
     module.add(
         "NEVER_EXPIRE",

@@ -1470,7 +1470,115 @@ fn mapping_input(value: &Obj<'_>) -> PyResult<Input> {
     Ok(Input::Literal(value.len()?))
 }
 
+fn run_view(py: Python<'_>, database: &str, run: i64) -> PyResult<Py<PyAny>> {
+    let fields = py
+        .import("json")?
+        .call_method1("loads", (dag_test::inline_run(database, run)?,))?
+        .cast_into::<PyDict>()?;
+    let date = attr(py, "riir_airflow._dag_test", "_datetime")?;
+    for name in [
+        "logical_date",
+        "data_interval_start",
+        "data_interval_end",
+        "start_date",
+        "end_date",
+        "run_after",
+        "partition_date",
+    ] {
+        fields.set_item(name, date.call1((fields.as_any().get_item(name)?,))?)?;
+    }
+    Ok(attr(py, "types", "SimpleNamespace")?
+        .call((), Some(&fields))?
+        .unbind())
+}
+
+fn execute_inline(
+    dag: &Obj<'_>,
+    run: &Obj<'_>,
+    fields: &Bound<'_, PyDict>,
+) -> PyResult<dag_test::InlineOutcome> {
+    use dag_test::InlineOutcome;
+    let py = dag.py();
+    let task = dag
+        .call_method1("get_task", (fields.as_any().get_item("task_id")?,))?
+        .call_method0("prepare_for_execution")?;
+    for key in ["id", "dag_version_id"] {
+        fields.set_item(
+            key,
+            attr(py, "uuid", "UUID")?.call1((fields.as_any().get_item(key)?,))?,
+        )?;
+    }
+    fields.set_item("task", &task)?;
+    fields.set_item("dag_run", run)?;
+    fields.set_item("state", "running")?;
+    let ti = attr(py, "types", "SimpleNamespace")?.call((), Some(fields))?;
+    let context = PyDict::new(py);
+    context.set_item("dag", dag)?;
+    context.set_item("task", &task)?;
+    context.set_item("ti", &ti)?;
+    context.set_item("task_instance", &ti)?;
+    context.set_item("dag_run", run)?;
+    context.set_item("params", task.getattr("params")?)?;
+    context.set_item("test_mode", true)?;
+    for key in [
+        "run_id",
+        "logical_date",
+        "data_interval_start",
+        "data_interval_end",
+    ] {
+        context.set_item(key, run.getattr(key)?)?;
+    }
+    let scope = attr(
+        py,
+        "airflow.sdk.execution_time.context",
+        "set_current_context",
+    )?
+    .call1((&context,))?;
+    scope.call_method0("__enter__")?;
+    let result = (|| -> PyResult<_> {
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("context", &context)?;
+        let name = task.get_type().name()?;
+        kwargs.set_item(
+            format!("{name}__sentinel"),
+            attr(py, "airflow.sdk.bases.operator", "ExecutorSafeguard")?
+                .getattr("sentinel_value")?,
+        )?;
+        task.call_method1("pre_execute", (&context,))?;
+        let value = task.call_method("execute", (), Some(&kwargs))?;
+        task.call_method1("post_execute", (&context, &value))?;
+        if value.is_none() || !task.getattr("do_xcom_push")?.is_truthy()? {
+            return Ok(InlineOutcome::Success(None));
+        }
+        let options = PyDict::new(py);
+        options.set_item("allow_nan", false)?;
+        let json = py
+            .import("json")?
+            .call_method("dumps", (value,), Some(&options))?
+            .extract()?;
+        Ok(InlineOutcome::Success(Some(json)))
+    })();
+    scope.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
+    match result {
+        Err(e)
+            if e.is_instance(
+                py,
+                &attr(py, "airflow.sdk.exceptions", "AirflowSkipException")?,
+            ) =>
+        {
+            Ok(InlineOutcome::Skipped)
+        }
+        Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => {
+            e.print(py);
+            Ok(InlineOutcome::Failed)
+        }
+        other => other,
+    }
+}
+
 struct TestRuntime<'a, 'py> {
+    database: &'a str,
+    run: i64,
     dag: &'a Obj<'py>,
     executor: &'a Obj<'py>,
     queue: &'a Obj<'py>,
@@ -1543,6 +1651,18 @@ impl Runtime for TestRuntime<'_, '_> {
     }
 
     fn dispatch(&self, payload: String, path: String, bundle: String) -> PyResult<()> {
+        if self.queue.is_none() {
+            let py = self.dag.py();
+            let fields = py
+                .import("json")?
+                .call_method1("loads", (payload,))?
+                .cast_into::<PyDict>()?;
+            let id: String = fields.as_any().get_item("id")?.extract()?;
+            let run = run_view(py, self.database, self.run)?;
+            return dag_test::run_inline(self.database, &id, || {
+                execute_inline(self.dag, run.bind(py), &fields)
+            });
+        }
         self.queue.call1((self.executor, payload, path, bundle))?;
         Ok(())
     }
@@ -1594,7 +1714,7 @@ pub(crate) fn _run_test_tasks(
     queue: &Bound<'_, PyAny>,
     wait: &Bound<'_, PyAny>,
     pattern: &Bound<'_, PyAny>,
-) -> PyResult<()> {
+) -> PyResult<Py<PyAny>> {
     let mut graph = HashMap::new();
     for task in dag.getattr("tasks")?.try_iter()? {
         let task = task?;
@@ -1626,13 +1746,19 @@ pub(crate) fn _run_test_tasks(
         graph,
         !executor.is_none(),
         &TestRuntime {
+            database,
+            run,
             dag,
             executor,
             queue,
             wait,
             pattern,
         },
-    )
+    )?;
+    if queue.is_none() {
+        return run_view(dag.py(), database, run);
+    }
+    Ok(dag.py().None())
 }
 
 #[pyfunction]

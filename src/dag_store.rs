@@ -32,7 +32,8 @@ impl Snapshot {
         0,0,?4->>'$.dag.fail_fast','null')
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
-        bundle_version=NULL,owners=excluded.owners,description=excluded.description,timetable_type=excluded.timetable_type,
+        bundle_version=NULL,owners=excluded.owners,description=excluded.description,dag_display_name=NULL,
+        asset_expression=NULL,deadline=NULL,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
         timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
         timetable_partitioned=0,timetable_periodic=0,timetable_asset_gated=0,partition_mapper_info='[]',
         max_active_tasks=excluded.max_active_tasks,max_active_runs=excluded.max_active_runs,
@@ -41,6 +42,20 @@ impl Snapshot {
         next_dagrun_create_after=NULL,next_dagrun_data_interval_start=NULL,next_dagrun_data_interval_end=NULL,
         next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
         params![self.id,self.paused,now,self.data,self.owner])?;
+        // This path accepts only manual definitions without assets, tags or owner links.
+        // Remove references from the previous definition, preserving historical events.
+        for table in [
+            "dag_schedule_asset_name_reference",
+            "dag_schedule_asset_uri_reference",
+            "dag_schedule_asset_alias_reference",
+            "dag_schedule_asset_reference",
+            "task_outlet_asset_reference",
+            "task_inlet_asset_reference",
+            "dag_owner_attributes",
+            "dag_tag",
+        ] {
+            tx.execute(&format!("DELETE FROM {table} WHERE dag_id=?1"), [&self.id])?;
+        }
         let latest = tx
             .query_row(
                 "SELECT v.id,v.version_number,

@@ -1525,7 +1525,19 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             ("bundle_target", 1, "bundle_target", "run", source.read_text()),
         ]
         broken.write_text("from airflow.sdk import DAG\n")
+        db.execute(
+            """UPDATE dag SET asset_expression='{}', deadline='[]', is_paused=0
+               WHERE dag_id='bundle_target'"""
+        )
+        db.execute("INSERT INTO dag_tag(name, dag_id) VALUES ('old', 'bundle_target')")
+        db.commit()
         parse()
+        assert db.execute(
+            "SELECT asset_expression, deadline, is_paused FROM dag WHERE dag_id='bundle_target'"
+        ).fetchone() == (None, None, 0)
+        assert not db.execute(
+            "SELECT 1 FROM dag_tag WHERE dag_id='bundle_target'"
+        ).fetchall()
         assert stored() == first
         assert not db.execute("SELECT 1 FROM import_error").fetchall()
 

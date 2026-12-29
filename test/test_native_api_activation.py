@@ -1496,6 +1496,37 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             "SELECT name, active FROM dag_bundle ORDER BY name"
         ).fetchall() == [("dags-folder", 1), ("old", 0)]
 
+        def stored():
+            return db.execute(
+                """SELECT d.dag_id, v.id, v.version_number, s.id, s.dag_hash,
+                          json_extract(s.data, '$.dag.dag_id'),
+                          json_extract(s.data, '$.dag.tasks[0].__var.task_id'),
+                          c.source_code
+                   FROM dag d JOIN dag_version v USING(dag_id)
+                   JOIN serialized_dag s ON s.dag_version_id=v.id AND s.dag_id=d.dag_id
+                   JOIN dag_code c ON c.dag_version_id=v.id AND c.dag_id=d.dag_id
+                   ORDER BY d.dag_id"""
+            ).fetchall()
+
+        first = stored()
+        assert [(r[0], r[2], *r[5:]) for r in first] == [
+            ("bundle_sibling", 1, "bundle_sibling", None, source.read_text()),
+            ("bundle_target", 1, "bundle_target", "run", source.read_text()),
+        ]
+        repeat = subprocess.run(
+            [python, probe],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert repeat.returncode and "airflow.utils.session" in repeat.stderr, (
+            repeat.stderr
+        )
+        assert stored() == first
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
 
 @pytest.mark.parametrize("provider", [False, True])
 @pytest.mark.parametrize(

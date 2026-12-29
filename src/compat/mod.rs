@@ -5,6 +5,7 @@ pub(crate) mod async_support;
 mod class;
 pub(crate) mod cli;
 mod dag_node;
+mod dag_snapshot;
 pub(crate) mod datamodels;
 mod definition_context;
 pub(crate) mod local_dags;

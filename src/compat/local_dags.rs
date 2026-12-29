@@ -271,7 +271,12 @@ pub(crate) fn _prepare_local_bundle<'py>(
             "No configured bundle contains {target}"
         )));
     }
-    sync_local_bundle(database)?;
+    if let Some(snapshots) = super::dag_snapshot::prepare(&scan, &conf)? {
+        sync_local_bundle(database, &snapshots)?;
+        scan.set_item("stored", true)?;
+    } else {
+        sync_local_bundle(database, &[])?;
+    }
     Ok(Some(scan))
 }
 

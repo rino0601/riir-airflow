@@ -351,7 +351,10 @@ pub(crate) fn default_local_bundle(config: &str) -> bool {
 }
 
 // Only called when this is the complete bundle configuration, with no examples.
-pub(crate) fn sync_local_bundle(database: &str) -> Result<(), Error> {
+pub(crate) fn sync_local_bundle(
+    database: &str,
+    snapshots: &[crate::dag_store::Snapshot],
+) -> Result<(), Error> {
     let mut db = open_database(database)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
@@ -368,6 +371,9 @@ pub(crate) fn sync_local_bundle(database: &str) -> Result<(), Error> {
         "UPDATE dag_bundle SET active=0 WHERE name != ?1",
         [LOCAL_BUNDLE],
     )?;
+    for snapshot in snapshots {
+        snapshot.write(&tx)?;
+    }
     tx.commit()?;
     Ok(())
 }

@@ -1,0 +1,115 @@
+//! Airflow v3 manual DAG snapshots. The caller holds an immediate transaction.
+use rusqlite::{OptionalExtension, Transaction, params};
+use uuid::Uuid;
+
+pub(crate) struct Snapshot {
+    pub id: String,
+    pub data: String,
+    pub hash: String,
+    pub source: String,
+    pub source_hash: String,
+    pub owner: String,
+    pub paused: bool,
+}
+
+fn key() -> String {
+    Uuid::now_v7().simple().to_string()
+}
+
+impl Snapshot {
+    pub fn write(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+        let now: String =
+            tx.query_row("SELECT strftime('%Y-%m-%d %H:%M:%f000','now')", [], |r| {
+                r.get(0)
+            })?;
+        tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,owners,
+        description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
+        timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
+        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types)
+        VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?5,
+        ?4->>'$.dag.description','NullTimetable','None','Never, external triggers only',0,0,0,'[]',
+        ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
+        0,0,?4->>'$.dag.fail_fast','null')
+        ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
+        fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
+        bundle_version=NULL,owners=excluded.owners,description=excluded.description,timetable_type=excluded.timetable_type,
+        timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
+        timetable_partitioned=0,timetable_periodic=0,timetable_asset_gated=0,partition_mapper_info='[]',
+        max_active_tasks=excluded.max_active_tasks,max_active_runs=excluded.max_active_runs,
+        max_consecutive_failed_dag_runs=excluded.max_consecutive_failed_dag_runs,has_task_concurrency_limits=0,
+        has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types='null',next_dagrun=NULL,
+        next_dagrun_create_after=NULL,next_dagrun_data_interval_start=NULL,next_dagrun_data_interval_end=NULL,
+        next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
+        params![self.id,self.paused,now,self.data,self.owner])?;
+        let latest = tx
+            .query_row(
+                "SELECT v.id,v.version_number,
+        coalesce(s.dag_hash=?2 AND v.bundle_name='dags-folder',0),
+        EXISTS(SELECT 1 FROM task_instance WHERE dag_id=v.dag_id AND dag_version_id=v.id)
+        FROM dag_version v LEFT JOIN serialized_dag s ON s.dag_version_id=v.id
+        WHERE v.dag_id=?1 ORDER BY v.version_number DESC LIMIT 1",
+                params![self.id, self.hash],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, bool>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        // Once a task instance references a version its serialized definition is historical.
+        let version = match latest {
+            Some((id, _, true, _)) => id,
+            Some((id, _, false, false)) => {
+                tx.execute("UPDATE dag_version SET bundle_name='dags-folder',bundle_version=NULL,last_updated=?2 WHERE id=?1",params![id,now])?;
+                id
+            }
+            previous => {
+                let id = key();
+                let number = previous.map_or(1, |v| v.1 + 1);
+                tx.execute("INSERT INTO dag_version(id,dag_id,version_number,bundle_name,created_at,last_updated)
+                VALUES(?1,?2,?3,'dags-folder',?4,?4)",params![id,self.id,number,now])?;
+                id
+            }
+        };
+        tx.execute("INSERT INTO serialized_dag(id,dag_id,dag_version_id,data,dag_hash,created_at,last_updated)
+        VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(dag_version_id) DO UPDATE SET
+        data=excluded.data,data_compressed=NULL,dag_hash=excluded.dag_hash,last_updated=excluded.last_updated
+        WHERE dag_hash!=excluded.dag_hash",params![key(),self.id,version,self.data,self.hash,now])?;
+        tx.execute("INSERT INTO dag_code(id,dag_id,dag_version_id,fileloc,source_code,source_code_hash,created_at,last_updated)
+        VALUES(?1,?2,?3,?4->>'$.dag.fileloc',?5,?6,?7,?7) ON CONFLICT(dag_version_id) DO UPDATE SET
+        fileloc=excluded.fileloc,source_code=excluded.source_code,source_code_hash=excluded.source_code_hash,
+        language=excluded.language,last_updated=excluded.last_updated
+        WHERE source_code_hash!=excluded.source_code_hash OR fileloc!=excluded.fileloc",
+        params![key(),self.id,version,self.data,self.source,self.source_hash,now])?;
+        Ok(())
+    }
+}
+
+// Airflow hashes the relative path, compares the bundle separately, and sorts
+// string lists and tasks independently of their order in the stored document.
+pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error> {
+    use serde_json::Value;
+    fn normalize(value: &mut Value) {
+        match value {
+            Value::Object(map) => map.values_mut().for_each(normalize),
+            Value::Array(items) => {
+                items.iter_mut().for_each(normalize);
+                if items.iter().all(Value::is_string) {
+                    items.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut payload: Value = serde_json::from_str(encoded)
+        .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
+    if let Some(dag) = payload["dag"].as_object_mut() {
+        dag.remove("fileloc");
+        dag.remove("bundle_name");
+    }
+    normalize(&mut payload);
+    Ok(payload.to_string())
+}

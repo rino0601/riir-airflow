@@ -1,6 +1,7 @@
 use crate::masking::{Masks, Policy};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 #[pyclass(frozen)]
@@ -110,20 +111,56 @@ fn redact<'py>(
     Redaction {
         masker,
         replacement,
+        active: HashSet::new(),
+        completed: HashMap::new(),
         limit: max_depth.filter(|d| *d != 0).unwrap_or(5),
     }
     .walk(value, masker.policy.sensitive(name.unwrap_or_default()), 0)
 }
 
-struct Redaction<'a> {
+type Subtree<'py> = (Bound<'py, PyAny>, Bound<'py, PyAny>);
+
+struct Redaction<'a, 'py> {
+    active: HashSet<usize>,
+    completed: HashMap<(usize, bool, i64), Subtree<'py>>,
     masker: &'a Masker,
     replacement: &'a str,
     limit: i64,
 }
 
-impl Redaction<'_> {
-    fn walk<'py>(
-        &self,
+impl<'py> Redaction<'_, 'py> {
+    fn walk(
+        &mut self,
+        value: &Bound<'py, PyAny>,
+        hidden: bool,
+        depth: i64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        // Ordinary containers must still be inspected beyond max_depth. Break
+        // cycles and reuse shared subtrees only in the same redaction context.
+        if !(value.is_instance_of::<PyDict>()
+            || value.is_instance_of::<PyList>()
+            || value.is_instance_of::<PyTuple>()
+            || value.is_instance_of::<PySet>())
+        {
+            return self.convert(value, hidden, depth);
+        }
+        let id = value.as_ptr() as usize;
+        let key = (id, hidden, depth);
+        if let Some((_, result)) = self.completed.get(&key) {
+            return Ok(result.clone());
+        }
+        if !self.active.insert(id) {
+            return Ok(PyString::new(value.py(), "<redaction-failed>").into_any());
+        }
+        let result = self.convert(value, hidden, depth)?;
+        self.active.remove(&id);
+        // Keep the input alive so its identity cannot be recycled by Python.
+        self.completed.insert(key, (value.clone(), result.clone()));
+        Ok(result)
+    }
+
+    fn convert(
+        &mut self,
         value: &Bound<'py, PyAny>,
         hidden: bool,
         depth: i64,

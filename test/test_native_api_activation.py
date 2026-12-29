@@ -2172,3 +2172,36 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
         """).fetchone()
     assert task == run == "success"
     assert pid and pid != parent.pid and value == pid
+
+
+def test_sdk_redact_shared_values(compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-c",
+            """
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+from airflow.sdk.log import mask_secret, redact
+
+cycle = []
+cycle.extend([cycle, cycle])
+assert redact(cycle) == ["<redaction-failed>"] * 2
+mask_secret("example360")
+shared = ["example360", "visible"]
+assert redact({"password": shared, "label": shared}) == {
+    "password": ["***", "***"], "label": ["***", "visible"]
+}
+for _ in range(40):
+    shared = [shared, shared]
+result = redact(shared, max_depth=1)
+for _ in range(40):
+    result = result[0]
+assert result == ["***", "visible"]
+""",
+        ],
+        env=env,
+        check=True,
+        timeout=30,
+    )

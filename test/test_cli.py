@@ -135,7 +135,7 @@ def test_local_dag_collection(tmp_path, isolated_airflow):
     folder = tmp_path / "dags"
     folder.mkdir()
 
-    def run(command, status):
+    def run(command, status, **settings):
         result = subprocess.run(
             [
                 sys.executable,
@@ -150,7 +150,7 @@ def test_local_dag_collection(tmp_path, isolated_airflow):
             env={
                 **{k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")},
                 "AIRFLOW_HOME": str(tmp_path),
-                "AIRFLOW__CORE__DAGS_FOLDER": str(folder),
+                **settings,
                 "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
             },
             capture_output=True,
@@ -175,6 +175,15 @@ def test_local_dag_collection(tmp_path, isolated_airflow):
         {"dag_id": "zipped", "fileloc": str(archive / "nested/zipped.py")},
     ]
     assert run("list", 0) == valid
+    configured = tmp_path / "configured"
+    configured.mkdir()
+    other = configured / "other.py"
+    other.write_text(source.format("other"))
+    config = tmp_path / "airflow.cfg"
+    config.write_text("[core]\ndags_folder = $AIRFLOW_HOME/configured\n")
+    assert run("list", 0) == [{"dag_id": "other", "fileloc": str(other)}]
+    assert run("list", 0, AIRFLOW__CORE__DAGS_FOLDER="$AIRFLOW_HOME/dags") == valid
+    config.unlink()
     assert run("list-import-errors", 0) == []
 
     (tmp_path / "airflow_local_settings.py").write_text(

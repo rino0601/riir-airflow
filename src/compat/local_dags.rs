@@ -227,7 +227,10 @@ fn import<'py>(
 }
 
 pub(super) fn collect(py: Python<'_>) -> PyResult<LocalDags> {
-    let folder = py.import("airflow.settings")?.getattr("DAGS_FOLDER")?;
+    let folder = py
+        .import("airflow.configuration")?
+        .getattr("conf")?
+        .call_method1("get_mandatory_value", ("core", "dags_folder"))?;
     scan_folder(py, &folder.extract::<PathBuf>()?, None)
 }
 

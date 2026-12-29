@@ -3,6 +3,7 @@ mod compat;
 mod configuration;
 mod dag_discovery;
 mod dag_graph;
+mod dag_store;
 mod dag_test;
 mod executor;
 mod http;

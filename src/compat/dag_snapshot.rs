@@ -1,0 +1,273 @@
+//! Convert the SDK's manual DAG and flat operator fields to Airflow serialization v3.
+use crate::dag_store::Snapshot;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict, PySet};
+type Obj<'py> = Bound<'py, PyAny>;
+
+fn digest(py: Python<'_>, text: &str) -> PyResult<String> {
+    py.import("hashlib")?
+        .call_method1("md5", (PyBytes::new(py, text.as_bytes()),))?
+        .call_method0("hexdigest")?
+        .extract()
+}
+
+fn fields<'py>(object: &Obj<'py>, names: &[&str]) -> PyResult<Bound<'py, PyDict>> {
+    let data = PyDict::new(object.py());
+    for &name in names {
+        let value = object.getattr(name)?;
+        if value.is_instance_of::<PySet>() {
+            let mut values = value
+                .extract::<std::collections::HashSet<String>>()?
+                .into_iter()
+                .collect::<Vec<_>>();
+            values.sort();
+            data.set_item(name, values)?;
+        } else if !value.is_none() || name == "_group_id" {
+            data.set_item(name, value)?;
+        }
+    }
+    Ok(data)
+}
+
+fn active(obj: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
+    for &name in names {
+        if obj.hasattr(name)? && obj.getattr(name)?.is_truthy()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+    if active(
+        task,
+        &[
+            "inlets",
+            "outlets",
+            "params",
+            "resources",
+            "executor_config",
+            "start_date",
+            "end_date",
+            "execution_timeout",
+            "max_retry_delay",
+            "max_active_tis_per_dag",
+            "max_active_tis_per_dagrun",
+            "is_setup",
+            "is_teardown",
+            "has_retry_policy",
+            "_needs_expansion",
+            "expand_input",
+            "start_trigger_args",
+        ],
+    )? {
+        return Ok(None);
+    }
+    let py = task.py();
+    let data = PyDict::new(py);
+    for name in task.call_method0("get_serialized_fields")?.try_iter()? {
+        let name = name?.extract::<String>()?;
+        if matches!(
+            name.as_str(),
+            "retry_delay"
+                | "weight_rule"
+                | "trigger_rule"
+                | "params"
+                | "resources"
+                | "executor_config"
+                | "inlets"
+                | "outlets"
+                | "downstream_task_ids"
+                | "_needs_expansion"
+        ) {
+            continue;
+        }
+        let value = task.getattr(&name)?;
+        if !value.is_none() {
+            data.set_item(name, value)?;
+        }
+    }
+    for name in ["weight_rule", "trigger_rule"] {
+        let value = task.getattr(name)?;
+        data.set_item(name, value.getattr("value").unwrap_or(value))?;
+    }
+    data.set_item(
+        "retry_delay",
+        task.getattr("retry_delay")?.call_method0("total_seconds")?,
+    )?;
+    data.set_item("_needs_expansion", false)?;
+    data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
+    data.set_item("_operator_name", task.getattr("operator_name")?)?;
+    if active(task, &["python_callable"])? {
+        let mut callable = task.getattr("python_callable")?;
+        let partial = py.import("functools")?.getattr("partial")?;
+        while callable.is_instance(&partial)? && !callable.hasattr("__qualname__")? {
+            callable = callable.getattr("func")?;
+        }
+        let name = if callable.hasattr("__qualname__")? {
+            callable.getattr("__qualname__")?
+        } else if callable.hasattr("__name__")? {
+            callable.getattr("__name__")?
+        } else {
+            callable.get_type().getattr("__qualname__")?
+        };
+        data.set_item("python_callable_name", name)?;
+    }
+    data.update(fields(task, &["downstream_task_ids"])?.as_mapping())?;
+    for field in task.getattr("template_fields")?.try_iter()? {
+        let name = field?.extract::<String>()?;
+        data.set_item(&name, task.getattr(&name)?)?;
+    }
+    let wrapper = PyDict::new(py);
+    wrapper.set_item("__type", "operator")?;
+    wrapper.set_item("__var", data)?;
+    Ok(Some(wrapper))
+}
+
+pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
+    let py = scan.py();
+    let json = py.import("json")?;
+    let sorted = PyDict::new(py);
+    sorted.set_item("sort_keys", true)?;
+    let mut snapshots = Vec::new();
+    let dags = scan.as_any().get_item("dags")?;
+    let sources = scan.as_any().get_item("sources")?;
+    // Keep the complete scan on one persistence path for unsupported SDK types.
+    for (key, dag) in dags.cast::<PyDict>()?.iter() {
+        if !dag.getattr("schedule")?.is_none()
+            || !sources.contains(&key)?
+            || active(
+                &dag,
+                &[
+                    "params",
+                    "default_args",
+                    "deadline",
+                    "allowed_run_types",
+                    "start_date",
+                    "end_date",
+                    "dagrun_timeout",
+                    "on_success_callback",
+                    "on_failure_callback",
+                    "tags",
+                    "owner_links",
+                    "access_control",
+                    "edge_info",
+                ],
+            )?
+        {
+            return Ok(None);
+        }
+        if !dag.getattr("dag_display_name")?.eq(&key)?
+            || !scan.as_any().get_item("cycles")?.get_item(&key)?.is_none()
+        {
+            return Ok(None);
+        }
+        let source = sources.get_item(&key)?;
+        if !source.getattr("language")?.eq("python")? {
+            return Ok(None);
+        }
+        let source: String = source.getattr("source_code")?.extract()?;
+        let mut tasks = Vec::new();
+        let children = PyDict::new(py);
+        let group = dag.getattr("task_group")?;
+        for task in dag.getattr("tasks")?.try_iter()? {
+            let task = task?;
+            if !task.getattr("task_group")?.is(&group) {
+                return Ok(None);
+            }
+            let Some(op) = operator(&task)? else {
+                return Ok(None);
+            };
+            let id = task.getattr("task_id")?.extract::<String>()?;
+            children.set_item(&id, ("operator", &id))?;
+            tasks.push((id, op));
+        }
+        tasks.sort_by(|a, b| a.0.cmp(&b.0));
+        let root = fields(
+            &group,
+            &[
+                "_group_id",
+                "group_display_name",
+                "prefix_group_id",
+                "tooltip",
+                "ui_color",
+                "ui_fgcolor",
+                "upstream_group_ids",
+                "downstream_group_ids",
+                "upstream_task_ids",
+                "downstream_task_ids",
+            ],
+        )?;
+        root.set_item("children", children)?;
+        let data = fields(
+            &dag,
+            &[
+                "dag_id",
+                "relative_fileloc",
+                "catchup",
+                "description",
+                "doc_md",
+                "disable_bundle_versioning",
+                "max_active_runs",
+                "max_active_tasks",
+                "max_consecutive_failed_dag_runs",
+                "fail_fast",
+                "render_template_as_native_obj",
+                "edge_info",
+            ],
+        )?;
+        data.set_item("timezone", dag.getattr("timezone")?.str()?)?;
+        data.set_item("task_group", root)?;
+        data.set_item(
+            "tasks",
+            tasks.into_iter().map(|(_, op)| op).collect::<Vec<_>>(),
+        )?;
+        data.set_item(
+            "_processor_dags_folder",
+            conf.call_method1("get", ("core", "dags_folder"))?,
+        )?;
+        let timetable = PyDict::new(py);
+        timetable.set_item("__type", "airflow.timetables.simple.NullTimetable")?;
+        timetable.set_item("__var", PyDict::new(py))?;
+        data.set_item("timetable", timetable)?;
+        for name in ["params", "dag_dependencies"] {
+            data.set_item(name, Vec::<String>::new())?;
+        }
+        for name in ["deadline", "allowed_run_types"] {
+            data.set_item(name, py.None())?;
+        }
+        let payload = PyDict::new(py);
+        payload.set_item("__version", 3)?;
+        payload.set_item("dag", &data)?;
+        data.update(fields(&dag, &["fileloc", "bundle_name"])?.as_mapping())?;
+        let encoded = match json.call_method1("dumps", (&payload,)) {
+            Ok(value) => value.extract::<String>()?,
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        let paused = match dag
+            .getattr("is_paused_upon_creation")?
+            .extract::<Option<bool>>()?
+        {
+            Some(value) => value,
+            None => conf
+                .call_method1("getboolean", ("core", "dags_are_paused_at_creation"))?
+                .extract()?,
+        };
+        let canonical = crate::dag_store::canonical(&encoded)?;
+        let normalized = json.call_method1("loads", (canonical,))?;
+        let text = json
+            .call_method("dumps", (normalized,), Some(&sorted))?
+            .extract::<String>()?;
+        snapshots.push(Snapshot {
+            id: key.extract()?,
+            owner: dag.getattr("owner")?.extract()?,
+            paused,
+            hash: digest(py, &text)?,
+            source_hash: digest(py, &source)?,
+            source,
+            data: encoded,
+        });
+    }
+    Ok(Some(snapshots))
+}

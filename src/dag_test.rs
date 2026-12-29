@@ -351,7 +351,11 @@ pub(crate) fn default_local_bundle(config: &str) -> bool {
 }
 
 // Only called when this is the complete bundle configuration, with no examples.
-pub(crate) fn sync_local_bundle(database: &str) -> Result<(), Error> {
+pub(crate) fn sync_local_bundle(
+    database: &str,
+    snapshots: &[crate::dag_store::Snapshot],
+    files: &crate::local_dags::SyncFiles,
+) -> Result<(), Error> {
     let mut db = open_database(database)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
@@ -368,6 +372,26 @@ pub(crate) fn sync_local_bundle(database: &str) -> Result<(), Error> {
         "UPDATE dag_bundle SET active=0 WHERE name != ?1",
         [LOCAL_BUNDLE],
     )?;
+    for snapshot in snapshots {
+        snapshot.write(&tx)?;
+    }
+    for file @ (bundle, path) in &files.parsed {
+        tx.execute(
+            "DELETE FROM import_error WHERE bundle_name=?1 AND filename=?2",
+            [bundle, path],
+        )?;
+        if let Some(trace) = files.errors.get(file) {
+            tx.execute(
+                "INSERT INTO import_error(timestamp,bundle_name,filename,source_reference,stacktrace)
+                 VALUES(CURRENT_TIMESTAMP,?1,?2,?2,?3)",
+                [bundle, path, trace],
+            )?;
+        }
+        tx.execute(
+            "UPDATE dag SET has_import_errors=?3 WHERE bundle_name=?1 AND relative_fileloc=?2",
+            params![bundle, path, files.errors.contains_key(file)],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }

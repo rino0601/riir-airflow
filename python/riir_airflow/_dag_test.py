@@ -122,7 +122,7 @@ def _create_run(dag, session, run_after, logical_date, run_conf, local_scan):
     serialized = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
     if local_scan is None:
         _sync_configured_bundle(dag, session)
-    else:
+    elif not local_scan.get("stored"):
         _sync_bundle("dags-folder", None, local_scan)
 
     now = timezone.utcnow()

@@ -170,7 +170,7 @@ fn deserialize(value: &Py<PyAny>, key: &Py<PyAny>, py: Python<'_>) -> PyResult<S
     }))
 }
 
-fn fernet_keys(py: Python<'_>) -> PyResult<String> {
+pub(super) fn fernet_keys(py: Python<'_>) -> PyResult<String> {
     py.import("airflow.configuration")?
         .getattr("conf")?
         .call_method1("get", ("core", "fernet_key"))?

@@ -354,6 +354,7 @@ pub(crate) fn default_local_bundle(config: &str) -> bool {
 pub(crate) fn sync_local_bundle(
     database: &str,
     snapshots: &[crate::dag_store::Snapshot],
+    files: &crate::local_dags::SyncFiles,
 ) -> Result<(), Error> {
     let mut db = open_database(database)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -373,6 +374,23 @@ pub(crate) fn sync_local_bundle(
     )?;
     for snapshot in snapshots {
         snapshot.write(&tx)?;
+    }
+    for file @ (bundle, path) in &files.parsed {
+        tx.execute(
+            "DELETE FROM import_error WHERE bundle_name=?1 AND filename=?2",
+            [bundle, path],
+        )?;
+        if let Some(trace) = files.errors.get(file) {
+            tx.execute(
+                "INSERT INTO import_error(timestamp,bundle_name,filename,source_reference,stacktrace)
+                 VALUES(CURRENT_TIMESTAMP,?1,?2,?2,?3)",
+                [bundle, path, trace],
+            )?;
+            tx.execute(
+                "UPDATE dag SET has_import_errors=1,is_stale=1 WHERE bundle_name=?1 AND relative_fileloc=?2",
+                [bundle, path],
+            )?;
+        }
     }
     tx.commit()?;
     Ok(())

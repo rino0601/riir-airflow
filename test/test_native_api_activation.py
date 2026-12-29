@@ -1480,18 +1480,29 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert missing.returncode and "ValueError" in missing.stderr, missing.stderr
 
         (folder / probe.name).write_bytes(source.read_bytes())
-        result = subprocess.run(
-            [python, probe],
-            env=env,
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            timeout=60,
+        broken = folder / "broken.py"
+        broken.write_text(
+            'from airflow.sdk import DAG\nraise ValueError("invalid file")\n'
         )
-        # Run creation still requires an installed Airflow session.
-        assert result.returncode and "ModuleNotFoundError" in result.stderr, (
-            result.stderr
-        )
+
+        def parse():
+            result = subprocess.run(
+                [python, probe],
+                env=env,
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            # Run creation still requires an installed Airflow session.
+            assert result.returncode and "airflow.utils.session" in result.stderr, (
+                result.stderr
+            )
+
+        parse()
+        assert db.execute("SELECT filename FROM import_error").fetchall() == [
+            ("broken.py",)
+        ]
         assert db.execute(
             "SELECT name, active FROM dag_bundle ORDER BY name"
         ).fetchall() == [("dags-folder", 1), ("old", 0)]
@@ -1513,18 +1524,20 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             ("bundle_sibling", 1, "bundle_sibling", None, source.read_text()),
             ("bundle_target", 1, "bundle_target", "run", source.read_text()),
         ]
-        repeat = subprocess.run(
-            [python, probe],
-            env=env,
-            cwd=tmp_path,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        assert repeat.returncode and "airflow.utils.session" in repeat.stderr, (
-            repeat.stderr
-        )
+        broken.write_text("from airflow.sdk import DAG\n")
+        parse()
         assert stored() == first
+        assert not db.execute("SELECT 1 FROM import_error").fetchall()
+
+        updated = source.read_text().replace("run()", "renamed()")
+        (folder / probe.name).write_text(updated)
+        parse()
+        sibling, target = stored()
+        assert sibling[:-1] == first[0][:-1]
+        assert target[:4] == first[1][:4]
+        assert target[4] != first[1][4]
+        assert target[6] == "renamed"
+        assert sibling[-1] == target[-1] == updated
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

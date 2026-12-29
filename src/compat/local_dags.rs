@@ -272,10 +272,14 @@ pub(crate) fn _prepare_local_bundle<'py>(
         )));
     }
     if let Some(snapshots) = super::dag_snapshot::prepare(&scan, &conf)? {
-        sync_local_bundle(database, &snapshots)?;
+        let files = crate::local_dags::SyncFiles {
+            parsed: scan.as_any().get_item("parsed")?.extract()?,
+            errors: scan.as_any().get_item("errors")?.extract()?,
+        };
+        sync_local_bundle(database, &snapshots, &files)?;
         scan.set_item("stored", true)?;
     } else {
-        sync_local_bundle(database, &[])?;
+        sync_local_bundle(database, &[], &Default::default())?;
     }
     Ok(Some(scan))
 }

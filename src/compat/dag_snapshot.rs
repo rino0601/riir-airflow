@@ -124,9 +124,6 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
     let dags = scan.as_any().get_item("dags")?;
     let sources = scan.as_any().get_item("sources")?;
     // Keep the complete scan on one persistence path for unsupported SDK types.
-    if scan.as_any().get_item("errors")?.is_truthy()? {
-        return Ok(None);
-    }
     for (key, dag) in dags.cast::<PyDict>()?.iter() {
         if !dag.getattr("schedule")?.is_none()
             || !sources.contains(&key)?
@@ -148,6 +145,11 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                     "edge_info",
                 ],
             )?
+        {
+            return Ok(None);
+        }
+        if !dag.getattr("dag_display_name")?.eq(&key)?
+            || !scan.as_any().get_item("cycles")?.get_item(&key)?.is_none()
         {
             return Ok(None);
         }

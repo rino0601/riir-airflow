@@ -724,6 +724,23 @@ pub(crate) struct InlineInstance {
 }
 
 impl InlineInstance {
+    pub fn variable(&self, key: &str) -> Result<Option<String>, Error> {
+        let db = open_database(&self.database)?;
+        let (value, encrypted): (Option<String>, Option<bool>) = db.query_row(
+            "SELECT v.val, v.is_encrypted FROM task_instance t
+             LEFT JOIN variable v ON v.key = ? AND v.team_name IS NULL
+             WHERE t.id = ? AND t.working_set AND t.state = 'running'",
+            params![key, self.id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if encrypted == Some(true) {
+            return Err(Error::Unsupported(
+                "Encrypted variables require Fernet decryption".into(),
+            ));
+        }
+        Ok(value)
+    }
+
     pub fn push(&self, key: &str, value: &str) -> Result<(), Error> {
         let mut db = open_database(&self.database)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

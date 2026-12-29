@@ -52,7 +52,7 @@ fn runtime_error(response: Bound<'_, PyAny>) -> PyResult<PyErr> {
     Ok(PyErr::from_value(error))
 }
 
-fn not_found(key: &Bound<'_, PyAny>) -> PyResult<PyErr> {
+fn not_found(key: &Bound<'_, PyAny>, local: bool) -> PyResult<PyErr> {
     let py = key.py();
     let detail = PyDict::new(py);
     detail.set_item("message", format!("Variable {} not found", key.str()?))?;
@@ -60,8 +60,12 @@ fn not_found(key: &Bound<'_, PyAny>) -> PyResult<PyErr> {
         .import(EXCEPTIONS_PATH)?
         .getattr("ErrorType")?
         .getattr("VARIABLE_NOT_FOUND")?;
-    runtime_error(py.import(COMMS_PATH)?.call_method(
-        "ErrorResponse",
+    let response = if local {
+        py.import("types")?.getattr("SimpleNamespace")?
+    } else {
+        py.import(COMMS_PATH)?.getattr("ErrorResponse")?
+    };
+    runtime_error(response.call(
         (),
         Some(&fields(
             py,
@@ -167,6 +171,7 @@ fn deserialize(value: &Py<PyAny>, key: &Py<PyAny>, py: Python<'_>) -> PyResult<S
 }
 
 struct Lookup {
+    local: Option<Py<super::dag::InlineTaskInstance>>,
     key: Py<PyAny>,
     default: Option<Py<PyAny>>,
     deserialize_json: bool,
@@ -174,6 +179,12 @@ struct Lookup {
 
 impl Lookup {
     fn start(self, py: Python<'_>) -> PyResult<Step> {
+        if self.local.is_some() {
+            let backends = py
+                .import("airflow.sdk.configuration")?
+                .call_method1("ensure_secrets_loaded", (PyList::empty(py),))?;
+            return self.next(backends.try_iter()?.unbind(), py);
+        }
         let value = cache_value(self.key.bind(py))?;
         if !value.is_none() {
             return Ok(self.finish(value.unbind(), py));
@@ -197,10 +208,36 @@ impl Lookup {
         )
     }
 
+    fn local_value(&self, value: Py<PyAny>, py: Python<'_>) -> PyResult<Step> {
+        if self.deserialize_json {
+            return Ok(Step::Done(
+                py.import("json")?.call_method1("loads", (value,))?.unbind(),
+            ));
+        }
+        Ok(Step::Done(value))
+    }
+
     fn next(self, backends: Py<PyIterator>, py: Python<'_>) -> PyResult<Step> {
         let Some(backend) = backends.bind(py).clone().next().transpose()? else {
+            if let Some(ti) = &self.local {
+                let key = self.key.extract::<String>(py)?;
+                let value = py
+                    .import("os")?
+                    .getattr("environ")?
+                    .call_method1("get", (format!("AIRFLOW_VAR_{}", key.to_uppercase()),))?;
+                if !value.is_none() {
+                    return self.local_value(value.unbind(), py);
+                }
+                if let Some(value) = ti.borrow(py).0.variable(&key)? {
+                    return self.local_value(value.into_pyobject(py)?.into_any().unbind(), py);
+                }
+                return match self.default {
+                    Some(default) => Ok(Step::Done(default)),
+                    None => Err(not_found(self.key.bind(py), true)?),
+                };
+            }
             let Some(default) = self.default else {
-                return Err(not_found(self.key.bind(py))?);
+                return Err(not_found(self.key.bind(py), false)?);
             };
             return Ok(later(
                 mask(&default, Some(self.key), py),
@@ -228,6 +265,9 @@ impl Lookup {
     fn found(&self, value: Py<PyAny>, py: Python<'_>) -> PyResult<Option<Step>> {
         if value.bind(py).is_none() {
             return Ok(None);
+        }
+        if self.local.is_some() {
+            return self.local_value(value, py).map(Some);
         }
         cache(py)?.call_method1("save_variable", (&self.key, &value))?;
         Ok(Some(self.finish(value, py)))
@@ -437,6 +477,7 @@ fn lookup(
     deserialize_json: bool,
 ) -> PyResult<Step> {
     Lookup {
+        local: super::dag::current_instance(py)?,
         key,
         default: default.0,
         deserialize_json,

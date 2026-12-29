@@ -2042,8 +2042,32 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
         "dag.test(**options)", "dag.test(use_executor=True, **options)"
     )
     with closing(sqlite3.connect(database)) as db:
+        db.execute(
+            "INSERT INTO variable(key, val, is_encrypted) VALUES ('service', '42', 0)"
+        )
+        db.commit()
         for body, state in [
             ("return os.getpid()", "success"),
+            (
+                """from airflow.sdk import Variable
+        from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
+        assert Variable.get("service", deserialize_json=True) == 42
+        os.environ["AIRFLOW_VAR_SERVICE"] = "override"
+        assert Variable.get("service") == "override"
+        assert Variable.get("missing", default=None) is None
+        try:
+            Variable.get("missing")
+        except AirflowRuntimeError as error:
+            assert error.error.error == ErrorType.VARIABLE_NOT_FOUND
+        else:
+            raise AssertionError("missing variable accepted")
+        return os.getpid()""",
+                "success",
+            ),
+            (
+                'from airflow.sdk import Variable; return Variable.get("missing")',
+                "failed",
+            ),
             ('raise ValueError("task failed")', "failed"),
             ("os._exit(0)", "failed"),
         ]:

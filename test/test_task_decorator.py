@@ -11,7 +11,6 @@ import pytest
 
 def without_upstream_decorators(root):
     # Shadow only the package ancestors. Keep all other SDK files available.
-    # Upstream AbstractOperator still imports its own private context class.
     source = distribution("apache-airflow-task-sdk").locate_file("airflow")
     target = root / "airflow"
     for excluded in ("sdk", "definitions", "decorators", None):

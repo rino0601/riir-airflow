@@ -1518,7 +1518,7 @@ impl Runtime for TestRuntime<'_, '_> {
         let py = self.dag.py();
         let task = self.dag.call_method1("get_task", (id,))?;
         let cap = py
-            .import("airflow.sdk.definitions._internal.abstractoperator")?
+            .import("airflow.sdk.bases.operator")?
             .getattr("MAX_RETRY_DELAY")?
             .extract::<f64>()?;
         let date = py

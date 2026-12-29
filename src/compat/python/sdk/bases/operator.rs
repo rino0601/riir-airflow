@@ -25,7 +25,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(coerce_timedelta, m)?)?;
     m.add_function(wrap_pyfunction!(coerce_resources, m)?)?;
     let py = m.py();
-    let shared = py.import("airflow.sdk.definitions._internal.abstractoperator")?;
+    crate::compat::abstract_operator::install(m)?;
     register_default(m)?;
     let builtins = py.import("builtins")?;
     m.add(
@@ -60,7 +60,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BaseOperatorMeta", &meta)?;
     let ns = PyDict::new(py);
     ns.set_item("__module__", MODULE_PATH)?;
-    declare(m, &shared, &ns)?;
+    declare(m, &ns)?;
     declare_methods(m, &ns)?;
     ns.set_item("partial", Py::new(py, Partial)?)?;
     let method = py.import("functools")?.getattr("partialmethod")?;
@@ -80,7 +80,6 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "prepare_for_execution",
         method.call1((wrap_pyfunction!(prepare_for_execution, m)?,))?,
     )?;
-    crate::compat::setup_teardown::install_operator_context(m, &ns, &method)?;
     ns.set_item("defer", method.call1((wrap_pyfunction!(defer, m)?,))?)?;
     ns.set_item(
         "resume_execution",
@@ -90,14 +89,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "render_template_fields",
         method.call1((wrap_pyfunction!(render_template_fields, m)?,))?,
     )?;
-    let operator = meta.call1((
-        "BaseOperator",
-        (
-            crate::compat::templater::class(py)?,
-            shared.getattr("AbstractOperator")?,
-        ),
-        ns,
-    ))?;
+    let operator = meta.call1(("BaseOperator", (m.getattr("AbstractOperator")?,), ns))?;
     m.add("BaseOperator", &operator)?;
     let ns = PyDict::new(py);
     ns.set_item("__module__", MODULE_PATH)?;
@@ -993,7 +985,7 @@ const CALLBACKS: [&str; 5] = [
     "on_skipped_callback",
 ];
 
-fn declare(m: &Bound<'_, PyModule>, shared: &Bound<'_, PyModule>, ns: &Dict<'_>) -> PyResult<()> {
+fn declare(m: &Bound<'_, PyModule>, ns: &Dict<'_>) -> PyResult<()> {
     let py = m.py();
     let b = py.import("builtins")?;
     let mapping = PyDict::new(py);
@@ -1011,14 +1003,11 @@ fn declare(m: &Bound<'_, PyModule>, shared: &Bound<'_, PyModule>, ns: &Dict<'_>)
         "wait_for_past_depends_before_skipping",
         "weight_rule",
     ] {
-        mapping.set_item(
-            key,
-            shared.getattr(format!("DEFAULT_{}", key.to_uppercase()))?,
-        )?;
+        mapping.set_item(key, m.getattr(format!("DEFAULT_{}", key.to_uppercase()))?)?;
     }
     mapping.set_item(
         "execution_timeout",
-        shared.getattr("DEFAULT_TASK_EXECUTION_TIMEOUT")?,
+        m.getattr("DEFAULT_TASK_EXECUTION_TIMEOUT")?,
     )?;
     mapping.set_item("allow_nested_operators", true)?;
     mapping.set_item("retry_exponential_backoff", 0)?;
@@ -1168,7 +1157,7 @@ fn declare(m: &Bound<'_, PyModule>, shared: &Bound<'_, PyModule>, ns: &Dict<'_>)
     )?;
     init.setattr("__name__", "__init__")?;
     ns.set_item("__init__", init)?;
-    ns.set_item("pool", shared.getattr("DEFAULT_POOL_NAME")?)?;
+    ns.set_item("pool", m.getattr("DEFAULT_POOL_NAME")?)?;
     Ok(())
 }
 
@@ -1201,9 +1190,8 @@ fn initialize<'p>(
     if group.is_truthy()? && !mapped {
         group.call_method1("add", (&task,))?;
     }
-    let shared = py.import("airflow.sdk.definitions._internal.abstractoperator")?;
-    shared
-        .getattr("AbstractOperator")?
+    let m = py.import(MODULE_PATH)?;
+    m.getattr("AbstractOperator")?
         .call_method1("__init__", (&task,))?;
     crate::compat::dag_node::validate_key(&task_id, crate::dag_graph::KeyKind::TaskOrDag)?;
     let sdk = py.import("airflow.sdk")?;
@@ -1221,7 +1209,7 @@ fn initialize<'p>(
                     .import("airflow.sdk.definitions.param")?
                     .call_method1("ParamsDict", (value,))?
             }
-            "pool" if value.is_none() => value = shared.getattr("DEFAULT_POOL_NAME")?,
+            "pool" if value.is_none() => value = m.getattr("DEFAULT_POOL_NAME")?,
             "pool_slots" if value.lt(1)? => {
                 return Err(PyValueError::new_err(format!(
                     "pool slots for {task_id} cannot be less than 1"

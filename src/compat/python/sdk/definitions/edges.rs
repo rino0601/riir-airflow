@@ -174,7 +174,7 @@ fn connect(
     // BaseOperator imports EdgeModifier. Resolve node types only when a DAG
     // declares a relationship, after the SDK has finished loading its classes.
     let operator = py
-        .import("airflow.sdk.definitions._internal.abstractoperator")?
+        .import("airflow.sdk.bases.operator")?
         .getattr("AbstractOperator")?;
     let group_type = py
         .import("airflow.sdk.definitions.taskgroup")?

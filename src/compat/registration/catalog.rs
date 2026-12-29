@@ -86,7 +86,7 @@ macro_rules! catalog {
             &[]);
         $add!(resumablejobmixin::module, "airflow.sdk.bases.resumablejobmixin" =>
             &[],
-            &["airflow.sdk._shared.observability.metrics"]);
+            &["airflow.sdk._shared.observability.metrics.stats"]);
         $add!(branch::module, "airflow.sdk.bases.branch" =>
             &["airflow.sdk.bases.operator",
               "airflow.sdk.bases.skipmixin"],
@@ -117,11 +117,10 @@ macro_rules! catalog {
         $add!(xcom_arg::module, "airflow.sdk.definitions.xcom_arg" =>
             &["airflow.sdk.definitions.param"], &[]);
         $add!(operator::module, "airflow.sdk.bases.operator" =>
-            &[],
-            &["airflow.sdk.definitions._internal.abstractoperator"]);
+            &["airflow.sdk.configuration", "airflow.sdk.definitions.param"],
+            if $standalone { &[] } else { &["airflow.sdk"] });
         $add!(mappedoperator::module, "airflow.sdk.definitions.mappedoperator" =>
-            &[],
-            &["airflow.sdk.definitions._internal.abstractoperator"]);
+            &["airflow.sdk.bases.operator"], &[]);
         $add!(decorator::module, "airflow.sdk.bases.decorator" =>
             &["airflow.sdk.bases.operator",
               "airflow.sdk.definitions.mappedoperator"],

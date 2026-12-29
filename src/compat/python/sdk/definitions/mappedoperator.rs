@@ -5,7 +5,7 @@ use pyo3::types::{IntoPyDict, PyByteArray, PyBytes, PyDict, PyList, PyString};
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.mappedoperator";
 const INPUT: &str = "airflow.sdk.definitions._internal.expandinput";
-const ABSTRACT: &str = "airflow.sdk.definitions._internal.abstractoperator";
+const OPERATOR: &str = "airflow.sdk.bases.operator";
 const DUPLICATE: &str = "unmappable or already specified";
 const IDENTITY: [&str; 5] = ["task_id", "dag", "task_group", "start_date", "end_date"];
 type Obj<'p> = Bound<'p, PyAny>;
@@ -184,13 +184,9 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "expand_start_trigger_args" => trigger,
     );
     install(m, &ns)?;
-    crate::compat::setup_teardown::install_operator_context(m, &ns, &method)?;
     let mapped = class.call1((
         "MappedOperator",
-        (
-            crate::compat::templater::class(py)?,
-            sym(py, ABSTRACT, "AbstractOperator")?,
-        ),
+        (sym(py, OPERATOR, "AbstractOperator")?,),
         ns,
     ))?;
     m.add(
@@ -619,7 +615,7 @@ fn read<'p>(key: &str, s: Obj<'p>) -> PyResult<Obj<'p>> {
             "inlets" | "outlets" => PyList::empty(py).into_any(),
             "executor_config" => PyDict::new(py).into_any(),
             "retry_exponential_backoff" => 0_i32.into_pyobject(py)?.into_any(),
-            "pool" => sym(py, ABSTRACT, "DEFAULT_POOL_NAME")?,
+            "pool" => sym(py, OPERATOR, "DEFAULT_POOL_NAME")?,
             "owner"
             | "trigger_rule"
             | "ignore_first_depends_on_past"
@@ -632,7 +628,7 @@ fn read<'p>(key: &str, s: Obj<'p>) -> PyResult<Obj<'p>> {
             | "weight_rule"
             | "executor" => sym(
                 py,
-                ABSTRACT,
+                OPERATOR,
                 &format!("DEFAULT_{}", key.to_ascii_uppercase()),
             )?,
             _ => py.None().into_bound(py),

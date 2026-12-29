@@ -1,4 +1,8 @@
-use pyo3::{exceptions::PyNotImplementedError, prelude::*, types::PyDict};
+use pyo3::{
+    exceptions::PyNotImplementedError,
+    prelude::*,
+    types::{IntoPyDict, PyDict},
+};
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.resumablejobmixin";
 type Obj<'p> = Bound<'p, PyAny>;
@@ -17,8 +21,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let method = functools.getattr("partialmethod")?;
     module.add(
         "stats",
-        py.import("airflow.sdk._shared.observability.metrics")?
-            .getattr("stats")?,
+        py.import("airflow.sdk._shared.observability.metrics.stats")?,
     )?;
     let ns = PyDict::new(py);
     ns.set_item("__module__", MODULE_PATH)?;
@@ -106,7 +109,7 @@ fn execute_resumable<'p>(task: Obj<'p>, context: Obj<'p>) -> PyResult<Obj<'p>> {
                 task.getattr("log")?.call_method(
                     "debug",
                     ("Persisted external ID to task store",),
-                    Some(&fields),
+                    Some(&[("extra", fields)].into_py_dict(task.py())?),
                 )?;
             }
             task.call_method1("poll_until_complete", (&id, &context))?;
@@ -189,7 +192,10 @@ fn resume_decision<'p>(task: &Obj<'p>, context: &Obj<'p>) -> PyResult<Decision<'
         }
     };
     count(metric)?;
-    task.getattr("log")?
-        .call_method(level, (message,), Some(&fields))?;
+    task.getattr("log")?.call_method(
+        level,
+        (message,),
+        Some(&[("extra", fields)].into_py_dict(task.py())?),
+    )?;
     Ok(decision)
 }

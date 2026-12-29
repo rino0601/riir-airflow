@@ -1649,6 +1649,38 @@ os.environ["AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"] = "0"
 importer = importers.PythonDagImporter()
 definition = importers.FilesystemDagDefinition(source)
 bundle = SimpleNamespace(path=root, name="test")
+scan = root / "scan"
+nested = scan / "nested"
+nested.mkdir(parents=True)
+candidate = nested / "keep.py"
+candidate.write_bytes(b"# AirFlow ASSET")
+(nested / "skip.py").write_bytes(b"# airflow DAG")
+(scan / "helper.py").write_bytes(b"# dag")
+(scan / ".airflowignore").write_text("nested/*.py # ignored")
+(nested / ".airflowignore").write_text("!keep.py")
+def discovered(path, safe=True):
+    items = importer.list_dag_definitions(SimpleNamespace(path=path), safe_mode=safe)
+    return {item.path.relative_to(scan).as_posix() for item in items}
+assert discovered(candidate) == {"nested/keep.py"}
+assert discovered(scan) == {"nested/keep.py"}
+assert discovered(scan, False) == {"nested/keep.py", "helper.py"}
+os.environ["AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX"] = "regexp"
+(scan / ".airflowignore").write_text("^nested/keep[.]py$")
+(nested / ".airflowignore").write_text("[")
+assert discovered(scan) == {"nested/skip.py"}
+del os.environ["AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX"]
+(nested / ".airflowignore").unlink()
+def legacy(*, file_path, zip_file):
+    return file_path == str(scan / "helper.py") and zip_file is None
+def modern(*, file_path, zip_file):
+    return file_path.path == candidate and zip_file is None
+modern.accepts_dag_definition = True
+key = "AIRFLOW__CORE__MIGHT_CONTAIN_DAG_CALLABLE"
+os.environ[key] = "__main__.legacy"
+assert discovered(scan) == {"helper.py"}
+os.environ[key] = "__main__.modern"
+assert discovered(scan) == {"nested/keep.py"}
+del os.environ[key]
 valid = source.read_text()
 source.write_text(valid.replace("registered", "discarded") + "raise ValueError()")
 failed = importer.import_definition(definition, bundle)

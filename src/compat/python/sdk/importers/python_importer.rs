@@ -3,8 +3,6 @@ use crate::compat::definition_context as scope;
 use pyo3::exceptions::{PyFileNotFoundError, PyImportError, PyKeyboardInterrupt};
 use pyo3::types::{PyBytes, PyFloat, PyInt};
 
-const DAG_FILE: &str = "airflow.sdk._shared.module_loading.dag_file";
-
 // importlib owns compilation and execution of external DAGs. Both loaders
 // obtain bytes from the definition, including archive and custom sources.
 #[pyfunction]
@@ -62,13 +60,68 @@ fn __init__(slf: &Obj<'_>, extensions: Option<&Obj<'_>>) -> PyResult<()> {
 }
 #[pyfunction]
 fn might_contain_dag(_slf: &Obj<'_>, definition: &Obj<'_>, safe_mode: bool) -> PyResult<bool> {
+    if !safe_mode {
+        return Ok(true);
+    }
     let py = definition.py();
+    let key = ("core", "might_contain_dag_callable");
+    let configured = conf(py)?.call_method1("get", key);
+    let callback = match configured {
+        Ok(name)
+            if name.is_truthy()?
+                && !name.eq("airflow.utils.file.might_contain_dag_via_default_heuristic")? =>
+        {
+            crate::compat::objects::loader(py)?.call_method1("import_string", (name,))
+        }
+        Ok(_) => Ok(py.None().into_bound(py)),
+        Err(e) => Err(e),
+    };
+    let callback = match callback {
+        Ok(value) => value,
+        Err(e) if e.is_instance_of::<PyException>(py) => {
+            py.import("logging")?.call_method1(
+                "warning",
+                (format!("Cannot load might_contain_dag_callable: {e}"),),
+            )?;
+            py.None().into_bound(py)
+        }
+        Err(e) => return Err(e),
+    };
+    if callback.is_none() {
+        let bytes = definition.call_method0("read_bytes")?;
+        return Ok(crate::dag_discovery::might_contain_dag(
+            bytes.cast::<PyBytes>()?.as_bytes(),
+        ));
+    }
     let kw = PyDict::new(py);
-    kw.set_item("conf", conf(py)?)?;
-    kw.set_item("safe_mode", safe_mode)?;
-    py.import(DAG_FILE)?
-        .call_method("might_contain_dag", (definition,), Some(&kw))?
-        .is_truthy()
+    kw.set_item("zip_file", py.None())?;
+    if callback
+        .getattr("accepts_dag_definition")
+        .or_else(|e| {
+            if e.is_instance_of::<PyAttributeError>(py) {
+                Ok(py.None().into_bound(py))
+            } else {
+                Err(e)
+            }
+        })?
+        .is_truthy()?
+    {
+        kw.set_item("file_path", definition)?;
+        return callback.call((), Some(&kw))?.is_truthy();
+    }
+    let context = definition.call_method0("as_file")?;
+    let path = context.call_method0("__enter__")?;
+    let result: PyResult<bool> = (|| {
+        kw.set_item("file_path", path.str()?)?;
+        callback.call((), Some(&kw))?.is_truthy()
+    })();
+    match &result {
+        Ok(_) => context.call_method1("__exit__", (py.None(), py.None(), py.None()))?,
+        Err(e) => {
+            context.call_method1("__exit__", (e.get_type(py), e.value(py), e.traceback(py)))?
+        }
+    };
+    result
 }
 #[pyfunction(signature=(slf,bundle,*,safe_mode=true))]
 fn list_dag_definitions<'py>(

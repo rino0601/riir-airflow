@@ -469,6 +469,9 @@ fn __getattr__<'py>(m: &Bound<'py, PyModule>, name: &str) -> PyResult<Bound<'py,
 
 fn configure(m: &Bound<'_, PyModule>, conf: &Bound<'_, PyAny>) -> PyResult<()> {
     let py = m.py();
+    // Core validation probes absent and deprecated keys. They must not
+    // start discovery while the shared parser is still being populated.
+    set_providers(conf, false)?;
     let path = m.getattr("AIRFLOW_CONFIG")?;
     if !boolean(py, "unit_test_mode")? {
         conf.call_method1("read", (path,))?;
@@ -490,7 +493,7 @@ fn configure(m: &Bound<'_, PyModule>, conf: &Bound<'_, PyAny>) -> PyResult<()> {
         load_test_config(py, conf)?;
     }
     conf.call_method0("validate")?;
-    Ok(())
+    set_providers(conf, true)
 }
 
 pub(super) fn description(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
@@ -1479,6 +1482,16 @@ fn get_default_value<'py>(
         .cloned()
         .unwrap_or_else(|| py.None().into_bound(py));
     let value = defaults(parser)?.lookup(fallback, |layer| -> PyResult<_> {
+        if matches!(layer, DefaultLayer::ProviderMetadata) {
+            // As in the merged description, an option declared by core
+            // belongs to core even when its default is null.
+            let core = parser.getattr("_configuration_description")?;
+            if core.contains(section)?
+                && core.get_item(section)?.get_item("options")?.contains(key)?
+            {
+                return Ok(None);
+            }
+        }
         let (name, _) = binding(layer);
         let value = parser
             .getattr(name)?

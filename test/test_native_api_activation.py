@@ -2105,3 +2105,105 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
         assert encrypted and description == "probe"
         assert Fernet(key).decrypt(value.encode()) == b'{\n  "count": 3\n}'
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+@pytest.mark.differential
+@pytest.mark.parametrize("mode", ["airflow", "riir", "wheel"])
+def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
+    import os
+    import sqlite3
+    from contextlib import closing, nullcontext
+    from pathlib import Path
+
+    from .probes.support import execution_api
+
+    python, _, env = compat_runtime
+    if mode == "wheel":
+        _install_task_provider(tmp_path)
+    else:
+        python = sys.executable
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__DAGS_FOLDER=str(folder),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+        AIRFLOW__CORE__PARALLELISM="1",
+        AIRFLOW__API_AUTH__JWT_SECRET="synthetic-secret-probe-" * 3,
+        DAG_TEST_NATIVE=str(mode != "airflow"),
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
+    probe = folder / source.name
+    script = source.read_text().replace(
+        "dag.test(**options)", "dag.test(use_executor=True, **options)"
+    )
+    probe.write_text(
+        script.replace(
+            "return 42",
+            """from airflow.sdk.log import mask_secret, redact
+        from enum import Enum
+        token = "synthetic.+[360]"
+        assert redact(token) == token
+        assert mask_secret(token) is None
+        assert redact(Enum("Credential", {"TOKEN": token}).TOKEN) == "***"
+        assert redact(f"prefix {token}/{token}") == "prefix ***/***"
+        mask_secret({"apiToken": ["demo-value"], "label": "visible"})
+        mask_secret("tiny")
+        assert redact(["demo-value", "visible", "tiny"]) == ["***", "visible", "tiny"]
+        assert redact({"privateKey": ["sample", 1]}, replacement="X") == {"privateKey": ["X", 1]}
+        return os.getpid()""",
+        )
+    )
+    if mode == "wheel":
+        (tmp_path / source.name).write_bytes(probe.read_bytes())
+        probe = tmp_path / source.name
+    with (
+        nullcontext() if mode == "wheel" else execution_api(tmp_path, env),
+        subprocess.Popen([python, probe], env=env, cwd=tmp_path) as parent,
+    ):
+        assert parent.wait(timeout=90) == 0
+    with closing(sqlite3.connect(database)) as db:
+        task, run, pid, value = db.execute("""
+            SELECT t.state, r.state, t.pid, x.value
+            FROM task_instance t JOIN dag_run r USING(dag_id, run_id)
+            JOIN xcom_v2 x ON x.task_instance_id=t.id AND x.key='return_value'
+        """).fetchone()
+    assert task == run == "success"
+    assert pid and pid != parent.pid and value == pid
+
+
+def test_sdk_redact_shared_values(compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-c",
+            """
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+from airflow.sdk.log import mask_secret, redact
+
+cycle = []
+cycle.extend([cycle, cycle])
+assert redact(cycle) == ["<redaction-failed>"] * 2
+mask_secret("example360")
+shared = ["example360", "visible"]
+assert redact({"password": shared, "label": shared}) == {
+    "password": ["***", "***"], "label": ["***", "visible"]
+}
+for _ in range(40):
+    shared = [shared, shared]
+result = redact(shared, max_depth=1)
+for _ in range(40):
+    result = result[0]
+assert result == ["***", "visible"]
+""",
+        ],
+        env=env,
+        check=True,
+        timeout=30,
+    )

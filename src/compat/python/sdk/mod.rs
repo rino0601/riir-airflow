@@ -6,6 +6,7 @@ pub(crate) mod execution_time;
 pub(crate) mod importers;
 pub(crate) mod io;
 pub(crate) mod lineage;
+pub(crate) mod log;
 pub(crate) mod types;
 
 use pyo3::prelude::*;

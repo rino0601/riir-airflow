@@ -13,9 +13,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from airflow.configuration import conf
-from airflow.sdk import timezone
-from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.exceptions import TaskGroupCycleDeprecationWarning
+from airflow.sdk.types import NOTSET
 
 from riir_airflow import _lowlevel
 
@@ -115,6 +114,7 @@ def _sync_configured_bundle(dag, session):
 
 def _create_run(dag, session, run_after, logical_date, run_conf, local_scan):
     from airflow.models.dagrun import DagRun, get_or_create_dagrun
+    from airflow.sdk import timezone
     from airflow.serialization.encoders import coerce_to_core_timetable
     from airflow.serialization.serialized_objects import DagSerialization
     from airflow.utils.types import DagRunTriggeredByType, DagRunType

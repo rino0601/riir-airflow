@@ -352,20 +352,40 @@ fn render_template<'p>(
             content.get_type().call1(tuple)
         };
     }
-    seen.call_method1("add", (id,))?;
-    if content.hasattr("template_fields")? {
+    s.call_method1(
+        "_render_nested_template_fields",
+        (&content, context, env, seen),
+    )?;
+    Ok(content)
+}
+
+#[pyfunction]
+fn nested_fields(
+    s: Obj<'_>,
+    value: Obj<'_>,
+    context: Obj<'_>,
+    jinja_env: Obj<'_>,
+    seen_oids: Obj<'_>,
+) -> PyResult<()> {
+    // Providers can supply fields for foreign objects before delegating here.
+    let id = value.as_ptr() as usize;
+    if seen_oids.contains(id)? {
+        return Ok(());
+    }
+    seen_oids.call_method1("add", (id,))?;
+    if value.hasattr("template_fields")? {
         s.call_method1(
             "_do_render_template_fields",
             (
-                &content,
-                content.getattr("template_fields")?,
+                &value,
+                value.getattr("template_fields")?,
                 context,
-                env,
-                seen,
+                jinja_env,
+                seen_oids,
             ),
         )?;
     }
-    Ok(content)
+    Ok(())
 }
 
 pub(super) fn class(py: Python<'_>) -> PyResult<Obj<'_>> {
@@ -387,6 +407,10 @@ pub(super) fn class(py: Python<'_>) -> PyResult<Obj<'_>> {
                 ),
                 ("_render", wrap_pyfunction!(render, py)?),
                 ("_do_render_template_fields", wrap_pyfunction!(fields, py)?),
+                (
+                    "_render_nested_template_fields",
+                    wrap_pyfunction!(nested_fields, py)?,
+                ),
                 ("render_template", wrap_pyfunction!(render_template, py)?),
             ] {
                 ns.set_item(name, method.call1((f,))?)?;

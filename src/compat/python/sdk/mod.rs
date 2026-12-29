@@ -27,6 +27,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyfunction]
 fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
     let module = match name {
+        "Connection" => py.import(definitions::connection::MODULE_PATH)?,
         "Variable" => py.import(definitions::variable::MODULE_PATH)?,
         "conf" => py.import("airflow.sdk.configuration")?,
         "DAG" | "dag" => py.import("airflow.sdk.definitions.dag")?,

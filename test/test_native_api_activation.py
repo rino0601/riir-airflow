@@ -2115,7 +2115,11 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
     from contextlib import closing, nullcontext
     from pathlib import Path
 
+    from cryptography.fernet import Fernet
+
     from .probes.support import execution_api
+
+    key = Fernet.generate_key()
 
     python, _, env = compat_runtime
     if mode == "wheel":
@@ -2128,6 +2132,9 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
     env = dict(
         env,
         AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__FERNET_KEY=key.decode(),
+        AIRFLOW_CONN_PROBE_URI="http://demo:sample123@example.invalid:8080/path",
+        AIRFLOW_CONN_PROBE_JSON='{"conn_type":"http","host":"json.invalid","port":"4040"}',
         AIRFLOW__CORE__DAGS_FOLDER=str(folder),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__CORE__EXECUTOR="LocalExecutor",
@@ -2136,6 +2143,15 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
         DAG_TEST_NATIVE=str(mode != "airflow"),
     )
     database = migrated_db_factory.prepare(tmp_path, env)
+    with closing(sqlite3.connect(database)) as db, db:
+        db.execute(
+            """INSERT INTO connection(conn_id,conn_type,host,password,extra,is_encrypted,is_extra_encrypted)
+               VALUES ('probe_db','http','db.invalid',?,?,1,1)""",
+            (
+                Fernet(key).encrypt(b"db-secret").decode(),
+                Fernet(key).encrypt(b'{"region":"west"}').decode(),
+            ),
+        )
     source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
     probe = folder / source.name
     script = source.read_text().replace(
@@ -2155,7 +2171,19 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
         mask_secret("tiny")
         assert redact(["demo-value", "visible", "tiny"]) == ["***", "visible", "tiny"]
         assert redact({"privateKey": ["sample", 1]}, replacement="X") == {"privateKey": ["X", 1]}
-        return os.getpid()""",
+        from airflow.sdk import Connection
+        from airflow.sdk.exceptions import AirflowNotFoundException
+        uri = Connection.get("probe_uri")
+        assert uri.login == "demo" and uri.password == "sample123"
+        assert redact(uri.password) == "***"
+        cfg = Connection.get("probe_json")
+        stored = Connection.get("probe_db")
+        assert stored.password == "db-secret" and stored.extra_dejson == {"region": "west"}
+        try:
+            Connection.get("probe_missing")
+        except AirflowNotFoundException:
+            return [os.getpid(), uri.host, uri.port, cfg.host, cfg.port, stored.host]
+        raise AssertionError("missing connection resolved")""",
         )
     )
     if mode == "wheel":
@@ -2173,7 +2201,15 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
             JOIN xcom_v2 x ON x.task_instance_id=t.id AND x.key='return_value'
         """).fetchone()
     assert task == run == "success"
-    assert pid and pid != parent.pid and value == pid
+    assert pid and pid != parent.pid
+    assert json.loads(value) == [
+        pid,
+        "example.invalid",
+        8080,
+        "json.invalid",
+        4040,
+        "db.invalid",
+    ]
 
 
 def test_sdk_redact_shared_values(compat_runtime):

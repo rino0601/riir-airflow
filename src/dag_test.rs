@@ -723,7 +723,37 @@ pub(crate) struct InlineInstance {
     pub run: String,
 }
 
-fn variable_cipher(keys: &str) -> Result<Option<fernet::MultiFernet>, Error> {
+pub(crate) struct TaskConnection {
+    pub conn_type: Option<String>,
+    pub description: Option<String>,
+    pub host: Option<String>,
+    pub schema: Option<String>,
+    pub login: Option<String>,
+    pub password: Option<String>,
+    pub port: Option<i64>,
+    pub extra: Option<String>,
+}
+
+fn read_secret(
+    value: Option<String>,
+    encrypted: Option<bool>,
+    keys: &str,
+) -> Result<Option<String>, Error> {
+    if encrypted != Some(true) {
+        return Ok(value);
+    }
+    let cipher = secret_cipher(keys)?.ok_or(Error::Invalid("Missing Fernet key"))?;
+    value
+        .map(|token| {
+            let bytes = cipher
+                .decrypt(&token)
+                .map_err(|_| Error::Invalid("Cannot decrypt secret"))?;
+            String::from_utf8(bytes).map_err(|_| Error::Invalid("Invalid secret encoding"))
+        })
+        .transpose()
+}
+
+fn secret_cipher(keys: &str) -> Result<Option<fernet::MultiFernet>, Error> {
     if keys.is_empty() {
         return Ok(None);
     }
@@ -742,7 +772,7 @@ impl InlineInstance {
         description: Option<String>,
         keys: &str,
     ) -> Result<(), Error> {
-        let cipher = variable_cipher(keys)?;
+        let cipher = secret_cipher(keys)?;
         let stored = match &cipher {
             Some(cipher) => cipher.encrypt(value.as_bytes()),
             None => value,
@@ -772,19 +802,40 @@ impl InlineInstance {
             params![key, self.id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if encrypted == Some(true) {
-            let cipher = variable_cipher(keys)?.ok_or(Error::Invalid("Missing Fernet key"))?;
-            return value
-                .map(|token| {
-                    let bytes = cipher
-                        .decrypt(&token)
-                        .map_err(|_| Error::Invalid("Cannot decrypt variable"))?;
-                    String::from_utf8(bytes)
-                        .map_err(|_| Error::Invalid("Invalid variable encoding"))
-                })
-                .transpose();
+        read_secret(value, encrypted, keys)
+    }
+
+    pub fn connection(&self, id: &str, keys: &str) -> Result<Option<TaskConnection>, Error> {
+        let db = open_database(&self.database)?;
+        let (mut conn, password, extra) = db.query_row(
+            "SELECT c.conn_type,c.description,c.host,c.schema,c.login,c.password,c.port,c.extra,
+                    c.is_encrypted,c.is_extra_encrypted
+             FROM task_instance t LEFT JOIN connection c ON c.conn_id=? AND c.team_name IS NULL
+             WHERE t.id=? AND t.working_set AND t.state='running'",
+            params![id, self.id],
+            |row| {
+                Ok((
+                    TaskConnection {
+                        conn_type: row.get(0)?,
+                        description: row.get(1)?,
+                        host: row.get(2)?,
+                        schema: row.get(3)?,
+                        login: row.get(4)?,
+                        password: row.get(5)?,
+                        port: row.get(6)?,
+                        extra: row.get(7)?,
+                    },
+                    row.get(8)?,
+                    row.get(9)?,
+                ))
+            },
+        )?;
+        if conn.conn_type.is_none() {
+            return Ok(None);
         }
-        Ok(value)
+        conn.password = read_secret(conn.password, password, keys)?;
+        conn.extra = read_secret(conn.extra, extra, keys)?;
+        Ok(Some(conn))
     }
 
     pub fn push(&self, key: &str, value: &str) -> Result<(), Error> {

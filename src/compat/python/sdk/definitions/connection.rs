@@ -880,7 +880,16 @@ fn mask_connection(
     }))
 }
 
+fn local_result(connection: Py<PyAny>, py: Python<'_>) -> PyResult<Step> {
+    // Local masking is synchronous even for async_get, without supervisor IPC.
+    Ok(Operation::Done(run_sync(
+        py,
+        mask_connection(connection, &["password", "extra"], py)?,
+    )?))
+}
+
 struct Lookup {
+    local: Option<Py<super::dag::InlineTaskInstance>>,
     id: Py<PyAny>,
 }
 
@@ -902,6 +911,16 @@ impl Lookup {
                 py,
             );
         }
+        if let Some(ti) = &self.local {
+            let backends = py
+                .import("airflow.sdk.configuration")?
+                .call_method1("ensure_secrets_loaded", (PyList::empty(py),))?;
+            return Self {
+                id: self.id.clone_ref(py),
+                local: Some(ti.clone_ref(py)),
+            }
+            .next(backends.try_iter()?.unbind(), py);
+        }
         let cache = cache(py)?;
         match cache.call_method1("get_connection_uri", (&self.id,)) {
             Ok(uri) => {
@@ -920,6 +939,7 @@ impl Lookup {
                     .call_method0("ensure_secrets_backend_loaded")?
                     .try_iter()?;
                 Self {
+                    local: None,
                     id: self.id.clone_ref(py),
                 }
                 .next(backends.unbind(), py)
@@ -928,16 +948,61 @@ impl Lookup {
         }
     }
 
-    fn next(self, backends: Py<PyIterator>, py: Python<'_>) -> PyResult<Step> {
-        let Some(backend) = backends.bind(py).clone().next().transpose()? else {
+    fn local_connection(
+        &self,
+        ti: &super::dag::InlineTaskInstance,
+        py: Python<'_>,
+    ) -> PyResult<Step> {
+        let id = self.id.extract::<String>(py)?;
+        let class = py.import(MODULE_PATH)?.getattr("Connection")?;
+        if !(id.contains("___") && crate::compat::python::configuration::multi_team(py)?) {
+            let env = py
+                .import("os")?
+                .getattr("environ")?
+                .call_method1("get", (format!("AIRFLOW_CONN_{}", id.to_uppercase()),))?;
+            if let Some(value) = env.extract::<Option<String>>()?.filter(|v| !v.is_empty()) {
+                let method = if value.trim_start().starts_with('{') {
+                    "from_json"
+                } else {
+                    "from_uri"
+                };
+                match class.call_method1(method, (value, &id)) {
+                    Ok(conn) => return local_result(conn.unbind(), py),
+                    Err(error) if can_fall_back(&error, py)? => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let Some(conn) = ti.0.connection(&id, &super::variable::fernet_keys(py)?)? else {
             return Err(self.not_found(py)?);
         };
-        let execution_backend = py
-            .import("airflow.sdk.execution_time.secrets.execution_api")?
-            .getattr("ExecutionAPISecretsBackend")?;
+        let fields = PyDict::new(py);
+        fields.set_item("conn_id", id)?;
+        fields.set_item("conn_type", conn.conn_type)?;
+        fields.set_item("description", conn.description)?;
+        fields.set_item("host", conn.host)?;
+        fields.set_item("schema", conn.schema)?;
+        fields.set_item("login", conn.login)?;
+        fields.set_item("password", conn.password)?;
+        fields.set_item("port", conn.port)?;
+        fields.set_item("extra", conn.extra)?;
+        local_result(class.call((), Some(&fields))?.unbind(), py)
+    }
+
+    fn next(self, backends: Py<PyIterator>, py: Python<'_>) -> PyResult<Step> {
+        let Some(backend) = backends.bind(py).clone().next().transpose()? else {
+            if let Some(ti) = &self.local {
+                return self.local_connection(&ti.borrow(py), py);
+            }
+            return Err(self.not_found(py)?);
+        };
+        let supervisor = self.local.is_none()
+            && backend.get_type().is(&py
+                .import("airflow.sdk.execution_time.secrets.execution_api")?
+                .getattr("ExecutionAPISecretsBackend")?);
         // The built-in backend shares the supervisor protocol directly.
         // Custom backends, including subclasses, retain their own method dispatch.
-        let supervisor = backend.get_type().is(&execution_backend);
+
         let backend = backend.unbind();
         let call = if supervisor {
             Call::Supervisor(self.id.clone_ref(py))
@@ -956,6 +1021,7 @@ impl Lookup {
                 }
             });
             match attempt.and_then(|value| Ok(value.bind(py).is_truthy()?.then_some(value))) {
+                Ok(Some(connection)) if self.local.is_some() => local_result(connection, py),
                 Ok(Some(connection)) => {
                     let id = self.id.clone_ref(py);
                     let step = later(Call::Uri(connection.clone_ref(py)), move |py, uri| {
@@ -1077,7 +1143,10 @@ fn async_get<'py>(cls: &Bound<'py, PyAny>, conn_id: Py<PyAny>) -> PyResult<Async
 
 #[pyfunction]
 fn _get_connection(py: Python<'_>, conn_id: Py<PyAny>) -> PyResult<Py<PyAny>> {
-    let lookup = Lookup { id: conn_id };
+    let lookup = Lookup {
+        id: conn_id,
+        local: super::dag::current_instance(py)?,
+    };
     lookup
         .start(py)
         .and_then(|step| run_sync(py, step))
@@ -1086,7 +1155,10 @@ fn _get_connection(py: Python<'_>, conn_id: Py<PyAny>) -> PyResult<Py<PyAny>> {
 
 #[pyfunction]
 fn _async_get_connection(py: Python<'_>, conn_id: Py<PyAny>) -> PyResult<AsyncStep<'_>> {
-    let lookup = Lookup { id: conn_id };
+    let lookup = Lookup {
+        id: conn_id,
+        local: super::dag::current_instance(py)?,
+    };
     let step = lookup
         .start(py)
         .or_else(|error| Err(lookup.translate(error, py)?))?;

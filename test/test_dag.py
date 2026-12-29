@@ -222,3 +222,45 @@ assert set(dag.task_ids) == {"outer.inner.nested", "outer.sibling", "root"}
         check=True,
         timeout=90,
     )
+
+
+def test_named_bundle_importers(tmp_path, compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            """
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+from airflow.sdk import importers
+
+get = importers.get_importer_registry
+named = get("example")
+assert isinstance(named.get_importer("dag.py"), importers.PythonDagImporter)
+assert isinstance(named.get_importer("dag.zip"), importers.ZipImporter)
+assert named.can_handle("dag.custom")
+assert not get("other").can_handle("dag.custom")
+importers.reset_importer_registry()
+assert get("example") is not named
+""",
+        ],
+        cwd=tmp_path,
+        env={
+            **env,
+            "AIRFLOW_HOME": str(tmp_path),
+            "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
+                [
+                    {
+                        "name": "example",
+                        "importers": [
+                            {"classpath": "example.Loader", "extensions": ["custom"]}
+                        ],
+                    }
+                ]
+            ),
+        },
+        check=True,
+        timeout=30,
+    )

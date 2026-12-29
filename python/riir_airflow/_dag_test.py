@@ -263,6 +263,7 @@ def _run_test(
         )
         separate = bool(
             use_executor
+            and "airflow.settings" not in sys.modules
             and local_scan
             and local_scan.get("stored")
             and conf.get("core", "executor") == "LocalExecutor"

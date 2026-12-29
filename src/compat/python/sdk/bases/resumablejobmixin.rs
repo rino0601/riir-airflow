@@ -1,4 +1,8 @@
-use pyo3::{exceptions::PyNotImplementedError, prelude::*, types::PyDict};
+use pyo3::{
+    exceptions::PyNotImplementedError,
+    prelude::*,
+    types::{IntoPyDict, PyDict},
+};
 
 pub const MODULE_PATH: &str = "airflow.sdk.bases.resumablejobmixin";
 type Obj<'p> = Bound<'p, PyAny>;
@@ -105,7 +109,7 @@ fn execute_resumable<'p>(task: Obj<'p>, context: Obj<'p>) -> PyResult<Obj<'p>> {
                 task.getattr("log")?.call_method(
                     "debug",
                     ("Persisted external ID to task store",),
-                    Some(&fields),
+                    Some(&[("extra", fields)].into_py_dict(task.py())?),
                 )?;
             }
             task.call_method1("poll_until_complete", (&id, &context))?;
@@ -188,7 +192,10 @@ fn resume_decision<'p>(task: &Obj<'p>, context: &Obj<'p>) -> PyResult<Decision<'
         }
     };
     count(metric)?;
-    task.getattr("log")?
-        .call_method(level, (message,), Some(&fields))?;
+    task.getattr("log")?.call_method(
+        level,
+        (message,),
+        Some(&[("extra", fields)].into_py_dict(task.py())?),
+    )?;
     Ok(decision)
 }

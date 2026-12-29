@@ -9,7 +9,7 @@ pub const MODULE_PATH: &str = "airflow.sdk.bases.decorator";
 const OP: &str = "airflow.sdk.bases.operator";
 const MAP: &str = "airflow.sdk.definitions.mappedoperator";
 const INPUT: &str = "airflow.sdk.definitions._internal.expandinput";
-const LOOP: &str = "airflow.sdk.definitions._internal.loop";
+use crate::compat::python::sdk::definitions::taskgroup as groups;
 const XCOM: &str = "airflow.sdk.definitions.xcom_arg";
 type Obj<'p> = Bound<'p, PyAny>;
 type Dict<'p> = Bound<'p, PyDict>;
@@ -237,7 +237,7 @@ fn teardown(s: &Obj<'_>, opts: &Dict<'_>) -> PyResult<()> {
 
 fn result<'p>(s: &Obj<'p>, op: Obj<'p>) -> PyResult<Obj<'p>> {
     if s.getattr("returns_dag_result")?.is_truthy()? {
-        sym(s.py(), LOOP, "check_dag_result_outside_loop")?.call1((&op,))?;
+        groups::check_result(&op)?;
     }
     sym(s.py(), XCOM, "XComArg")?.call1((op,))
 }
@@ -873,15 +873,12 @@ fn group<'p>(dag: &Obj<'p>, group: Obj<'p>) -> PyResult<Obj<'p>> {
     }
 }
 
-fn keys(mut g: Obj<'_>) -> PyResult<Obj<'_>> {
+fn keys(g: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = g.py();
     let keys =
         sym(py, "airflow.sdk.definitions.context", "KNOWN_CONTEXT_KEYS")?.call_method0("copy")?;
-    while !g.is_none() {
-        if g.is_instance(&sym(py, LOOP, "LoopTaskGroup")?)? {
-            return keys.call_method1("union", (("loop",),));
-        }
-        g = g.getattr("parent_group")?;
+    if groups::loop_id(g)?.is_some() {
+        return keys.call_method1("union", (("loop",),));
     }
     Ok(keys)
 }

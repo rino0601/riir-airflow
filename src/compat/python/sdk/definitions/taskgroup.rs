@@ -876,3 +876,81 @@ fn cycles(s: Obj<'_>, group_dict: Obj<'_>) -> PyResult<Vec<Vec<String>>> {
         })
         .collect()
 }
+
+// A loop can only have been created after its defining module was loaded.
+// Ordinary TaskFlow DAGs should never initialize the loop gate operator.
+pub(crate) fn loop_id(mut group: Obj<'_>) -> PyResult<Option<String>> {
+    let py = group.py();
+    let modules = py.import("sys")?.getattr("modules")?;
+    let Some(module) = modules
+        .cast::<PyDict>()?
+        .get_item("airflow.sdk.definitions._internal.loop")?
+    else {
+        return Ok(None);
+    };
+    let class = module.getattr("LoopTaskGroup")?;
+    while !group.is_none() {
+        if group.is_instance(&class)? {
+            return group.getattr("group_id")?.extract();
+        }
+        group = group.getattr("parent_group")?;
+    }
+    Ok(None)
+}
+
+pub(super) fn outside_loop(producer: &Obj<'_>, consumer: &Obj<'_>) -> PyResult<bool> {
+    let Some(id) = loop_id(producer.getattr("task_group")?)? else {
+        return Ok(false);
+    };
+    Ok(loop_id(consumer.getattr("task_group")?)?.as_ref() != Some(&id))
+}
+
+pub(crate) fn check_result(task: &Obj<'_>) -> PyResult<()> {
+    if let Some(id) = loop_id(task.getattr("task_group")?)? {
+        return Err(PyValueError::new_err(format!(
+            "Task {} in loop {id} cannot supply the DAG result",
+            task.getattr("task_id")?
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn check_expansions(dag: &Obj<'_>) -> PyResult<()> {
+    let check = |consumer: Obj<'_>, group: Obj<'_>| -> PyResult<()> {
+        let target = loop_id(group)?;
+        for producer in consumer
+            .call_method0("iter_mapped_dependencies")?
+            .try_iter()?
+        {
+            let producer = producer?;
+            if let Some(id) = loop_id(producer.getattr("task_group")?)?
+                && Some(&id) != target.as_ref()
+            {
+                return Err(PyValueError::new_err(format!(
+                    "Cannot expand over {} outside its loop {id}",
+                    producer.getattr("task_id")?
+                )));
+            }
+        }
+        Ok(())
+    };
+    for task in dag.getattr("tasks")?.try_iter()? {
+        let task = task?;
+        if task.getattr("is_mapped")?.is_truthy()? {
+            check(task.clone(), task.getattr("task_group")?)?;
+        }
+    }
+    let mapped = dag.py().import(MODULE_PATH)?.getattr("MappedTaskGroup")?;
+    for group in dag
+        .getattr("task_group")?
+        .call_method0("get_task_group_dict")?
+        .call_method0("values")?
+        .try_iter()?
+    {
+        let group = group?;
+        if group.is_instance(&mapped)? {
+            check(group.clone(), group)?;
+        }
+    }
+    Ok(())
+}

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 type Obj<'p> = Bound<'p, PyAny>;
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.dag";
 const PARAM: &str = "airflow.sdk.definitions.param";
-const LOOP: &str = "airflow.sdk.definitions._internal.loop";
+use crate::compat::python::sdk::definitions::taskgroup as groups;
 fn attr<'p>(py: Python<'p>, module: &str, name: &str) -> PyResult<Obj<'p>> {
     py.import(module)?.getattr(name)
 }
@@ -828,7 +828,7 @@ fn __attrs_post_init__(dag: Obj<'_>) -> PyResult<()> {
 fn validate(dag: Obj<'_>) -> PyResult<()> {
     dag.getattr("timetable")?.call_method0("validate")?;
     dag.call_method0("validate_setup_teardown")?;
-    attr(dag.py(), LOOP, "check_expansions_over_loop_tasks")?.call1((&dag,))?;
+    groups::check_expansions(&dag)?;
     owner_links(&dag.getattr("owner_links")?)
 }
 #[pyfunction]
@@ -971,7 +971,7 @@ fn add_result<'p>(_dag: Obj<'p>, xcom_arg: Obj<'p>) -> PyResult<Obj<'p>> {
         ));
     }
     let op = xcom_arg.getattr("operator")?;
-    attr(op.py(), LOOP, "check_dag_result_outside_loop")?.call1((&op,))?;
+    groups::check_result(&op)?;
     op.setattr("returns_dag_result", true)?;
     Ok(xcom_arg)
 }

@@ -68,6 +68,8 @@ pub(super) fn install(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("DEFAULT_POOL_SLOTS", 1)?;
     m.add("DEFAULT_PRIORITY_WEIGHT", 1)?;
     m.add("DEFAULT_EXECUTOR", py.None())?;
+    // Airflow 3.4.0 SDK task defaults are independent of the scheduler's
+    // ignore_first_depends_on_past_by_default setting.
     m.add("DEFAULT_IGNORE_FIRST_DEPENDS_ON_PAST", false)?;
     m.add("DEFAULT_WAIT_FOR_PAST_DEPENDS_BEFORE_SKIPPING", false)?;
     let ns = PyDict::new(py);

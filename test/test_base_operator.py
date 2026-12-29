@@ -14,6 +14,7 @@ def test_base_operator(tmp_path, mode):
         **os.environ,
         "AIRFLOW_HOME": str(tmp_path),
         "AIRFLOW__CORE__DEFAULT_TIMEZONE": "Asia/Seoul",
+        "AIRFLOW__SCHEDULER__IGNORE_FIRST_DEPENDS_ON_PAST_BY_DEFAULT": "True",
     }
     if mode in ("riir", "without-timezone"):
         # Remove one installed SDK module at a time.

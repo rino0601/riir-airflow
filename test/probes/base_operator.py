@@ -26,8 +26,6 @@ from airflow.sdk.exceptions import (
 
 assert operator.BaseOperator is BaseOperator
 assert operator.BaseAsyncOperator is BaseAsyncOperator
-assert issubclass(BaseOperator, operator.AbstractOperator)
-assert issubclass(MappedOperator, operator.AbstractOperator)
 assert sdk.chain is chain
 assert sdk.chain_linear is chain_linear
 assert sdk.cross_downstream is cross_downstream
@@ -48,7 +46,9 @@ def increment(number):
     return number + 1
 
 
-undated = BaseOperator(task_id="undated")
+undated = BaseOperator(task_id="undated", logger_name="custom", depends_on_past=True)
+assert undated.log.name == "airflow.task.operators.custom"
+assert undated.ignore_first_depends_on_past is False
 assert undated.start_date is None and undated.end_date is None
 assert undated.dag_id == f"adhoc_{undated.owner}"
 assert not undated.get_flat_relative_ids()

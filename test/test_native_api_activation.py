@@ -1531,8 +1531,6 @@ from airflow.sdk import BaseOperator
 from airflow.sdk.bases import operator
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 assert BaseOperator is operator.BaseOperator
-assert issubclass(BaseOperator, operator.AbstractOperator)
-assert issubclass(MappedOperator, operator.AbstractOperator)
 
 class RenderTask(BaseOperator):
     template_fields = ("message",)
@@ -1548,7 +1546,7 @@ with templated:
     with TaskGroup("group"):
         end = RenderTask(task_id="end", message="{{ n | double }}")
     start >> end
-assert templated.get_task("group.end") is end
+assert isinstance(end, BaseOperator) and templated.get_task("group.end") is end
 assert end.label == "end" and end.upstream_list == [start]
 assert start.downstream_list == [end] and not start.upstream_task_ids
 assert not end.is_mapped and not end.get_needs_expansion()

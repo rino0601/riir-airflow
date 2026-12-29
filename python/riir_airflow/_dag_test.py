@@ -122,7 +122,7 @@ def _create_run(dag, session, run_after, logical_date, run_conf, local_scan):
     serialized = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
     if local_scan is None:
         _sync_configured_bundle(dag, session)
-    elif not local_scan.get("stored"):
+    else:
         _sync_bundle("dags-folder", None, local_scan)
 
     now = timezone.utcnow()
@@ -268,18 +268,37 @@ def _run_test(
         local_scan = _lowlevel._prepare_local_bundle(
             str(database), _check_bundle_dag, dag.dag_id
         )
-        from airflow.utils.session import create_session
+        if local_scan and local_scan.get("stored"):
+            identity = _lowlevel._create_manual_run(
+                str(database),
+                dag,
+                local_scan["stored"],
+                run_after,
+                logical_date,
+                json.dumps(run_conf or {}, allow_nan=False),
+            )
+            run = None
+        else:
+            from airflow.utils.session import create_session
 
-        session = stack.enter_context(create_session(scoped=False))
-        run = _create_run(dag, session, run_after, logical_date, run_conf, local_scan)
-        identity = run.id
-        session.commit()
+            session = stack.enter_context(create_session(scoped=False))
+            run = _create_run(
+                dag, session, run_after, logical_date, run_conf, local_scan
+            )
+            identity = run.id
+            session.commit()
         if executor is not None:
             executor.start()
             stack.callback(executor.end)
         _lowlevel._run_test_tasks(
             str(database), identity, dag, executor, dispatch, _wait_for_worker, pattern
         )
+        if run is None:
+            from airflow.models.dagrun import DagRun
+            from airflow.utils.session import create_session
+
+            with create_session(scoped=False) as session:
+                return session.get(DagRun, identity)
         session.refresh(run)
         success = run.state == "success"
         callbacks = dag.on_success_callback if success else dag.on_failure_callback

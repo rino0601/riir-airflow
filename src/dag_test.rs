@@ -544,3 +544,81 @@ pub(crate) fn run_tasks<R: Runtime>(
         }
     }
 }
+
+pub(crate) struct ManualRun {
+    pub dag: String,
+    pub tasks: HashSet<String>,
+    pub hash: String,
+    pub start: String,
+    pub logical: Option<String>,
+    pub after: String,
+    pub suffix: String,
+    pub conf: String,
+    pub user: String,
+}
+
+impl ManualRun {
+    pub fn create(self, database: &str) -> Result<i64, Error> {
+        let mut db = open_database(database)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A concurrent parse may have superseded the snapshot since bundle sync.
+        let (version, data): (String,String) = tx.query_row(
+            "SELECT v.id,s.data FROM dag_version v JOIN serialized_dag s ON s.dag_version_id=v.id
+             WHERE v.dag_id=?1 AND v.version_number=(SELECT max(version_number) FROM dag_version WHERE dag_id=?1)
+             AND s.dag_hash=?2",params![self.dag,self.hash],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let run = if self.logical.is_some() {
+            // The FK cascade also removes the old working set. A later failure
+            // rolls back the replacement including all dependent rows.
+            tx.execute(
+                "DELETE FROM dag_run WHERE dag_id=? AND logical_date=?",
+                params![self.dag, self.logical],
+            )?;
+            format!("manual__{}", self.suffix)
+        } else {
+            format!("manual__{}_{}", self.suffix, uuid::Uuid::now_v7().simple())
+        };
+        tx.execute("INSERT INTO dag_run(dag_id,run_id,run_type,state,triggered_by,triggering_user_name,
+            logical_date,data_interval_start,data_interval_end,run_after,start_date,created_at,updated_at,
+            conf,created_dag_version_id,log_template_id)
+            VALUES(?1,?2,'manual','running','TEST','dag_test',?3,?3,?3,?4,?5,?5,?5,?6,?7,
+            (SELECT max(id) FROM log_template))",
+            params![self.dag,run,self.logical,self.after,self.start,self.conf,version])?;
+        let id = tx.last_insert_rowid();
+        let mut expected = self.tasks;
+        let mut tasks = tx.prepare(
+            "SELECT value->>'$.__var.task_id',value->'$.__var' FROM json_each(?,'$.dag.tasks')",
+        )?;
+        let mut insert=tx.prepare("INSERT INTO task_instance(id,dag_id,run_id,dag_version_id,task_id,
+            try_number,max_tries,working_set,hostname,unixname,queue,pool,pool_slots,priority_weight,
+            operator,custom_operator_name,is_stub,executor_config,task_display_name)
+            VALUES(?1,?2,?3,?4,?5,0,?6->>'$.retries',1,'',?7,?6->>'$.queue',?6->>'$.pool',
+            ?6->>'$.pool_slots',?6->>'$.priority_weight',?6->>'$.task_type',?6->>'$._operator_name',
+            0,?8,coalesce(?6->>'$.task_display_name',?5))")?;
+        for row in tasks.query_map([data], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })? {
+            let (task, fields) = row?;
+            if !expected.remove(&task) {
+                return Err(Error::Invalid("unexpected task in stored DAG"));
+            }
+            insert.execute(params![
+                uuid::Uuid::now_v7().simple().to_string(),
+                self.dag,
+                run,
+                version,
+                task,
+                fields,
+                self.user,
+                crate::scheduler::EMPTY_EXECUTOR_CONFIG
+            ])?;
+        }
+        if !expected.is_empty() {
+            return Err(Error::Invalid("missing task in stored DAG"));
+        }
+        drop(insert);
+        drop(tasks);
+        tx.commit()?;
+        Ok(id)
+    }
+}

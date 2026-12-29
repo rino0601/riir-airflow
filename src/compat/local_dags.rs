@@ -277,7 +277,9 @@ pub(crate) fn _prepare_local_bundle<'py>(
             errors: scan.as_any().get_item("errors")?.extract()?,
         };
         sync_local_bundle(database, &snapshots, &files)?;
-        scan.set_item("stored", true)?;
+        if let Some(snapshot) = snapshots.iter().find(|s| s.id == target) {
+            scan.set_item("stored", &snapshot.hash)?;
+        }
     } else {
         sync_local_bundle(database, &[], &Default::default())?;
     }

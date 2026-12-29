@@ -31,6 +31,10 @@ fn uuid7_hex() -> String {
 fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     crate::compat::datamodels::install(m)?;
     crate::compat::python::api_fastapi::auth::install(m)?;
+    m.add_function(wrap_pyfunction!(
+        crate::compat::python::sdk::definitions::dag::_create_manual_run,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(_run_test_tasks, m)?)?;
     m.add_function(wrap_pyfunction!(crate::compat::objects::_trigger_class, m)?)?;
     m.add_function(wrap_pyfunction!(_queue_inline_task, m)?)?;

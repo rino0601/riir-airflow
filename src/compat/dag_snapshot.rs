@@ -98,11 +98,20 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
     data.set_item("_needs_expansion", false)?;
     data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
     data.set_item("_operator_name", task.getattr("operator_name")?)?;
-    if task.hasattr("python_callable")? {
-        data.set_item(
-            "python_callable_name",
-            task.getattr("python_callable")?.getattr("__qualname__")?,
-        )?;
+    if active(task, &["python_callable"])? {
+        let mut callable = task.getattr("python_callable")?;
+        let partial = py.import("functools")?.getattr("partial")?;
+        while callable.is_instance(&partial)? && !callable.hasattr("__qualname__")? {
+            callable = callable.getattr("func")?;
+        }
+        let name = if callable.hasattr("__qualname__")? {
+            callable.getattr("__qualname__")?
+        } else if callable.hasattr("__name__")? {
+            callable.getattr("__name__")?
+        } else {
+            callable.get_type().getattr("__qualname__")?
+        };
+        data.set_item("python_callable_name", name)?;
     }
     data.update(fields(task, &["downstream_task_ids"])?.as_mapping())?;
     for field in task.getattr("template_fields")?.try_iter()? {

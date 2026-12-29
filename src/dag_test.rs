@@ -387,7 +387,7 @@ pub(crate) fn sync_local_bundle(
                 [bundle, path, trace],
             )?;
             tx.execute(
-                "UPDATE dag SET has_import_errors=1,is_stale=1 WHERE bundle_name=?1 AND relative_fileloc=?2",
+                "UPDATE dag SET has_import_errors=1 WHERE bundle_name=?1 AND relative_fileloc=?2",
                 [bundle, path],
             )?;
         }

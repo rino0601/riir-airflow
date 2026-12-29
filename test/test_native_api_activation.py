@@ -1538,6 +1538,26 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert target[4] != first[1][4]
         assert target[6] == "renamed"
         assert sibling[-1] == target[-1] == updated
+
+        broken.write_text(
+            'from airflow.sdk import DAG\nother = DAG("other", schedule=None)\n'
+        )
+        (folder / probe.name).write_text(
+            updated
+            + "\nfrom functools import partial\ndag.tasks[0].python_callable = partial(int, '42')\n"
+        )
+        parse()
+        assert db.execute(
+            """SELECT json_extract(data, '$.dag.tasks[0].__var.python_callable_name')
+               FROM serialized_dag WHERE dag_id='bundle_target'"""
+        ).fetchone() == ("int",)
+        broken.write_text(
+            'from airflow.sdk import DAG\nraise ValueError("invalid again")\n'
+        )
+        parse()
+        assert db.execute(
+            "SELECT has_import_errors, is_stale FROM dag WHERE dag_id='other'"
+        ).fetchone() == (1, 0)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

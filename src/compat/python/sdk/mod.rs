@@ -33,6 +33,10 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         "TriggerRule" | "WeightRule" => {
             return Ok(crate::compat::datamodels::class(py, name)?.unbind());
         }
+        "task" | "task_group" | "result" | "setup" | "teardown" => {
+            py.import(definitions::decorators::MODULE_PATH)?
+        }
+        "get_current_context" => py.import("airflow.sdk.definitions.context")?,
         "TaskGroup" => py.import(definitions::taskgroup::MODULE_PATH)?,
         "Asset" | "AssetAccessControl" => py.import("airflow.sdk.definitions.asset")?,
         "XComArg" => py.import("airflow.sdk.definitions.xcom_arg")?,

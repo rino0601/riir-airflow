@@ -217,6 +217,35 @@ with DAG("result_probe", schedule=None):
     assert output.task_id == "output"
     assert output.returns_dag_result
 
+
+def check_loop_boundaries():
+    with DAG("loop_check", schedule=None, auto_register=False) as loop_dag:
+
+        @task
+        def consume(*, loop):
+            return loop
+
+        @task_group
+        def body():
+            consume()
+
+        body.loop(max_iterations=2)
+        loop_dag.validate()
+        member = loop_dag.get_task("body.consume").output
+        with pytest.raises(ValueError):
+            loop_dag.add_result(member)
+
+        @task
+        def outside(x):
+            return x
+
+        outside.expand(x=member)
+        with pytest.raises(ValueError):
+            loop_dag.validate()
+
+
+check_loop_boundaries()
+
 assert decorator.TaskDecorator is TaskDecorator is sdk.TaskDecorator
 assert decorator.DecoratedOperator is sdk.DecoratedOperator
 assert decorator.DecoratedMappedOperator is sdk.DecoratedMappedOperator

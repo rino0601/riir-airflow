@@ -402,13 +402,7 @@ fn plain_resolve<'py>(
     let task_id = operator.getattr("task_id")?;
     let key = slf.getattr("key")?;
     if operator.getattr("is_mapped")?.is_truthy()?
-        || symbol(
-            py,
-            "airflow.sdk.definitions._internal.loop",
-            "is_loop_task_read_from_outside",
-        )?
-        .call1((&operator, ti.getattr("task")?))?
-        .is_truthy()?
+        || super::taskgroup::outside_loop(&operator, &ti.getattr("task")?)?
     {
         return lazy_sequence(slf, &ti);
     }

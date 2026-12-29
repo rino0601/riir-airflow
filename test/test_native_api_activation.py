@@ -1434,6 +1434,7 @@ print(json.dumps({
         "airflow.sdk.definitions.xcom_arg",
         "airflow.sdk.definitions.mappedoperator",
         "airflow.sdk.bases.operator",
+        "airflow.sdk.definitions.decorators",
     ],
 )
 def test_standalone_airflow_packages(tmp_path, provider, first_import):
@@ -1461,7 +1462,25 @@ def test_standalone_airflow_packages(tmp_path, provider, first_import):
     if provider:
         providers = tmp_path / "airflow" / "providers"
         providers.mkdir(parents=True)
-        (providers / "example.py").write_text("value = 42")
+        dist = tmp_path / "example-1.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text("Name: example\nVersion: 1\n")
+        (dist / "entry_points.txt").write_text(
+            "[apache_airflow_provider]\ninfo = airflow.providers.example:info\n"
+        )
+        (providers / "example.py").write_text("""
+def info():
+    return {
+        "name": "example", "package-name": "example", "description": "TaskFlow",
+        "task-decorators": [{"name": "python", "class-name": __name__ + ".python_task"}],
+    }
+
+def python_task(fn):
+    from airflow.sdk.bases.decorator import DecoratedOperator, task_decorator_factory
+    return task_decorator_factory(fn, decorated_operator_class=DecoratedOperator)
+""")
+        probe = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
+        (tmp_path / probe.name).write_bytes(probe.read_bytes())
     subprocess.run(
         [
             sys.executable,
@@ -1682,6 +1701,11 @@ elif sys.argv[3] == "airflow.sdk.bases.operator":
     assert first.BaseOperator is BaseOperator
 elif sys.argv[3] == "airflow.sdk.definitions.mappedoperator":
     assert first.MappedOperator is MappedOperator
+elif sys.argv[3] == "airflow.sdk.definitions.decorators":
+    from airflow.sdk.definitions.context import get_current_context
+    assert airflow.sdk.get_current_context is get_current_context
+    for name in ("task", "task_group", "result", "setup", "teardown"):
+        assert getattr(first, name) is getattr(airflow.sdk, name)
 else:
     assert first.DAG is DAG
 assert conf.get("core", "dags_folder") == os.path.join(sys.argv[1], "dags")
@@ -1707,8 +1731,26 @@ else:
     raise AssertionError("missing option accepted")
 assert TaskInstanceState.SUCCESS == "success"
 if sys.argv[2] == "True":
-    from airflow.providers.example import value
-    assert value == 42
+    from airflow.providers.example import python_task
+    assert airflow.sdk.task.python is python_task
+    os.environ["DAG_TEST_NATIVE"] = "True"
+    os.environ["AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"] = "0"
+    probe = importers.FilesystemDagDefinition(bundle.path / "bundle_test_probe.py")
+    parsed = importer.import_definition(probe, bundle)
+    assert parsed.success, parsed.errors
+    dags = {d.dag_id: d for d in parsed.dags}
+    assert set(dags) == {"bundle_target", "bundle_sibling"}
+    target = dags["bundle_target"]
+    target.validate()
+    assert set(target.task_ids) == {"run"}
+    assert target.get_task("run").python_callable() == 42
+else:
+    try:
+        airflow.sdk.task.python
+    except AttributeError:
+        pass
+    else:
+        raise AssertionError("unexpected Python task provider")
 """,
             str(tmp_path),
             str(provider),

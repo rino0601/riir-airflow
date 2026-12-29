@@ -47,22 +47,9 @@ RIIR Python 진입점 → 공개 API 치환 초기화 → DAG / Provider / Plugi
                                                └─ 미포팅 API → Apache Airflow
 ```
 
-치환 단위는 모듈 전체다. Rust가 만든 PyO3 모듈 객체를 원래 Airflow 경로의 `sys.modules`와 부모 패키지 속성에 등록한다. `airflow.sdk` 같은 lazy 진입점에 캐시된 심볼은 제거해 치환된 모듈에서 다시 가져오게 한다.
+Rust는 모듈 객체를 만들고 선언된 초기화 의존성을 위상 정렬한다. 부트스트랩은 준비된 모듈을 원래 경로의 `sys.modules`와 RIIR 부모 패키지에 연결한 뒤 그 순서로 한 번씩 초기화한다. 외부 패키지의 초기화 코드에서 Plugin을 불러올 수 있으므로 설치된 Airflow 부모 패키지는 준비된 모듈을 사용할 수 있게 된 뒤 불러온다.
 
-```python
-import importlib
-import sys
-
-from riir_airflow import _lowlevel
-
-for path, module in _lowlevel.airflow_module_replacements().items():
-    parent_name, name = path.rsplit(".", 1)
-    parent = importlib.import_module(parent_name)
-    sys.modules[path] = module
-    setattr(parent, name, module)
-```
-
-실제 등록은 위 순서와 캐시 정리를 함께 처리하는 `activate()`가 담당한다. 같은 공개 심볼을 여러 경로에서 제공하면 동일한 객체를 연결한다. 미포팅 모듈은 upstream 구현을 그대로 사용한다. `airflow` 루트 패키지를 일괄 덮어쓰거나 Mock으로 기능을 대신하지 않는다. 일반 Apache Airflow 실행에는 영향을 주지 않으며 별도 호환 모드를 만들지 않는다.
+미포팅 모듈에 직접 또는 간접적으로 의존하는 모듈은 기존 import 절차에서 초기화한다. Airflow 설치본이 없을 때도 외부 Provider를 찾을 수 있도록 패키지 탐색 경로를 유지한다.
 
 기존 DAG와 Provider는 RIIR이 활성화된 뒤에 불러온다. 같은 Python 프로세스에서 Apache Airflow와 RIIR을 함께 사용하는 방식은 지원하지 않는다. 두 구현 간에 클래스 객체의 동일성, 컨텍스트 공유, 상호 운용성을 보장하지 않으므로 차분 테스트는 각 구현을 별도 프로세스에서 실행해 결과를 비교한다.
 

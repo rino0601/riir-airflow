@@ -12,10 +12,6 @@ pub(super) fn register(modules: &Bound<'_, PyDict>) -> PyResult<()> {
     ] {
         let module = PyModule::new(modules.py(), path)?;
         module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
-        module.add_function(wrap_pyfunction!(
-            discover_all_providers_from_packages,
-            &module
-        )?)?;
         modules.set_item(path, module)?;
     }
     Ok(())
@@ -23,6 +19,10 @@ pub(super) fn register(modules: &Bound<'_, PyDict>) -> PyResult<()> {
 
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(
+        discover_all_providers_from_packages,
+        module
+    )?)?;
     // Each manager needs the types and cache decorator from its own package.
     let child = module
         .py()

@@ -115,15 +115,22 @@ fn exit(slf: Obj<'_>, exc_type: Obj<'_>, exc_val: Obj<'_>, exc_tb: Obj<'_>) -> P
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, MODULE_PATH)?;
-    m.add_function(wrap_pyfunction!(setup_task, &m)?)?;
-    m.add_function(wrap_pyfunction!(teardown_task, &m)?)?;
+    m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
+    Ok(m)
+}
+
+#[pyfunction]
+fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    m.add_function(wrap_pyfunction!(setup_task, m)?)?;
+    m.add_function(wrap_pyfunction!(teardown_task, m)?)?;
     let ns = PyDict::new(py);
     ns.set_item("__module__", MODULE_PATH)?;
     let method = py.import("functools")?.getattr("partialmethod")?;
     for (name, function) in [
-        ("__init__", wrap_pyfunction!(init, &m)?),
-        ("__enter__", wrap_pyfunction!(enter, &m)?),
-        ("__exit__", wrap_pyfunction!(exit, &m)?),
+        ("__init__", wrap_pyfunction!(init, m)?),
+        ("__enter__", wrap_pyfunction!(enter, m)?),
+        ("__exit__", wrap_pyfunction!(exit, m)?),
     ] {
         ns.set_item(name, method.call1((function,))?)?;
     }
@@ -132,5 +139,5 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         .call_method1("type", ("ContextWrapper", (py.get_type::<PyList>(),), ns))?;
     m.add("ContextWrapper", &wrapper)?;
     m.add("context_wrapper", wrapper)?;
-    Ok(m)
+    Ok(())
 }

@@ -97,13 +97,20 @@ fn get_listener_manager<'py>(module: &Bound<'py, PyModule>) -> PyResult<Bound<'p
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
     module.add_class::<ListenerManager>()?;
-    let factory = wrap_pyfunction!(get_listener_manager, &module)?;
+    let factory = wrap_pyfunction!(get_listener_manager, module)?;
     let cached = py
         .import("functools")?
         .getattr("cache")?
         .call1((factory,))?;
     module.add("get_listener_manager", cached)?;
     module.add("__all__", vec!["get_listener_manager", "ListenerManager"])?;
-    Ok(module)
+    Ok(())
 }

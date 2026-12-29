@@ -12,18 +12,18 @@ type Dict<'p> = Bound<'p, PyDict>;
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, MODULE_PATH)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
-    m.add_function(wrap_pyfunction!(chain, &m)?)?;
-    m.add_function(wrap_pyfunction!(chain_linear, &m)?)?;
-    m.add_function(wrap_pyfunction!(cross_downstream, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_merged_defaults, &m)?)?;
-    m.add_function(wrap_pyfunction!(parse_retries, &m)?)?;
-    m.add_function(wrap_pyfunction!(coerce_timedelta, &m)?)?;
-    m.add_function(wrap_pyfunction!(coerce_resources, &m)?)?;
     Ok(m)
 }
 
 #[pyfunction]
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chain, m)?)?;
+    m.add_function(wrap_pyfunction!(chain_linear, m)?)?;
+    m.add_function(wrap_pyfunction!(cross_downstream, m)?)?;
+    m.add_function(wrap_pyfunction!(get_merged_defaults, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_retries, m)?)?;
+    m.add_function(wrap_pyfunction!(coerce_timedelta, m)?)?;
+    m.add_function(wrap_pyfunction!(coerce_resources, m)?)?;
     let py = m.py();
     let shared = py.import("airflow.sdk.definitions._internal.abstractoperator")?;
     register_default(m)?;

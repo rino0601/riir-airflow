@@ -72,6 +72,11 @@ fn serialized_fields(cls: Obj<'_>) -> PyResult<Obj<'_>> {
 #[pyfunction]
 fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    m.add_function(wrap_pyfunction!(validate_mapping_kwargs, m)?)?;
+    m.add_function(wrap_pyfunction!(is_mappable_value, m)?)?;
+    m.add_function(wrap_pyfunction!(_is_container, m)?)?;
+    m.add_function(wrap_pyfunction!(ensure_xcomarg_return_value, m)?)?;
+    m.add_function(wrap_pyfunction!(prevent_duplicates, m)?)?;
     let attrs = py.import("attrs")?;
     let method = sym(py, "functools", "partialmethod")?;
     let class = sym(py, "builtins", "type")?;
@@ -202,11 +207,6 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         .get_or_try_init(py, || -> PyResult<_> {
             let m = PyModule::new(py, MODULE_PATH)?;
             m.add("_riir_exec_module", wrap_pyfunction!(initialize, &m)?)?;
-            m.add_function(wrap_pyfunction!(validate_mapping_kwargs, &m)?)?;
-            m.add_function(wrap_pyfunction!(is_mappable_value, &m)?)?;
-            m.add_function(wrap_pyfunction!(_is_container, &m)?)?;
-            m.add_function(wrap_pyfunction!(ensure_xcomarg_return_value, &m)?)?;
-            m.add_function(wrap_pyfunction!(prevent_duplicates, &m)?)?;
             Ok(m.unbind())
         })?
         .bind(py)

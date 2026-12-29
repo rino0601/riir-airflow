@@ -17,28 +17,34 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
     global _active
     if _active:
         return
-    modules = (
-        _lowlevel.airflow_module_replacements()
-        if replacements is None
-        else replacements
-    )
-    # Airflow can load plugins from its package initializer. Make the
-    # replacements available to those imports before importing any parent.
+    if replacements is None:
+        modules, ready = _lowlevel.airflow_module_replacements()
+    else:
+        modules, ready = replacements, []
     loader = _ReplacementLoader(modules)
     sys.meta_path.insert(0, loader)
-    if "airflow" in modules:
-        # Keep native children lazy. Some still need unported Airflow siblings.
-        try:
-            importlib.import_module("airflow")
-        except BaseException:
-            sys.meta_path.remove(loader)
-            raise
-        _active = True
-        return
     try:
-        for path in sorted(modules, key=lambda name: (name.count("."), name)):
-            _install(path, modules[path], loader)
-    finally:
+        loader.register(ready)
+        for name in ready:
+            loader.exec_module(modules[name])
+        if "airflow" not in modules:
+            # Stock parents can load plugins during import. They must see
+            # initialized replacements, including the native package children.
+            for name in ready:
+                parent_name, _, child = name.rpartition(".")
+                if parent_name not in modules:
+                    setattr(_parent(name), child, modules[name])
+            for name in sorted(
+                modules.keys() - set(ready), key=lambda n: (n.count("."), n)
+            ):
+                _install(name, modules[name], loader)
+    except BaseException:
+        sys.meta_path.remove(loader)
+        for name in ready:
+            if sys.modules.get(name) is modules[name]:
+                del sys.modules[name]
+        raise
+    if "airflow" not in modules:
         sys.meta_path.remove(loader)
     _active = True
 
@@ -52,6 +58,19 @@ class _ReplacementLoader:
                 while "." in name:
                     name = name.rpartition(".")[0]
                     self.packages.add(name)
+
+    def register(self, ready: list[str]) -> None:
+        # module_from_spec sets import metadata without executing the module.
+        for name in sorted(ready, key=lambda n: (n.count("."), n)):
+            parent_name, _, child = name.rpartition(".")
+            package = self.modules.get(parent_name)
+            if parent_name and package is None and "airflow" in self.modules:
+                package = _parent(name)
+            spec = self.find_spec(name, [])
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[name] = module
+            if package is not None:
+                setattr(package, child, module)
 
     def find_spec(self, fullname, path=None, target=None):
         if fullname in self.packages:
@@ -79,11 +98,16 @@ class _ReplacementLoader:
             del module._riir_exec_module
 
 
-def _install(path: str, module: ModuleType, loader: _ReplacementLoader) -> None:
+def _parent(path: str) -> ModuleType:
     parent_name, _, name = path.rpartition(".")
     if not parent_name or not name:
         raise ValueError(f"not a nested Airflow module path: {path}")
-    parent = importlib.import_module(parent_name)
+    return importlib.import_module(parent_name)
+
+
+def _install(path: str, module: ModuleType, loader: _ReplacementLoader) -> None:
+    parent = _parent(path)
+    name = path.rpartition(".")[2]
     original = sys.modules.get(path)
     # The parent may have imported this child and then exported a callable
     # under the same name. Preserve the completed package initialization.

@@ -289,6 +289,20 @@ fn class<'p>(name: &str, base: Obj<'p>, ns: Dict<'p>) -> PyResult<Obj<'p>> {
 #[pyfunction]
 fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    macro_rules! exports {
+                ($($f:ident),*) => {
+                    $(m.add_function(wrap_pyfunction!($f, m)?)?;)*
+                };
+            }
+    exports!(
+        get_unique_task_id,
+        unwrap_partial,
+        unwrap_callable,
+        is_async_callable,
+        determine_kwargs,
+        task_decorator_factory,
+        is_decorated_task
+    );
     let attr = py.import("attr")?;
     let method = sym(py, "functools", "partialmethod")?;
     let property = sym(py, "builtins", "property")?;
@@ -505,20 +519,6 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         .get_or_try_init(py, || -> PyResult<_> {
             let m = PyModule::new(py, MODULE_PATH)?;
             m.add("_riir_exec_module", wrap_pyfunction!(initialize, &m)?)?;
-            macro_rules! exports {
-                ($($f:ident),*) => {
-                    $(m.add_function(wrap_pyfunction!($f, &m)?)?;)*
-                };
-            }
-            exports!(
-                get_unique_task_id,
-                unwrap_partial,
-                unwrap_callable,
-                is_async_callable,
-                determine_kwargs,
-                task_decorator_factory,
-                is_decorated_task
-            );
             Ok(m.unbind())
         })?
         .bind(py)

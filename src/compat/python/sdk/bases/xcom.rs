@@ -1142,6 +1142,13 @@ fn base_xcom_class<'py>(
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
 
     for name in ["asyncio", "collections", "contextvars", "hashlib", "attrs"] {
         module.setattr(name, py.import(name)?)?;
@@ -1164,13 +1171,13 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let wrapper = namedtuple.call1((XCOM_VALUE_WRAPPER, "value"))?;
     wrapper.setattr("__module__", MODULE_PATH)?;
     module.setattr(XCOM_VALUE_WRAPPER, wrapper)?;
-    module.setattr("XComCoordinate", coordinate_class(py, &module)?)?;
+    module.setattr("XComCoordinate", coordinate_class(py, module)?)?;
 
     module.setattr("_MAX_QUOTED_KEY_LENGTH", MAX_QUOTED_KEY_LENGTH)?;
     module.setattr("_MIN_READABLE_BYTES", MIN_READABLE_BYTES)?;
     module.setattr(
         "_build_object_name",
-        wrap_pyfunction!(build_object_name, &module)?,
+        wrap_pyfunction!(build_object_name, module)?,
     )?;
     let ti_key = [
         ("dag_id", "str"),
@@ -1202,28 +1209,28 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         "TIKeyProtocol",
         protocol(py, "TIKeyProtocol", &typing, &ti_key)?,
     )?;
-    module.setattr("BaseXCom", base_xcom_class(py, &module)?)?;
+    module.setattr("BaseXCom", base_xcom_class(py, module)?)?;
     module.setattr(
         "_is_preferred_over",
-        wrap_pyfunction!(is_preferred_over_py, &module)?,
+        wrap_pyfunction!(is_preferred_over_py, module)?,
     )?;
     module.setattr(
         "_is_legacy_xcom_backend",
-        wrap_pyfunction!(is_legacy_xcom_backend, &module)?,
+        wrap_pyfunction!(is_legacy_xcom_backend, module)?,
     )?;
     module.setattr(
         "_public_map_index",
-        wrap_pyfunction!(public_map_index_py, &module)?,
+        wrap_pyfunction!(public_map_index_py, module)?,
     )?;
     module.setattr(
         "_own_coordinate",
-        wrap_pyfunction!(own_coordinate_py, &module)?,
+        wrap_pyfunction!(own_coordinate_py, module)?,
     )?;
     module.setattr(
         "_find_own_coordinate",
-        wrap_pyfunction!(find_own_coordinate, &module)?,
+        wrap_pyfunction!(find_own_coordinate, module)?,
     )?;
-    Ok(module)
+    Ok(())
 }
 
 pub fn module<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {

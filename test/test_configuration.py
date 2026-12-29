@@ -295,7 +295,7 @@ sys.path[sys.path.index(sys.argv[1])] = sys.argv[2]
 from riir_airflow import _bootstrap, _lowlevel
 
 # Logging and Task SDK startup have separate dependencies on templates.
-modules = _lowlevel.airflow_module_replacements()
+modules, _ = _lowlevel.airflow_module_replacements()
 _bootstrap.activate({name: modules[name] for name in (
     "airflow.configuration", "airflow.exceptions"
 )})

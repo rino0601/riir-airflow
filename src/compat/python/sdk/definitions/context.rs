@@ -225,6 +225,13 @@ fn render_template_to_string<'py>(
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
     let context = create_context_class(py)?;
     let known_keys = py
         .import("builtins")?
@@ -234,31 +241,31 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 
     module.add("Context", context)?;
     module.add("KNOWN_CONTEXT_KEYS", known_keys)?;
-    module.add("context_merge", wrap_pyfunction!(context_merge, &module)?)?;
+    module.add("context_merge", wrap_pyfunction!(context_merge, module)?)?;
     module.add(
         "get_current_context",
-        wrap_pyfunction!(get_current_context, &module)?,
+        wrap_pyfunction!(get_current_context, module)?,
     )?;
     module.add("AirflowParsingContext", create_parsing_context_class(py)?)?;
     module.add(DAG_ID_ENV, DAG_ID_ENV)?;
     module.add(TASK_ID_ENV, TASK_ID_ENV)?;
     module.add(
         "get_parsing_context",
-        wrap_pyfunction!(get_parsing_context, &module)?,
+        wrap_pyfunction!(get_parsing_context, module)?,
     )?;
     module.add(
         "render_template",
-        wrap_pyfunction!(render_template, &module)?,
+        wrap_pyfunction!(render_template, module)?,
     )?;
     module.add(
         "render_template_as_native",
-        wrap_pyfunction!(render_template_as_native, &module)?,
+        wrap_pyfunction!(render_template_as_native, module)?,
     )?;
     module.add(
         "render_template_to_string",
-        wrap_pyfunction!(render_template_to_string, &module)?,
+        wrap_pyfunction!(render_template_to_string, module)?,
     )?;
-    Ok(module)
+    Ok(())
 }
 
 pub fn module<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {

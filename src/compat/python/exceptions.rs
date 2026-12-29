@@ -346,6 +346,16 @@ fn warning_fields(namespace: &Bound<'_, PyDict>, field: &str) -> PyResult<()> {
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
+    module.add(
+        "AirflowConfigException",
+        PyErr::new_type(
+            py,
+            c"airflow.exceptions.AirflowConfigException",
+            Some(c"Raise when there is a configuration problem."),
+            None,
+            None,
+        )?,
+    )?;
     module.add("__doc__", "Exceptions used by Airflow.")?;
     let sdk = py.import("airflow.sdk.exceptions")?;
     for name in [
@@ -612,16 +622,6 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(MODULE
         .get_or_try_init(py, || {
             let module = PyModule::new(py, MODULE_PATH)?;
-            module.add(
-                "AirflowConfigException",
-                PyErr::new_type(
-                    py,
-                    c"airflow.exceptions.AirflowConfigException",
-                    Some(c"Raise when there is a configuration problem."),
-                    None,
-                    None,
-                )?,
-            )?;
             module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
             Ok::<_, PyErr>(module.unbind())
         })?

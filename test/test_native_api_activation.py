@@ -1292,12 +1292,10 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
-from riir_airflow import _lowlevel
 from riir_airflow._bootstrap import activate
 
 path = "airflow.executors.base_executor"
-replacements = _lowlevel.airflow_module_replacements()
-activate(replacements)
+activate()
 
 from airflow.executors import base_executor
 from airflow.executors.base_executor import BaseExecutor, ExecutorLoader
@@ -1397,7 +1395,7 @@ assert legacy.slots_available == 1
 assert legacy.get_event_buffer(["first"]) == {low.key: (TaskInstanceState.FAILED, "finished at adoption")}
 
 print(json.dumps({
-    "module": base_executor is replacements[path] is sys.modules[path],
+    "module": base_executor is sys.modules[path] and BaseExecutor.__module__ == path,
     "class": BaseExecutor is base_executor.BaseExecutor,
     "loader": ExecutorLoader is DefiningExecutorLoader,
     "providers": issubclass(LocalExecutor, BaseExecutor),

@@ -428,6 +428,39 @@ fn workload(db: &Connection, id: &str) -> rusqlite::Result<(String, String, Stri
     )
 }
 
+// A worker exit alone cannot establish success. Preserve committed outcomes,
+// including when the process exited abnormally after committing.
+fn finish_worker(db: &Connection, id: &str) -> Result<(), Error> {
+    db.execute("UPDATE task_instance SET state='failed',end_date=CURRENT_TIMESTAMP,
+        updated_at=CURRENT_TIMESTAMP WHERE id=? AND working_set IS TRUE AND state IN ('queued','running')",
+        [id])?;
+    Ok(())
+}
+
+pub(crate) fn local_workload(database: &str, id: &str) -> Result<(String, String, String), Error> {
+    Ok(workload(&open_database(database)?, id)?)
+}
+
+pub(crate) fn run_worker(
+    database: &str,
+    run: i64,
+    id: &str,
+    python: &std::path::Path,
+) -> Result<(), Error> {
+    let status = std::process::Command::new(python)
+        .args([
+            "-m",
+            "riir_airflow._task_worker",
+            database,
+            &run.to_string(),
+            id,
+        ])
+        .status();
+    finish_worker(&open_database(database)?, id)?;
+    status.map_err(|e| Error::Unsupported(format!("Cannot launch task worker: {e}")))?;
+    Ok(())
+}
+
 pub(crate) fn run_tasks<R: Runtime>(
     database: &str,
     run: i64,
@@ -525,11 +558,7 @@ pub(crate) fn run_tasks<R: Runtime>(
             let mut finished = false;
             for id in runtime.heartbeat()? {
                 if pending.remove(&id) {
-                    // A successful worker exit alone cannot establish task success.
-                    // Preserve the terminal result committed through the execution API.
-                    db.execute("UPDATE task_instance SET state='failed',end_date=CURRENT_TIMESTAMP,
-                updated_at=CURRENT_TIMESTAMP WHERE id=? AND working_set IS TRUE AND state IN ('queued','running')",
-                [id]).map_err(Error::Sql)?;
+                    finish_worker(&db, &id)?;
                     finished = true;
                 }
             }

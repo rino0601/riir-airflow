@@ -2017,3 +2017,49 @@ else:
         check=True,
         timeout=30,
     )
+
+
+def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    python, _, env = compat_runtime
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+        DAG_TEST_NATIVE="True",
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    _install_task_provider(tmp_path)
+    source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    probe = tmp_path / source.name
+    script = source.read_text().replace(
+        "dag.test(**options)", "dag.test(use_executor=True, **options)"
+    )
+    with closing(sqlite3.connect(database)) as db:
+        for body, state in [
+            ("return os.getpid()", "success"),
+            ('raise ValueError("task failed")', "failed"),
+            ("os._exit(0)", "failed"),
+        ]:
+            code = script.replace("return 42", body).replace(
+                'state == "success"', f'state == "{state}"'
+            )
+            probe.write_text(code)
+            (folder / probe.name).write_text(code)
+            with subprocess.Popen([python, probe], env=env, cwd=tmp_path) as parent:
+                assert parent.wait(timeout=60) == 0
+            task, run, pid, value = db.execute("""
+                SELECT t.state, r.state, t.pid, x.value
+                FROM task_instance t JOIN dag_run r USING(dag_id, run_id)
+                LEFT JOIN xcom_v2 x ON x.task_instance_id=t.id AND x.key='return_value'
+                ORDER BY r.id DESC LIMIT 1""").fetchone()
+            assert task == run == state
+            assert pid and pid != parent.pid
+            assert value == (pid if state == "success" else None)
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()

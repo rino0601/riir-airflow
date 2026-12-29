@@ -386,11 +386,11 @@ pub(crate) fn sync_local_bundle(
                  VALUES(CURRENT_TIMESTAMP,?1,?2,?2,?3)",
                 [bundle, path, trace],
             )?;
-            tx.execute(
-                "UPDATE dag SET has_import_errors=1 WHERE bundle_name=?1 AND relative_fileloc=?2",
-                [bundle, path],
-            )?;
         }
+        tx.execute(
+            "UPDATE dag SET has_import_errors=?3 WHERE bundle_name=?1 AND relative_fileloc=?2",
+            params![bundle, path, files.errors.contains_key(file)],
+        )?;
     }
     tx.commit()?;
     Ok(())

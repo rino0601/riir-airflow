@@ -1558,6 +1558,12 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert db.execute(
             "SELECT has_import_errors, is_stale FROM dag WHERE dag_id='other'"
         ).fetchone() == (1, 0)
+        broken.write_text("from airflow.sdk import DAG\n")
+        parse()
+        assert db.execute(
+            "SELECT has_import_errors FROM dag WHERE dag_id='other'"
+        ).fetchone() == (0,)
+        assert not db.execute("SELECT 1 FROM import_error").fetchall()
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

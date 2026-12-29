@@ -127,8 +127,10 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         builtins.call_method1("classmethod", (wrap_pyfunction!(create_root, m)?,))?,
     )?;
     crate::compat::dag_node::bind(m, &ns)?;
-    let class =
-        builtins.call_method1("type", ("TaskGroup", pyo3::types::PyTuple::empty(py), ns))?;
+    let dependency = py
+        .import(super::param::MODULE_PATH)?
+        .getattr("DependencyMixin")?;
+    let class = builtins.call_method1("type", ("TaskGroup", (dependency,), ns))?;
     let opts = [("repr", false), ("auto_attribs", false)].into_py_dict(py)?;
     let group = attrs.call_method("define", (class,), Some(&opts))?;
     m.add("TaskGroup", &group)?;

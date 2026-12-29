@@ -112,7 +112,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "BaseXCom",
         py.import("airflow.sdk.bases.xcom")?.getattr("BaseXCom")?,
     )?;
-    let internal_types = py.import("airflow.sdk.definitions._internal.types")?;
+    let internal_types = py.import("airflow.sdk.definitions.param")?;
     for name in ["NOTSET", "ArgNotSet"] {
         module.add(name, internal_types.getattr(name)?)?;
     }

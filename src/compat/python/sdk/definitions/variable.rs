@@ -410,7 +410,7 @@ impl Keys {
 }
 
 fn notset(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    py.import("airflow.sdk.definitions._internal.types")?
+    py.import("airflow.sdk.definitions.param")?
         .getattr("NOTSET")
 }
 

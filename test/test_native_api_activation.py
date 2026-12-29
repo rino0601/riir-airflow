@@ -1427,7 +1427,12 @@ print(json.dumps({
 
 @pytest.mark.parametrize("provider", [False, True])
 @pytest.mark.parametrize(
-    "first_import", ["airflow.sdk.definitions.dag", "airflow.sdk.configuration"]
+    "first_import",
+    [
+        "airflow.sdk.definitions.dag",
+        "airflow.sdk.configuration",
+        "airflow.sdk.definitions.xcom_arg",
+    ],
 )
 def test_standalone_airflow_packages(tmp_path, provider, first_import):
     import importlib.util
@@ -1531,6 +1536,24 @@ assert type(dag.params) is ParamsDict and dag.params["count"] == 2
 assert dag.param("fallback", 3).resolve({}) == 3
 with dag as entered:
     assert entered is dag
+    from airflow.sdk import XComArg
+    from airflow.sdk.definitions import xcom_arg, edges
+    from airflow.sdk.types import NOTSET, ArgNotSet
+    assert XComArg is xcom_arg.XComArg
+    assert Param().value is NOTSET is xcom_arg.NOTSET
+    assert isinstance(NOTSET, ArgNotSet)
+    assert isinstance(dag.param("count"), xcom_arg.ResolveMixin)
+    assert isinstance(edges.EdgeModifier(), xcom_arg.DependencyMixin)
+    left, center, right = (TaskGroup(name) for name in ("left", "center", "right"))
+    assert isinstance(center, xcom_arg.DependencyMixin)
+    output = XComArg(center)
+    assert output.zip(output).fillvalue is NOTSET
+    assert output.zip(output, fillvalue=None).fillvalue is None
+    assert list(XComArg.iter_xcom_references({"nested": [1, output["key"]]})) == [(center, "key")]
+    assert ([left] >> output) is output
+    assert (output >> right) is right
+    assert center.upstream_group_ids == {"left"}
+    assert center.downstream_group_ids == {"right"}
     try:
         with DAG("inner", schedule=BaseTimetable()) as inner:
             assert TaskGroup("inside").dag is inner
@@ -1615,6 +1638,8 @@ assert sdk.conf is conf
 assert first is import_module(sys.argv[3])
 if sys.argv[3] == "airflow.sdk.configuration":
     assert first.conf is conf
+elif sys.argv[3] == "airflow.sdk.definitions.xcom_arg":
+    assert first.XComArg is XComArg
 else:
     assert first.DAG is DAG
 assert conf.get("core", "dags_folder") == os.path.join(sys.argv[1], "dags")

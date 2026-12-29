@@ -772,11 +772,7 @@ fn mapped<'p>(s: &Obj<'p>, opts: Dict<'p>, input: Obj<'p>, strict: bool) -> PyRe
         ("resources", "coerce_resources"),
     ] {
         if let Some(v) = partial.get_item(k)?
-            && !v.is(&sym(
-                py,
-                "airflow.sdk.definitions._internal.types",
-                "NOTSET",
-            )?)
+            && !v.is(&sym(py, "airflow.sdk.definitions.param", "NOTSET")?)
         {
             partial.set_item(k, sym(py, OP, convert)?.call1((v,))?)?;
         }

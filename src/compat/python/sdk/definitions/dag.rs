@@ -1486,7 +1486,7 @@ fn mapping_input(value: &Obj<'_>) -> PyResult<Input> {
             return Ok(Input::Concat(inputs));
         }
         let shortest = value.getattr("fillvalue")?.is(py
-            .import("airflow.sdk.definitions._internal.types")?
+            .import("airflow.sdk.definitions.param")?
             .getattr("NOTSET")?);
 
         return Ok(Input::Zip { inputs, shortest });

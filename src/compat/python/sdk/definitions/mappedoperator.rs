@@ -370,11 +370,7 @@ fn validate_mapping_kwargs(op: Obj<'_>, func: &str, value: Dict<'_>) -> PyResult
             if let Some(v) = unknown.get_item(&name)? {
                 unknown.del_item(&name)?;
                 if func == "expand"
-                    && !v.is(&sym(
-                        py,
-                        "airflow.sdk.definitions._internal.types",
-                        "NOTSET",
-                    )?)
+                    && !v.is(&sym(py, "airflow.sdk.definitions.param", "NOTSET")?)
                     && !input.call_method1("is_mappable", (&v,))?.is_truthy()?
                 {
                     return Err(PyValueError::new_err(format!(

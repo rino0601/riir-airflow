@@ -144,7 +144,7 @@ fn register<'p>(task: Obj<'p>, dag: Obj<'p>) -> PyResult<Obj<'p>> {
 fn dependencies(task: Obj<'_>) -> PyResult<()> {
     let unset = task
         .py()
-        .import("airflow.sdk.definitions._internal.types")?
+        .import("airflow.sdk.definitions.param")?
         .getattr("NOTSET")?;
     for field in task.getattr("template_fields")?.try_iter()? {
         let field = field?;

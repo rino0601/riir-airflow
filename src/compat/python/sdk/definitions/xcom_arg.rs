@@ -8,8 +8,6 @@ use pyo3::types::{PyDict, PyList, PyMapping, PySet, PyString, PyTuple};
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.xcom_arg";
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
-const MIXINS: &str = "airflow.sdk.definitions._internal.mixins";
-const TYPES: &str = "airflow.sdk.definitions._internal.types";
 const RETURN_KEY: &str = "return_value";
 
 fn symbol<'py>(py: Python<'py>, module: &str, name: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -21,11 +19,11 @@ fn local<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
 }
 
 fn notset(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    symbol(py, TYPES, "NOTSET")
+    symbol(py, super::param::MODULE_PATH, "NOTSET")
 }
 
 fn is_set(value: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(!value.is_instance(&symbol(value.py(), TYPES, "ArgNotSet")?)?)
+    Ok(!value.is_instance(&symbol(value.py(), super::param::MODULE_PATH, "ArgNotSet")?)?)
 }
 
 fn attr_or_none<'py>(obj: &Bound<'py, PyAny>, name: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -67,7 +65,7 @@ fn chain<'py>(items: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 #[pyfunction(name = "iter_xcom_references")]
 fn iter_xcom_references<'py>(arg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = arg.py();
-    if arg.is_instance(&symbol(py, MIXINS, "ResolveMixin")?)? {
+    if arg.is_instance(&local(py, "ResolveMixin")?)? {
         return Ok(arg.call_method0("iter_references")?.try_iter()?.into_any());
     }
     let children = if arg.is_instance_of::<PyTuple>()
@@ -77,11 +75,14 @@ fn iter_xcom_references<'py>(arg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyA
         arg.clone()
     } else if arg.is_instance_of::<PyDict>() {
         arg.call_method0("values")?
-    } else if arg.is_instance(&symbol(
-        py,
-        "airflow.sdk.definitions._internal.abstractoperator",
-        "AbstractOperator",
-    )?)? {
+    } else if arg.is_instance(&local(py, "DependencyMixin")?)?
+        && arg.hasattr("template_fields")?
+        && arg.is_instance(&symbol(
+            py,
+            "airflow.sdk.definitions._internal.abstractoperator",
+            "AbstractOperator",
+        )?)?
+    {
         let lookup =
             symbol(py, "functools", "partial")?.call1((symbol(py, "builtins", "getattr")?, arg))?;
         symbol(py, "builtins", "map")?.call1((lookup, arg.getattr("template_fields")?))?
@@ -345,7 +346,7 @@ fn as_teardown<'py>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let py = slf.py();
     let trigger = symbol(py, "airflow.sdk", "TriggerRule")?.getattr("ALL_DONE_SETUP_SUCCESS")?;
-    let dependency = symbol(py, MIXINS, "DependencyMixin")?;
+    let dependency = local(py, "DependencyMixin")?;
     let rshift = symbol(py, "operator", "rshift")?;
     for reference in references(slf)? {
         let operator = reference?.get_item(0)?;
@@ -844,7 +845,10 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let method = functools.getattr("partialmethod")?;
     let staticmethod = builtins.getattr("staticmethod")?;
     let property = builtins.getattr("property")?;
-    let mixins = py.import(MIXINS)?;
+    let mixins = py.import(super::param::MODULE_PATH)?;
+    for name in ["DependencyMixin", "ResolveMixin", "NOTSET"] {
+        module.add(name, mixins.getattr(name)?)?;
+    }
 
     // Keep Airflow's mixin identities for templating and dependency operations.
     // Delay imports of operators and decorators until methods need them.

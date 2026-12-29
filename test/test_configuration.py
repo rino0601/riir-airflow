@@ -297,7 +297,7 @@ from riir_airflow import _bootstrap, _lowlevel
 # Logging and Task SDK startup have separate dependencies on templates.
 modules = _lowlevel.airflow_module_replacements()
 _bootstrap.activate({name: modules[name] for name in (
-    "airflow.configuration", "airflow.exceptions", "airflow._shared.configuration"
+    "airflow.configuration", "airflow.exceptions"
 )})
 from airflow import configuration, settings
 from airflow.configuration import AirflowConfigParser, conf, get_custom_secret_backend

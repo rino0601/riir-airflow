@@ -53,7 +53,6 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
     importers::register_group(&modules)?;
     super::python::configuration::register(&modules)?;
     super::python::sdk::configuration::register(&modules)?;
-    super::providers_discovery::register(&modules)?;
     modules.set_item(base_executor::MODULE_PATH, base_executor::module(py)?)?;
     modules.set_item(base_secrets::MODULE_PATH, base_secrets::module(py)?)?;
     modules.set_item(plugins_manager::MODULE_PATH, plugins_manager::module(py)?)?;
@@ -144,10 +143,18 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
         .import("importlib.util")?
         .call_method1("find_spec", ("airflow",))?;
     // Provider distributions alone can contribute a namespace package.
-    if spec.is_none() || spec.getattr("loader")?.is_none() {
+    let standalone = spec.is_none() || spec.getattr("loader")?.is_none();
+    if standalone {
         param::register_defaults(&params)?;
         modules.set_item("airflow", super::python::package(py)?)?;
         modules.set_item("airflow.sdk", super::python::sdk::package(py)?)?;
+    } else {
+        // These adapters require the installed provider managers and their child modules.
+        super::providers_discovery::register(&modules)?;
+    }
+    for name in modules.keys() {
+        crate::python::validate_registration(name.extract()?, standalone)
+            .map_err(pyo3::exceptions::PyImportError::new_err)?;
     }
     Ok(modules)
 }

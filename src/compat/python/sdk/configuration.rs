@@ -10,24 +10,6 @@ const MODULE: &str = "airflow.sdk.configuration";
 
 pub(crate) fn register(modules: &Bound<'_, PyDict>) -> PyResult<()> {
     let py = modules.py();
-    // Keep importing the exception independent of the upstream parser initializer.
-    let shared = "airflow.sdk._shared.configuration";
-    let package = PyModule::new(py, shared)?;
-    package.add_function(wrap_pyfunction!(_riir_exec_module, &package)?)?;
-    modules.set_item(shared, package)?;
-    let exceptions = "airflow.sdk._shared.configuration.exceptions";
-    let m = PyModule::new(py, exceptions)?;
-    m.add(
-        "AirflowConfigException",
-        PyErr::new_type(
-            py,
-            c"airflow.sdk._shared.configuration.exceptions.AirflowConfigException",
-            None,
-            None,
-            None,
-        )?,
-    )?;
-    modules.set_item(exceptions, m)?;
     let m = PyModule::new(py, MODULE)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
     modules.set_item(MODULE, m)
@@ -38,17 +20,9 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add(
         "AirflowConfigException",
-        py.import("airflow.sdk._shared.configuration.exceptions")?
-            .getattr("AirflowConfigException")?,
+        super::exceptions::module(py)?.getattr("AirflowConfigException")?,
     )?;
-    if m.name()?.eq("airflow.sdk._shared.configuration") {
-        return Ok(());
-    }
     let class = config::parser_class(m, true)?;
-    let shared = py.import("airflow.sdk._shared.configuration")?;
-    if !shared.hasattr("AirflowConfigParser")? {
-        shared.add("AirflowConfigParser", &class)?;
-    }
     m.add("AirflowSDKConfigParser", class)?;
     m.add("_secrets_backend_cache", PyDict::new(py))?;
     m.add_function(wrap_pyfunction!(retrieve_configuration_description, m)?)?;

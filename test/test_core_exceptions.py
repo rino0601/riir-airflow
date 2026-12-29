@@ -28,14 +28,16 @@ def test_core_exception_contract(mode):
                     _bootstrap.activate()
 
                 from airflow import DeprecatedImportWarning, exceptions as core
-                from airflow._shared.configuration.exceptions import AirflowConfigException
+                from airflow import configuration
                 from airflow.models import DagRun
                 from airflow.sdk import exceptions as sdk
                 from airflow.utils.state import DagRunState
                 from airflow.utils.types import DagRunType
 
                 assert importlib.import_module("airflow.exceptions") is core
-                assert core.AirflowConfigException is AirflowConfigException
+                assert issubclass(core.AirflowConfigException, Exception)
+                if mode == "riir":
+                    assert core.AirflowConfigException is configuration.AirflowConfigException
                 for name in (
                     "AirflowException", "AirflowNotFoundException", "AirflowOptionalProviderFeatureException",
                     "AirflowRescheduleException", "AirflowTimetableInvalid", "NodeNotFound",

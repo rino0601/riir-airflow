@@ -198,12 +198,6 @@ const RENAMES: &[(&str, &str, &str, &str, &str)] = &[
 ];
 
 pub(in crate::compat) fn register(modules: &Bound<'_, PyDict>) -> PyResult<()> {
-    // Keep the exceptions child importable without running the upstream
-    // package initializer, which eagerly imports its parser.
-    let package = "airflow._shared.configuration";
-    let shared = PyModule::new(modules.py(), package)?;
-    shared.add_function(wrap_pyfunction!(_riir_exec_module, &shared)?)?;
-    modules.set_item(package, shared)?;
     let m = PyModule::new(modules.py(), MODULE)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
     m.add_function(wrap_pyfunction!(get_airflow_home, &m)?)?;
@@ -426,14 +420,6 @@ fn load_test_config(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
 #[pyfunction]
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
-    if m.name()?.eq("airflow._shared.configuration") {
-        m.add(
-            "AirflowConfigException",
-            py.import("airflow._shared.configuration.exceptions")?
-                .getattr("AirflowConfigException")?,
-        )?;
-        return Ok(());
-    }
     let home = get_airflow_home(py)?;
     let path = get_airflow_config(py, &home)?;
     m.add("AIRFLOW_HOME", &home)?;
@@ -449,15 +435,11 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
                 .call_method1("join", (&home, folder))?,
         )?;
     }
-    let shared = py.import("airflow._shared.configuration")?;
     m.add(
         "AirflowConfigException",
-        shared.getattr("AirflowConfigException")?,
+        super::exceptions::module(py)?.getattr("AirflowConfigException")?,
     )?;
     let class = parser_class(m, false)?;
-    if !shared.hasattr("AirflowConfigParser")? {
-        shared.add("AirflowConfigParser", &class)?;
-    }
     m.add("AirflowConfigParser", &class)?;
     let conf = class.call0()?;
     m.add("conf", &conf)?;

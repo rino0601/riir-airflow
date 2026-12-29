@@ -51,3 +51,47 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(airflow_module_replacements, m)?)?;
     Ok(())
 }
+
+// Standalone imports synthesize every parent, whereas installed Airflow owns them.
+pub(crate) fn validate_registration(name: &str, standalone: bool) -> Result<(), String> {
+    use std::{collections::HashMap, sync::LazyLock};
+
+    static LAYOUT: LazyLock<HashMap<String, bool>> = LazyLock::new(|| {
+        let mut paths = HashMap::new();
+        for line in include_str!("../mise/compat-python-layout.txt").lines() {
+            if line.starts_with('#') || !line.ends_with(".py") {
+                continue;
+            }
+            let path = format!("airflow/{line}");
+            let package = path.ends_with("/__init__.py");
+            let name = path
+                .trim_end_matches("/__init__.py")
+                .trim_end_matches(".py");
+            paths.insert(name.replace('/', "."), package);
+        }
+        paths
+    });
+
+    // Public aliases are registered by the replacing module, without their own files.
+    let alias = matches!(
+        name,
+        "airflow.decorators" | "airflow.decorators.base" | "airflow.lineage"
+    );
+    let adapter = !standalone
+        && matches!(
+            name,
+            "airflow._shared.providers_discovery" | "airflow.sdk._shared.providers_discovery"
+        );
+    if !alias && !adapter && !LAYOUT.contains_key(name) {
+        return Err(format!("Unapproved Airflow module: {name}"));
+    }
+    if standalone {
+        for (index, _) in name.match_indices('.') {
+            let parent = &name[..index];
+            if parent != "airflow.decorators" && LAYOUT.get(parent) != Some(&true) {
+                return Err(format!("Unapproved Airflow package: {parent}"));
+            }
+        }
+    }
+    Ok(())
+}

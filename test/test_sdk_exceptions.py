@@ -34,7 +34,7 @@ def test_sdk_exception_contract(mode):
                 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
                 from airflow.providers.standard.sensors.time_delta import TimeDeltaSensor
                 from airflow.sdk import Asset, DAG, TriggerRule, exceptions as sdk
-                from airflow.sdk._shared.configuration.exceptions import AirflowConfigException
+                from airflow.sdk import configuration
                 from airflow.sdk.definitions.asset import AssetUniqueKey
                 from airflow.sdk.execution_time.comms import ErrorResponse
 
@@ -47,7 +47,9 @@ def test_sdk_exception_contract(mode):
                     with warnings.catch_warnings():
                         warnings.simplefilter("ignore", DeprecationWarning)
                         assert getattr(core, name) is getattr(sdk, name), name
-                assert sdk.AirflowConfigException is AirflowConfigException
+                assert issubclass(sdk.AirflowConfigException, Exception)
+                if mode == "riir":
+                    assert sdk.AirflowConfigException is configuration.AirflowConfigException
 
                 assert sdk.AirflowException.status_code is HTTPStatus.INTERNAL_SERVER_ERROR
                 assert sdk.AirflowNotFoundException.status_code is HTTPStatus.NOT_FOUND

@@ -1477,6 +1477,20 @@ os.environ["AIRFLOW_HOME"] = sys.argv[1]
 sys.path.insert(0, sys.argv[1])
 from riir_airflow import _bootstrap
 _bootstrap.activate()
+from importlib import import_module
+for name in (
+    "airflow._shared",
+    "airflow.sdk._shared",
+    "airflow._shared.configuration",
+    "airflow.sdk._shared.configuration",
+    "airflow.sdk._shared.configuration.exceptions",
+):
+    try:
+        import_module(name)
+    except ModuleNotFoundError as error:
+        assert name == error.name or name.startswith(error.name + ".")
+    else:
+        raise AssertionError(name)
 import airflow
 import airflow.sdk
 from airflow.utils.state import TaskInstanceState

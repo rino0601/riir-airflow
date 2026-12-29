@@ -612,7 +612,23 @@ fn _create_timetable<'p>(interval: Obj<'p>, timezone: Obj<'p>) -> PyResult<Obj<'
         None
     };
     if let Some(name) = simple {
-        return attr(py, "airflow.sdk.definitions.timetables.simple", name)?.call0();
+        const SIMPLE: &str = "airflow.sdk.definitions.timetables.simple";
+        match py.import(SIMPLE) {
+            Ok(module) => return module.getattr(name)?.call0(),
+            Err(error)
+                if interval.is_none()
+                    && error.is_instance_of::<pyo3::exceptions::PyModuleNotFoundError>(py)
+                    && error.value(py).getattr("name")?.eq(SIMPLE)? =>
+            {
+                // A manual-only DAG needs no scheduling algorithm. Keep the installed
+                // SDK class above when available for Airflow serializer dispatch.
+                let timetable =
+                    attr(py, "airflow.sdk.bases.timetable", "BaseTimetable")?.call0()?;
+                timetable.setattr("can_be_scheduled", false)?;
+                return Ok(timetable);
+            }
+            Err(error) => return Err(error),
+        }
     }
     let data = attr(py, "airflow.sdk.configuration", "conf")?
         .call_method1("getboolean", ("scheduler", "create_cron_data_intervals"))?

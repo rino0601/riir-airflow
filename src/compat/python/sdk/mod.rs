@@ -31,7 +31,7 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         "Param" | "ParamsDict" => py.import(definitions::param::MODULE_PATH)?,
         "TriggerRule" => return Ok(crate::compat::datamodels::class(py, name)?.unbind()),
         "TaskGroup" => py.import(definitions::taskgroup::MODULE_PATH)?,
-        "Asset" => py.import("airflow.sdk.definitions.asset")?,
+        "Asset" | "AssetAccessControl" => py.import("airflow.sdk.definitions.asset")?,
         "XComArg" => py.import("airflow.sdk.definitions.xcom_arg")?,
         _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
     };

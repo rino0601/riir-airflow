@@ -181,3 +181,70 @@ def test_asset_declaration_and_schedule(tmp_path, mode):
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_asset_access_control_without_airflow(tmp_path):
+    from importlib.util import find_spec
+    from pathlib import Path
+
+    for name in (
+        "riir_airflow",
+        "attr",
+        "attrs",
+        "dateutil",
+        "jinja2",
+        "markupsafe",
+        "pendulum",
+        "pluggy",
+        "six",
+        "wrapt",
+    ):
+        spec = find_spec(name)
+        source = Path(spec.origin)
+        if spec.submodule_search_locations is not None:
+            source = source.parent
+        (tmp_path / source.name).symlink_to(source)
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-S",
+            "-c",
+            dedent("""
+                from riir_airflow import _bootstrap
+
+                _bootstrap.activate()
+                from airflow.sdk import DAG
+                assert DAG("example", schedule=None).timetable.can_be_scheduled is False
+
+                from airflow.sdk import Asset, AssetAccessControl
+                from airflow.sdk.definitions.asset import AssetAccessControl as Control
+
+                assert Control is AssetAccessControl
+                first = Asset("first").access_control
+                assert first == Control([], None, True)
+                first.producer_teams.append("analytics")
+                assert Asset("second").access_control.producer_teams == []
+                policy = Control(["analytics"], ["finance"], False)
+                assert Asset("custom", access_control=policy).access_control is policy
+                for field in ("producer_teams", "consumer_teams"):
+                    for entry in ("", "  ", 1):
+                        try:
+                            Control(**{field: [entry]})
+                        except ValueError as error:
+                            assert field in str(error)
+                        else:
+                            raise AssertionError(field)
+                try:
+                    policy.allow_global = 1
+                except TypeError:
+                    assert policy.allow_global is False
+                else:
+                    raise AssertionError("allow_global")
+            """),
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": "", "AIRFLOW_HOME": str(tmp_path)},
+        check=True,
+        timeout=60,
+    )

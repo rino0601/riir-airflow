@@ -579,10 +579,19 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let attrs = py.import("attrs")?;
     let builtins = py.import("builtins")?;
     let typing = py.import("typing")?;
-    let access_control = py
-        .import("airflow.sdk.definitions.asset.access_control")?
-        .getattr("AssetAccessControl")?;
-    module.add("AssetAccessControl", &access_control)?;
+    let access_control = register_class(
+        module,
+        "AssetAccessControl",
+        &[],
+        "Access control configuration for an Asset.",
+        &[
+            ("producer_teams", "list[str]"),
+            ("consumer_teams", "list[str] | None"),
+            ("allow_global", "bool"),
+        ],
+        &crate::compat::asset_access::fields(module, &attrs, &builtins)?,
+        Some(&[]),
+    )?;
     module.add("ClassVar", typing.getattr("ClassVar")?)?;
     module.add(
         "Collection",

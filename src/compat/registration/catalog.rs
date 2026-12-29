@@ -84,9 +84,7 @@ macro_rules! catalog {
             &["airflow.sdk.bases.xcom"],
             &[]);
         $add!(listener::module, "airflow.listeners.listener" => &[], &[]);
-        $add!(asset::module, "airflow.sdk.definitions.asset" =>
-            &[],
-            &["airflow.sdk.definitions.asset.access_control"]);
+        $add!(asset::module, "airflow.sdk.definitions.asset" => &[], &[]);
         $add!(asset::decorators::module, "airflow.sdk.definitions.asset.decorators" =>
             &["airflow.sdk.definitions.asset"],
             &[]);

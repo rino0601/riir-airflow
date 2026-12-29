@@ -880,9 +880,13 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     if !module.hasattr("NOTSET")? {
         // Installed SDK consumers compare defaults and XCom references by identity.
         let types = py.import("airflow.sdk.definitions._internal.types")?;
-        module.add("NOTSET", types.getattr("NOTSET")?)?;
+        for name in ["NOTSET", "ArgNotSet"] {
+            module.add(name, types.getattr(name)?)?;
+        }
         let mixins = py.import("airflow.sdk.definitions._internal.mixins")?;
-        module.add("ResolveMixin", mixins.getattr("ResolveMixin")?)?;
+        for name in ["ResolveMixin", "DependencyMixin"] {
+            module.add(name, mixins.getattr(name)?)?;
+        }
     }
     let collections_abc = py.import("collections.abc")?;
     module.add("ItemsView", collections_abc.getattr("ItemsView")?)?;
@@ -1089,7 +1093,13 @@ pub(crate) fn standalone(module: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     module.add("NOTSET", sentinel.call0()?)?;
     module.add("ArgNotSet", sentinel)?;
-    // DagParam supplies both resolve and iter_references.
+    let dependency = namespace(py, "An object that participates in task dependencies.")?;
+    crate::compat::dag_node::bind_dependency(module, &dependency)?;
+    module.add(
+        "DependencyMixin",
+        create_class(module, "DependencyMixin", vec![], dependency)?,
+    )?;
+    // DagParam and XComArg both supply resolve and iter_references.
     module.add(
         "ResolveMixin",
         create_class(

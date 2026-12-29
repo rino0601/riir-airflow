@@ -232,7 +232,7 @@ impl VariableAccessor {
         match self.__getattr__(key) {
             Err(error) if missing(&error, py, "VARIABLE_NOT_FOUND")? => match default.0 {
                 Some(default) => Ok(default),
-                None => object(py, "airflow.sdk.definitions._internal.types", "NOTSET"),
+                None => object(py, "airflow.sdk.definitions.param", "NOTSET"),
             },
             result => result,
         }

@@ -14,8 +14,9 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     let dependency_mixin = py
-        .import("airflow.sdk.definitions._internal.mixins")?
+        .import("airflow.sdk.definitions.param")?
         .getattr("DependencyMixin")?;
+    module.add("DependencyMixin", &dependency_mixin)?;
     let builtins = py.import("builtins")?;
     let partialmethod = py.import("functools")?.getattr("partialmethod")?;
     let property = builtins.getattr("property")?;

@@ -144,7 +144,7 @@ fn register<'p>(task: Obj<'p>, dag: Obj<'p>) -> PyResult<Obj<'p>> {
 fn dependencies(task: Obj<'_>) -> PyResult<()> {
     let unset = task
         .py()
-        .import("airflow.sdk.definitions._internal.types")?
+        .import("airflow.sdk.definitions.param")?
         .getattr("NOTSET")?;
     for field in task.getattr("template_fields")?.try_iter()? {
         let field = field?;
@@ -211,16 +211,8 @@ fn coerce_resources(resources: Obj<'_>) -> PyResult<Obj<'_>> {
 }
 
 fn mixin(py: Python<'_>) -> PyResult<Obj<'_>> {
-    Ok(PyTuple::new(
-        py,
-        [
-            py.import("airflow.sdk.definitions._internal.abstractoperator")?
-                .getattr("DependencyMixin")?,
-            py.import("airflow.sdk.definitions.taskgroup")?
-                .getattr("TaskGroup")?,
-        ],
-    )?
-    .into_any())
+    py.import("airflow.sdk.definitions.param")?
+        .getattr("DependencyMixin")
 }
 #[pyfunction(signature=(*tasks))]
 fn chain(tasks: &Bound<'_, PyTuple>) -> PyResult<()> {
@@ -1258,15 +1250,20 @@ fn initialize<'p>(
     if !dag.is_none() {
         task.setattr("dag", dag)?;
     }
-    py.import("airflow.sdk.definitions._internal.types")?
-        .call_method1(
-            "validate_instance_args",
-            (
-                &task,
-                py.import(MODULE_PATH)?
-                    .getattr("BASEOPERATOR_ARGS_EXPECTED_TYPES")?,
-            ),
-        )?;
+    let expected = py
+        .import(MODULE_PATH)?
+        .getattr("BASEOPERATOR_ARGS_EXPECTED_TYPES")?;
+    let getattr = py.import("builtins")?.getattr("getattr")?;
+    for (key, types) in expected.cast::<PyDict>()?.iter() {
+        let value = getattr.call1((&task, &key, py.None()))?;
+        if !value.is_none() && !value.is_instance(&types)? {
+            return Err(PyTypeError::new_err(format!(
+                "Task {} argument {key} expects {types}, got {}",
+                task.getattr("task_id")?,
+                value.get_type()
+            )));
+        }
+    }
     let weight = task.getattr("priority_weight")?;
     if weight.gt(i32::MAX)? {
         task.setattr("priority_weight", i32::MAX)?;

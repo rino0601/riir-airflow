@@ -29,7 +29,7 @@ macro_rules! catalog {
             &["airflow.sdk.exceptions",
               "airflow.sdk.definitions.variable"],
             &["airflow.sdk.definitions.callback"]);
-        $add!(edges::module, "airflow.sdk.definitions.edges" => &[], &["airflow.sdk.definitions._internal.mixins"]);
+        $add!(edges::module, "airflow.sdk.definitions.edges" => &["airflow.sdk.definitions.param"], &[]);
         $add!(context::module, "airflow.sdk.definitions.context" => &[], &[]);
         $add!(execution_context::module, "airflow.sdk.execution_time.context" => &[], &[]);
         $add!(hooks::module, "airflow.hooks.base" => &[], &["airflow.utils.deprecation_tools"]);
@@ -74,12 +74,10 @@ macro_rules! catalog {
               "airflow.utils.log.logging_mixin"]);
         $add!(connection::module, "airflow.sdk.definitions.connection" => &[], &[]);
         $add!(variable::module, "airflow.sdk.definitions.variable" =>
-            &[],
-            &["airflow.sdk.definitions._internal.types"]);
+            &["airflow.sdk.definitions.param"], &[]);
         $add!(xcom::module, "airflow.sdk.bases.xcom" => &[], &[]);
         $add!(sdk_types::module, "airflow.sdk.types" =>
-            &["airflow.sdk.bases.xcom"],
-            &["airflow.sdk.definitions._internal.types"]);
+            &["airflow.sdk.bases.xcom", "airflow.sdk.definitions.param"], &[]);
         $add!(xcom_backend::module, "airflow.sdk.execution_time.xcom" =>
             &["airflow.sdk.bases.xcom"],
             &[]);
@@ -109,7 +107,7 @@ macro_rules! catalog {
             &[],
             &["airflow.sdk.definitions._internal.logging_mixin"]);
         $add!(lineage::legacy_module, "airflow.lineage" => &[], &["airflow.utils.deprecation_tools"]);
-        // Standalone supplies NOTSET and ResolveMixin during initialization.
+        // Share SDK sentinels and mixins with all consumers through Param initialization.
         $add!(param::module, "airflow.sdk.definitions.param" =>
             &[],
             if $standalone { &[] } else { &["airflow.sdk.definitions._internal.types",
@@ -119,9 +117,7 @@ macro_rules! catalog {
             &["airflow.api_fastapi.auth.managers.models.base_user",
               "airflow.utils.log.logging_mixin"]);
         $add!(xcom_arg::module, "airflow.sdk.definitions.xcom_arg" =>
-            &[],
-            &["airflow.sdk.definitions._internal.mixins",
-              "airflow.sdk.definitions._internal.types"]);
+            &["airflow.sdk.definitions.param"], &[]);
         $add!(operator::module, "airflow.sdk.bases.operator" =>
             &[],
             &["airflow.sdk.definitions._internal.abstractoperator"]);
@@ -132,7 +128,7 @@ macro_rules! catalog {
             &["airflow.sdk.bases.operator",
               "airflow.sdk.definitions.mappedoperator"],
             &[]);
-        $add!(taskgroup::module, "airflow.sdk.definitions.taskgroup" => &[], &[]);
+        $add!(taskgroup::module, "airflow.sdk.definitions.taskgroup" => &["airflow.sdk.definitions.param"], &[]);
         // Legacy __getattr__ redirects are resolved only on attribute access.
         $add!(decorators::register_legacy => {
             "airflow.decorators" => &[], &[];

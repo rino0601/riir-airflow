@@ -37,17 +37,6 @@ pub(super) fn bind(m: &Bound<'_, PyModule>, ns: &Bound<'_, PyDict>) -> PyResult<
     ] {
         ns.set_item(name, method.call1((f,))?)?;
     }
-    for (name, upstream, reverse) in [
-        ("__rshift__", false, false),
-        ("__lshift__", true, false),
-        ("__rrshift__", true, true),
-        ("__rlshift__", false, true),
-    ] {
-        ns.set_item(
-            name,
-            method.call1((wrap_pyfunction!(shift, m)?, upstream, reverse))?,
-        )?;
-    }
     for (name, f) in [
         ("dag_id", wrap_pyfunction!(dag_id, m)?),
         ("log", wrap_pyfunction!(log, m)?),
@@ -192,4 +181,34 @@ fn setups(s: Obj<'_>) -> PyResult<Obj<'_>> {
 #[pyfunction]
 fn scoped(s: Obj<'_>) -> PyResult<Obj<'_>> {
     scope(s, None, true, false)
+}
+
+#[pyfunction(signature = (slf, other, upstream=true, edge_modifier=None))]
+fn update_relative(
+    slf: &Bound<'_, PyAny>,
+    other: &Bound<'_, PyAny>,
+    upstream: bool,
+    edge_modifier: Option<&Bound<'_, PyAny>>,
+) {
+    let _ = (slf, other, upstream, edge_modifier);
+}
+
+pub(super) fn bind_dependency(m: &Bound<'_, PyModule>, ns: &Bound<'_, PyDict>) -> PyResult<()> {
+    let method = m.py().import("functools")?.getattr("partialmethod")?;
+    ns.set_item(
+        "update_relative",
+        method.call1((wrap_pyfunction!(update_relative, m)?,))?,
+    )?;
+    for (name, upstream, reverse) in [
+        ("__rshift__", false, false),
+        ("__lshift__", true, false),
+        ("__rrshift__", true, true),
+        ("__rlshift__", false, true),
+    ] {
+        ns.set_item(
+            name,
+            method.call1((wrap_pyfunction!(shift, m)?, upstream, reverse))?,
+        )?;
+    }
+    Ok(())
 }

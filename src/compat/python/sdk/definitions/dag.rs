@@ -1612,6 +1612,43 @@ fn execute_inline(
     ] {
         context.set_item(key, run.getattr(key)?)?;
     }
+    let sdk_context = py.import("airflow.sdk.execution_time.context")?;
+    context.set_item("macros", sdk_context.getattr("MacrosAccessor")?.call0()?)?;
+    for name in ["inlets", "outlets", "map_index_template"] {
+        context.set_item(name, task.getattr(name)?)?;
+    }
+    context.set_item(
+        "outlet_events",
+        sdk_context.getattr("OutletEventAccessors")?.call0()?,
+    )?;
+    context.set_item(
+        "inlet_events",
+        sdk_context
+            .getattr("InletEventsAccessors")?
+            .call1((task.getattr("inlets")?,))?,
+    )?;
+    let logical = run.getattr("logical_date")?;
+    if !logical.is_none() {
+        let ds: String = logical.call_method1("strftime", ("%Y-%m-%d",))?.extract()?;
+        let ts: String = logical.call_method0("isoformat")?.extract()?;
+        let compact = ds.replace('-', "");
+        context.set_item("ds", ds)?;
+        context.set_item("ds_nodash", &compact)?;
+        context.set_item("ts", &ts)?;
+        context.set_item(
+            "ts_nodash",
+            logical.call_method1("strftime", ("%Y%m%dT%H%M%S",))?,
+        )?;
+        context.set_item("ts_nodash_with_tz", ts.replace(['-', ':'], ""))?;
+        context.set_item(
+            "task_instance_key_str",
+            format!(
+                "{}__{}__{compact}",
+                run.getattr("dag_id")?,
+                task.getattr("task_id")?
+            ),
+        )?;
+    }
     let scope = attr(
         py,
         "airflow.sdk.execution_time.context",
@@ -1633,10 +1670,16 @@ fn execute_inline(
         let value = task.call_method("execute", (), Some(&kwargs))?;
         task.call_method1("post_execute", (&context, &value))?;
         if value.is_none() || !task.getattr("do_xcom_push")?.is_truthy()? {
-            return Ok(InlineOutcome::Success(None));
+            return Ok(InlineOutcome::Success(Vec::new()));
         }
-        let json = encode_xcom(&value)?;
-        Ok(InlineOutcome::Success(Some(json)))
+        let mut outputs = Vec::new();
+        if task.getattr("multiple_outputs")?.is_truthy()? {
+            for (key, item) in value.cast::<PyDict>()?.iter() {
+                outputs.push((key.extract::<String>()?, encode_xcom(&item)?));
+            }
+        }
+        outputs.push(("return_value".to_owned(), encode_xcom(&value)?));
+        Ok(InlineOutcome::Success(outputs))
     })();
     scope.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
     match result {

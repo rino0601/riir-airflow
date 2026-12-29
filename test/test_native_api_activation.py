@@ -1642,14 +1642,16 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             "    run()",
             """
     @task
-    def consume(message):
+    def consume(message, day, timestamp, tomorrow) -> dict:
         from airflow.sdk import get_current_context
         ti = get_current_context()["ti"]
         ti.xcom_push(key="message", value=message)
         assert ti.xcom_pull(key="message") == "hello"
-        return ti.xcom_pull(task_ids="run") + 1
+        assert day == "2026-01-01" and tomorrow == "2026-01-02"
+        assert timestamp == "2026-01-01T00:00:00+00:00"
+        return {"answer": ti.xcom_pull(task_ids="run") + 1}
 
-    run() >> consume("{{ dag_run.conf['message'] }}")
+    run() >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
 """,
         )
         probe.write_text(pipeline)
@@ -1659,7 +1661,11 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             """SELECT x.key, x.value FROM xcom_v2 x
                JOIN task_instance t ON t.id=x.task_instance_id
                WHERE t.task_id='consume' ORDER BY x.key"""
-        ).fetchall() == [("message", '"hello"'), ("return_value", 43)]
+        ).fetchall() == [
+            ("answer", 43),
+            ("message", '"hello"'),
+            ("return_value", '{"answer":43}'),
+        ]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

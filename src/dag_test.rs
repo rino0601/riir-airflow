@@ -624,7 +624,7 @@ impl ManualRun {
 }
 
 pub(crate) enum InlineOutcome {
-    Success(Option<String>),
+    Success(Vec<(String, String)>),
     Failed,
     Skipped,
 }
@@ -669,8 +669,10 @@ pub(crate) fn run_inline<E: From<Error>>(
         WHERE id=? AND working_set AND state='running'",params![state,id]).map_err(Error::Sql)? != 1 {
         return Err(Error::Invalid("inline attempt no longer running").into());
     }
-    if let Ok(InlineOutcome::Success(Some(value))) = &outcome {
-        write_xcom(&tx, id, "return_value", value)?;
+    if let Ok(InlineOutcome::Success(values)) = &outcome {
+        for (key, value) in values {
+            write_xcom(&tx, id, key, value)?;
+        }
     }
     tx.commit().map_err(Error::Sql)?;
     outcome.map(drop)

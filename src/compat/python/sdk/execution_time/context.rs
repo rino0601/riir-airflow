@@ -285,6 +285,9 @@ impl MacrosAccessor {
                 )));
             }
         }
+        if item == "ds_add" {
+            return Ok(wrap_pyfunction!(super::macros::ds_add, py)?.into_any());
+        }
         py.import("airflow.sdk.execution_time.macros")?
             .getattr(item)
     }

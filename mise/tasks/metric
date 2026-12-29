@@ -3,21 +3,24 @@
 
 import io
 import os
+import re
 import subprocess
 import sys
+import tokenize
 from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from check_python_dependencies import runtime_imports  # noqa: E402
 
-AIRFLOW_WEIGHT = 200
+AIRFLOW_WEIGHT = 1000
 HISTORY_SIZE = 5
 COMPAT_WEIGHT = 1
 PYTHON_WEIGHT = 3
-OVERLAP_WEIGHT = 10
+OVERLAP_WEIGHT = 20
 CHECKER_PATH = "mise/check_python_dependencies.py"
-CHECKER_WEIGHT = 1_000
+CHECKER_WEIGHT = 5_000
+LOCKFILES = {"uv.lock", "Cargo.lock"}
 
 
 def git(*args: str) -> bytes:
@@ -25,7 +28,11 @@ def git(*args: str) -> bytes:
 
 
 def paths(output: bytes) -> set[str]:
-    return {os.fsdecode(path) for path in output.split(b"\0") if path}
+    return {
+        os.fsdecode(path)
+        for path in output.split(b"\0")
+        if path and Path(os.fsdecode(path)).name not in LOCKFILES
+    }
 
 
 def is_compat(path: str) -> bool:
@@ -36,16 +43,21 @@ def is_runtime_python(path: str) -> bool:
     return path.startswith(("python/", "src/")) and path.endswith(".py")
 
 
-def base_sources(base: str):
+def runtime_source(path: Path) -> bool:
+    return path.parts[0] in {"python", "src"} and path.suffix in {".py", ".rs"}
+
+
+def base_sources(base: str, changes: set[str]):
     # Read blobs together so scoring needs no extra checkout or per-file Git processes.
     blobs = {}
-    for entry in git("ls-tree", "-r", "-z", base, "--", "python", "src").split(b"\0"):
+    for entry in git("ls-tree", "-r", "-z", base, "--").split(b"\0"):
         if not entry:
             continue
         metadata, name = entry.split(b"\t", 1)
         mode, _, oid = metadata.split()
-        if mode.startswith(b"100") and name.endswith((b".py", b".rs")):
-            blobs[Path(os.fsdecode(name))] = oid
+        path = Path(os.fsdecode(name))
+        if mode.startswith(b"100") and (str(path) in changes or runtime_source(path)):
+            blobs[path] = oid
     data = io.BytesIO(
         subprocess.check_output(
             ["git", "cat-file", "--batch"],
@@ -54,11 +66,11 @@ def base_sources(base: str):
     )
     for path in blobs:
         size = int(data.readline().split()[2])
-        yield path, data.read(size).decode()
+        yield path, data.read(size)
         data.read(1)  # separator after each blob
 
 
-def worktree_sources():
+def worktree_sources(changes: set[str]):
     names = paths(
         git(
             "ls-files",
@@ -67,14 +79,14 @@ def worktree_sources():
             "--exclude-standard",
             "-z",
             "--",
-            "python",
-            "src",
         )
     )
     for name in sorted(names):
         path = Path(name)
-        if path.suffix in {".py", ".rs"} and path.is_file() and not path.is_symlink():
-            yield path, path.read_text()
+        if name not in changes and not runtime_source(path):
+            continue
+        if path.is_file() and not path.is_symlink():
+            yield path, path.read_bytes()
 
 
 def airflow_modules(files) -> set[str]:
@@ -86,40 +98,145 @@ def airflow_modules(files) -> set[str]:
     }
 
 
-def current_changes(base: str) -> dict[str, int]:
-    changes = {}
-    # Compare against the worktree, including committed, staged and unstaged changes.
-    output = git(
-        "diff",
-        "--numstat",
-        "-z",
-        "--no-renames",
-        "--no-ext-diff",
-        "--no-textconv",
-        base,
-        "--",
-    )
-    for entry in output.split(b"\0"):
-        if not entry:
-            continue
-        added, removed, name = entry.split(b"\t", 2)
-        # Binary and mode-only changes still contribute to file overlap.
-        changes[os.fsdecode(name)] = int(added) - int(removed) if added != b"-" else 0
+def current_changes(base: str) -> set[str]:
+    return paths(
+        git("diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", base, "--")
+    ) | paths(git("ls-files", "--others", "--exclude-standard", "-z"))
 
-    for name in paths(git("ls-files", "--others", "--exclude-standard", "-z")):
-        delta = 0
-        if name == CHECKER_PATH or is_compat(name) or is_runtime_python(name):
-            path = Path(name)
-            if not path.is_symlink() and path.is_file():
-                content = path.read_bytes()
-                if b"\0" not in content:
-                    # Match Git's LF-based line count, including an unterminated last line.
-                    delta = content.count(b"\n") + int(
-                        bool(content) and not content.endswith(b"\n")
-                    )
-        # A staged deletion followed by an untracked recreation has two contributions.
-        changes[name] = changes.get(name, 0) + delta
-    return changes
+
+def language(path: Path, source: str) -> str:
+    if path.suffix:
+        return path.suffix.lower()
+    if source.startswith("#!"):
+        command = source.partition("\n")[0]
+        if re.search(r"\bpython[\d.]*\b", command):
+            return ".py"
+        if re.search(r"\b(?:ba|da|z|k)?sh\b", command):
+            return ".sh"
+        if re.search(r"\bnode\b", command):
+            return ".js"
+    return ""
+
+
+def python_comments(source: str):
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
+            if token.type == tokenize.COMMENT:
+                yield token.start[0]
+    except (tokenize.TokenError, IndentationError):
+        return
+
+
+RUST = re.compile(
+    r'(?P<raw>[bc]?r(?P<hash>\#*)".*?"(?P=hash))'
+    r"""|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'|//[^\n]*|/\*""",
+    re.S,
+)
+BLOCK = re.compile(r"/\*|\*/")
+QUOTED = r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+C_STYLE = re.compile(QUOTED + r"|`(?:\\.|[^`\\])*`|//[^\n]*|/\*.*?(?:\*/|$)", re.S)
+HASH = re.compile(
+    r"""("{3})(?:\\.|(?!"{3}).)*"{3}|'''(?:.*?)'''|""" + QUOTED + r"|#[^\n]*", re.S
+)
+SHELL = re.compile(
+    r"""'(?:[^']*)'|"(?:\\.|[^"\\])*"|\\.|(?<![^\s;|&()])#[^\n]*""", re.S
+)
+INI = re.compile(r"^[ \t]*([#;][^\n]*)", re.M)
+YAML = re.compile(QUOTED + r"|(?<!\S)#[^\n]*", re.S)
+SQL = re.compile(QUOTED + r"|--[^\n]*|/\*.*?(?:\*/|$)", re.S)
+
+
+def comment_spans(lang: str, source: str):
+    match lang:
+        case ".rs":
+            pattern = RUST
+        case ".sh" | ".bash" | ".zsh":
+            pattern = SHELL
+        case ".cfg" | ".ini":
+            yield from (m.span(1) for m in INI.finditer(source))
+            return
+        case ".yaml" | ".yml":
+            pattern = YAML
+        case ".toml" | ".rb":
+            pattern = HASH
+        case ".js" | ".ts" | ".c" | ".h" | ".cpp" | ".java" | ".go" | ".jsonc":
+            pattern = C_STYLE
+        case ".sql":
+            pattern = SQL
+        case _:
+            return
+    pos = 0
+    while token := pattern.search(source, pos):
+        pos = token.end()
+        if not token.group().startswith(("#", "//", "/*", "--")):
+            continue
+        if lang == ".rs" and token.group() == "/*":
+            depth = 1
+            for delimiter in BLOCK.finditer(source, pos):
+                depth += 1 if delimiter.group() == "/*" else -1
+                if not depth:
+                    pos = delimiter.end()
+                    break
+            else:
+                pos = len(source)
+        yield token.start(), pos
+
+
+def line_counts(path: Path, source: str) -> tuple[int, int]:
+    lang = language(path, source)
+    lines = source.split("\n")
+    if not lines[-1]:
+        lines.pop()
+    shebang = source.startswith("#!") and not source.startswith("#![")
+    comments = set()
+    if lang in {".py", ".pyi"}:
+        comments.update(python_comments(source))
+        code = [
+            bool(line.strip()) and not line.lstrip().startswith("#") for line in lines
+        ]
+    else:
+        pieces = []
+        pos = 0
+        row = 1
+        for start, end in comment_spans(lang, source):
+            pieces.append(source[pos:start])
+            row += source.count("\n", pos, start)
+            breaks = source.count("\n", start, end)
+            comments.update(range(row, row + breaks + 1))
+            pieces.append("\n" * breaks)
+            row += breaks
+            pos = end
+        pieces.append(source[pos:])
+        code = [bool(line.strip()) for line in "".join(pieces).split("\n")]
+    if shebang:
+        comments.discard(1)
+        code[0] = False
+    first = next((i for i, value in enumerate(code, 1) if value), len(lines) + 1)
+    headers = sum(row < first for row in comments)
+    return len(lines) - headers, len(comments) - headers
+
+
+def measure(files, changes):
+    counts = Counter()
+    runtime = []
+    for path, content in files:
+        if b"\0" in content:
+            continue
+        source = content.decode(errors="replace")
+        name = str(path)
+        if runtime_source(path):
+            runtime.append((path, source))
+        if name in changes:
+            lines, comments = line_counts(path, source)
+            counts["total"] += lines
+            counts["comments"] += comments
+            if is_compat(name):
+                counts["compat"] += lines
+            if is_runtime_python(name):
+                counts["python"] += lines
+            if name == CHECKER_PATH:
+                counts["checker"] += lines
+    return counts, airflow_modules(runtime)
 
 
 def recent_changes(base: str) -> tuple[int, Counter[str]]:
@@ -151,28 +268,42 @@ def main() -> None:
 
     changes = current_changes(base)
     history_size, recent = recent_changes(base)
-    compat = sum(delta for path, delta in changes.items() if is_compat(path))
-    python = sum(delta for path, delta in changes.items() if is_runtime_python(path))
+    counts, after = measure(worktree_sources(changes), changes)
+    baseline, before = measure(base_sources(base, changes), changes)
+    counts.subtract(baseline)
+    total = counts["total"]
+    comments = counts["comments"]
+    comment_points = -100 * max(comments, 0)
+    compat = counts["compat"]
+    python = counts["python"]
     overlap = sum(recent[path] for path in changes)
-    before = airflow_modules(base_sources(base))
-    after = airflow_modules(worktree_sources())
     delta = len(after) - len(before)
     airflow_points = -AIRFLOW_WEIGHT * delta
     compat_points = -COMPAT_WEIGHT * compat
     python_points = -PYTHON_WEIGHT * python
     overlap_points = -OVERLAP_WEIGHT * overlap
-    checker = changes.get(CHECKER_PATH, 0)
+    checker = counts["checker"]
     checker_points = -CHECKER_WEIGHT * max(checker, 0)
 
     print(f"Base: {base}")
     print(f"Recent main PRs: {history_size}/{HISTORY_SIZE}")
     print(f"{'Metric':<24}{'Change':>10}{'Points':>10}")
+    print(f"{'Total lines':<24}{total:>+10d}{-total:>+10d}")
+    print(f"{'Comment lines':<24}{comments:>+10d}{comment_points:>+10d}")
     print(f"{'Compat lines':<24}{compat:>+10d}{compat_points:>+10d}")
     print(f"{'Python runtime lines':<24}{python:>+10d}{python_points:>+10d}")
     print(f"{'Repeated file changes':<24}{overlap:>10d}{overlap_points:>+10d}")
     print(f"{'Airflow modules':<24}{delta:>+10d}{airflow_points:>+10d}")
     print(f"{'Dependency checker lines':<24}{checker:>+10d}{checker_points:>+10d}")
-    score = compat_points + python_points + overlap_points + airflow_points + checker_points
+    score = (
+        -total
+        + comment_points
+        + compat_points
+        + python_points
+        + overlap_points
+        + airflow_points
+        + checker_points
+    )
     print(f"Change score: {score:+d}")
     print(f"\nAirflow modules: {len(before)} -> {len(after)}")
     print("  Added:", ", ".join(sorted(after - before)) or "-")

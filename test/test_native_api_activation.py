@@ -1443,7 +1443,14 @@ def info():
 
 def python_task(fn):
     from airflow.sdk.bases.decorator import DecoratedOperator, task_decorator_factory
-    return task_decorator_factory(fn, decorated_operator_class=DecoratedOperator)
+    class ExampleOperator(DecoratedOperator):
+        def execute(self, context):
+            from airflow.sdk import get_current_context
+            assert get_current_context() is context
+            assert context["ti"].task is self
+            return self.python_callable(*self.op_args, **self.op_kwargs)
+
+    return task_decorator_factory(fn, decorated_operator_class=ExampleOperator)
 """)
 
 
@@ -1485,9 +1492,7 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             'from airflow.sdk import DAG\nraise ValueError("invalid file")\n'
         )
 
-        def parse(
-            date="2026-01-01T09:00:00+09:00", failure="airflow.executors.workloads"
-        ):
+        def parse(date="2026-01-01T09:00:00+09:00", failure=None):
             result = subprocess.run(
                 [python, probe],
                 env=dict(env, BUNDLE_TEST_DATE=date),
@@ -1496,8 +1501,10 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
                 text=True,
                 timeout=60,
             )
-            # Workload dispatch still requires installed Airflow.
-            assert result.returncode and failure in result.stderr, result.stderr
+            if failure:
+                assert result.returncode and failure in result.stderr, result.stderr
+            else:
+                assert result.returncode == 0, result.stderr
 
         parse()
         assert db.execute("SELECT filename FROM import_error").fetchall() == [
@@ -1540,17 +1547,21 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         (original,) = instances()
         assert original[1:] == (
             "run",
-            "queued",
+            "success",
             1,
             first[1][1],
             first[1][1],
-            "running",
+            "success",
             "manual",
             "TEST",
             *["2026-01-01 00:00:00.000000"] * 3,
             "hello",
             "manual__2026-01-02T00:00:00+00:00",
         )
+        assert db.execute(
+            """SELECT value FROM xcom_v2 WHERE task_instance_id=? AND key='return_value'""",
+            (original[0],),
+        ).fetchall() == [(42,)]
         broken.write_text("from airflow.sdk import DAG\n")
         db.execute(
             """UPDATE dag SET asset_expression='{}', deadline='[]', is_paused=0
@@ -1586,7 +1597,7 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         sibling, target = stored()
         assert sibling[:-1] == first[0][:-1]
         assert target[2] == 2 and target[1] != first[1][1]
-        assert instances()[-1][1:6] == ("renamed", "queued", 1, target[1], target[1])
+        assert instances()[-1][1:6] == ("renamed", "success", 1, target[1], target[1])
         assert target[4] != first[1][4]
         assert target[6] == "renamed"
         assert sibling[-1] == target[-1] == updated
@@ -1616,6 +1627,45 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             "SELECT has_import_errors FROM dag WHERE dag_id='other'"
         ).fetchone() == (0,)
         assert not db.execute("SELECT 1 FROM import_error").fetchall()
+        failing = updated.replace(
+            "return 42", 'raise ValueError("task failed")'
+        ).replace('state == "success"', 'state == "failed"')
+        probe.write_text(failing)
+        (folder / probe.name).write_text(failing)
+        parse()
+        failed = instances()[-1]
+        assert failed[2] == failed[6] == "failed"
+        assert not db.execute(
+            "SELECT 1 FROM xcom_v2 WHERE task_instance_id=?", (failed[0],)
+        ).fetchall()
+        pipeline = source.read_text().replace(
+            "    run()",
+            """
+    @task
+    def consume(message, day, timestamp, tomorrow) -> dict:
+        from airflow.sdk import get_current_context
+        ti = get_current_context()["ti"]
+        ti.xcom_push(key="message", value=message)
+        assert ti.xcom_pull(key="message") == "hello"
+        assert day == "2026-01-01" and tomorrow == "2026-01-02"
+        assert timestamp == "2026-01-01T00:00:00+00:00"
+        return {"answer": ti.xcom_pull(task_ids="run") + 1}
+
+    run() >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
+""",
+        )
+        probe.write_text(pipeline)
+        (folder / probe.name).write_text(pipeline)
+        parse()
+        assert db.execute(
+            """SELECT x.key, x.value FROM xcom_v2 x
+               JOIN task_instance t ON t.id=x.task_instance_id
+               WHERE t.task_id='consume' ORDER BY x.key"""
+        ).fetchall() == [
+            ("answer", 43),
+            ("message", '"hello"'),
+            ("return_value", '{"answer":43}'),
+        ]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

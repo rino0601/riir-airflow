@@ -290,9 +290,18 @@ def _run_test(
         if executor is not None:
             executor.start()
             stack.callback(executor.end)
-        _lowlevel._run_test_tasks(
-            str(database), identity, dag, executor, dispatch, _wait_for_worker, pattern
+        inline = run is None and executor is None
+        result = _lowlevel._run_test_tasks(
+            str(database),
+            identity,
+            dag,
+            executor,
+            None if inline else dispatch,
+            _wait_for_worker,
+            pattern,
         )
+        if inline:
+            return result
         if run is None:
             from airflow.models.dagrun import DagRun
             from airflow.utils.session import create_session

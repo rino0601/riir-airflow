@@ -184,8 +184,8 @@ fn find_own_coordinate(
     map_index: &Bound<'_, PyAny>,
 ) -> PyResult<Py<PyAny>> {
     // DAG definitions import XCom. Resolve task context only when performing a write.
-    let context_module = py.import("airflow.sdk.definitions._internal.contextmanager")?;
-    let current_context = context_module.getattr("_CURRENT_CONTEXT")?;
+    let current_context =
+        crate::compat::python::sdk::execution_time::context::stack(py)?.into_any();
     let owner = if let Some(trigger_ti) = module_attr(py, "_current_trigger_ti")?
         .call_method0("get")?
         .extract::<Option<Py<PyAny>>>()?

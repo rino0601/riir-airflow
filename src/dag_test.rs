@@ -622,3 +622,107 @@ impl ManualRun {
         Ok(id)
     }
 }
+
+pub(crate) enum InlineOutcome {
+    Success(Vec<(String, String)>),
+    Failed,
+    Skipped,
+}
+
+pub(crate) fn inline_run(database: &str, run: i64) -> Result<String, Error> {
+    Ok(open_database(database)?.query_row(
+        "SELECT json_object('id',id,'dag_id',dag_id,'run_id',run_id,'state',state,
+        'logical_date',logical_date,'data_interval_start',data_interval_start,
+        'data_interval_end',data_interval_end,'start_date',start_date,'end_date',end_date,
+        'run_after',run_after,'clear_number',clear_number,'run_type',run_type,
+        'triggering_user_name',triggering_user_name,'partition_key',partition_key,
+        'partition_date',partition_date,'conf',json(conf),'note',NULL,
+        'consumed_asset_events',json('[]')) FROM dag_run WHERE id=?",
+        [run],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn run_inline<E: From<Error>>(
+    database: &str,
+    id: &str,
+    execute: impl FnOnce() -> Result<InlineOutcome, E>,
+) -> Result<(), E> {
+    let mut db = open_database(database)?;
+    if db.execute("UPDATE task_instance SET state='running',start_date=strftime('%Y-%m-%d %H:%M:%f','now'),
+        updated_at=CURRENT_TIMESTAMP,pid=? WHERE id=? AND working_set AND state='queued'",
+        params![std::process::id(),id]).map_err(Error::Sql)? != 1 {
+        return Err(Error::Invalid("inactive inline task").into());
+    }
+    // User code must run outside the SQLite write transaction.
+    let outcome = execute();
+    let state = match &outcome {
+        Ok(InlineOutcome::Success(_)) => "success",
+        Ok(InlineOutcome::Skipped) => "skipped",
+        _ => "failed",
+    };
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(Error::Sql)?;
+    if tx.execute("UPDATE task_instance SET state=?,end_date=strftime('%Y-%m-%d %H:%M:%f','now'),
+        duration=max(0,unixepoch('now','subsec')-unixepoch(start_date,'subsec')),updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND working_set AND state='running'",params![state,id]).map_err(Error::Sql)? != 1 {
+        return Err(Error::Invalid("inline attempt no longer running").into());
+    }
+    if let Ok(InlineOutcome::Success(values)) = &outcome {
+        for (key, value) in values {
+            write_xcom(&tx, id, key, value)?;
+        }
+    }
+    tx.commit().map_err(Error::Sql)?;
+    outcome.map(drop)
+}
+
+fn write_xcom(db: &Connection, id: &str, key: &str, value: &str) -> Result<(), Error> {
+    db.execute("INSERT INTO xcom_v2(id,task_instance_id,key,value,timestamp,dag_result)
+        VALUES(?,?,?,json(?),CURRENT_TIMESTAMP,0)
+        ON CONFLICT(task_instance_id,key) DO UPDATE SET value=excluded.value,timestamp=excluded.timestamp",
+        params![uuid::Uuid::now_v7().simple().to_string(),id,key,value])?;
+    Ok(())
+}
+
+pub(crate) struct InlineInstance {
+    pub database: String,
+    pub id: String,
+    pub task: String,
+    pub dag: String,
+    pub run: String,
+}
+
+impl InlineInstance {
+    pub fn push(&self, key: &str, value: &str) -> Result<(), Error> {
+        let mut db = open_database(&self.database)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM task_instance WHERE id=? AND working_set AND state='running')",[&self.id],|r|r.get::<_,bool>(0))?{
+            return Err(Error::Invalid("inactive XCom writer"));
+        }
+        write_xcom(&tx, &self.id, key, value)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn pull(
+        &self,
+        task: &str,
+        dag: Option<&str>,
+        run: Option<&str>,
+        key: &str,
+        prior: bool,
+        index: i64,
+    ) -> Result<Option<String>, Error> {
+        use rusqlite::OptionalExtension;
+        Ok(open_database(&self.database)?.query_row(
+            "SELECT CAST(x.value AS TEXT) FROM xcom_v2 x JOIN task_instance t ON t.id=x.task_instance_id
+            JOIN dag_run r USING(dag_id,run_id)
+            WHERE t.dag_id=?1 AND t.task_id=?2 AND t.working_set AND t.region_index=?3 AND x.key=?4
+            AND (t.run_id=?5 OR (?6 AND r.logical_date < (SELECT logical_date FROM dag_run WHERE dag_id=?1 AND run_id=?5)))
+            ORDER BY (t.run_id=?5) DESC,r.logical_date DESC LIMIT 1",
+            params![dag.unwrap_or(&self.dag),task,index,key,run.unwrap_or(&self.run),prior],|r|r.get(0)
+        ).optional()?)
+    }
+}

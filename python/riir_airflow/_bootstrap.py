@@ -24,11 +24,12 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
     loader = _ReplacementLoader(modules)
     sys.meta_path.insert(0, loader)
     try:
-        parents = loader.register(ready)
+        loader.register(ready)
         for name in ready:
             loader.exec_module(modules[name])
         if "airflow" not in modules:
-            for package in parents:
+            # Finish the SDK before the stock root imports settings and plugins.
+            for package in reversed(loader.parents):
                 package.__spec__.loader.exec_module(package)
             for name in sorted(
                 modules.keys() - set(ready), key=lambda n: (n.count("."), n)
@@ -36,9 +37,14 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
                 _install(name, modules[name], loader)
     except BaseException:
         sys.meta_path.remove(loader)
-        for name in ready:
-            if sys.modules.get(name) is modules[name]:
+        for module in reversed(loader.linked):
+            name = module.__name__
+            if sys.modules.get(name) is module:
                 del sys.modules[name]
+            parent_name, _, child = name.rpartition(".")
+            parent = modules.get(parent_name, sys.modules.get(parent_name))
+            if parent is not None and vars(parent).get(child) is module:
+                delattr(parent, child)
         raise
     if "airflow" not in modules:
         sys.meta_path.remove(loader)
@@ -48,6 +54,8 @@ def activate(replacements: Mapping[str, ModuleType] | None = None) -> None:
 class _ReplacementLoader:
     def __init__(self, modules: Mapping[str, ModuleType]) -> None:
         self.modules = modules
+        self.linked = []
+        self.parents = []
         self.packages = set()
         if "airflow" in modules:
             for name in modules:
@@ -55,8 +63,7 @@ class _ReplacementLoader:
                     name = name.rpartition(".")[0]
                     self.packages.add(name)
 
-    def register(self, ready: list[str]) -> list[ModuleType]:
-        parents = []
+    def register(self, ready: list[str]) -> None:
 
         def link(name):
             # A ready child may belong to a package with unported imports.
@@ -73,15 +80,15 @@ class _ReplacementLoader:
                 spec = importlib.machinery.PathFinder.find_spec(name, path)
             module = importlib.util.module_from_spec(spec)
             sys.modules[name] = module
+            self.linked.append(module)
             if parent is not None:
                 setattr(parent, child, module)
             if spec.loader is not self:
-                parents.append(module)
+                self.parents.append(module)
             return module
 
         for name in ready:
             link(name)
-        return parents
 
     def find_spec(self, fullname, path=None, target=None):
         if fullname in self.packages:
@@ -109,16 +116,11 @@ class _ReplacementLoader:
             del module._riir_exec_module
 
 
-def _parent(path: str) -> ModuleType:
+def _install(path: str, module: ModuleType, loader: _ReplacementLoader) -> None:
     parent_name, _, name = path.rpartition(".")
     if not parent_name or not name:
         raise ValueError(f"not a nested Airflow module path: {path}")
-    return importlib.import_module(parent_name)
-
-
-def _install(path: str, module: ModuleType, loader: _ReplacementLoader) -> None:
-    parent = _parent(path)
-    name = path.rpartition(".")[2]
+    parent = importlib.import_module(parent_name)
     original = sys.modules.get(path)
     # The parent may have imported this child and then exported a callable
     # under the same name. Preserve the completed package initialization.

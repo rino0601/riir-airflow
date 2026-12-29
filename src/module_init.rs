@@ -8,7 +8,7 @@ pub(crate) struct Module {
     pub upstream: &'static [&'static str],
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Default)]
 pub(crate) struct Plan {
     pub order: Vec<&'static str>,
     pub blocked: BTreeMap<&'static str, BTreeSet<&'static str>>,

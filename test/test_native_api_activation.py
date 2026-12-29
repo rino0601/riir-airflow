@@ -1436,7 +1436,10 @@ print(json.dumps({
 
 
 @pytest.mark.parametrize("provider", [False, True])
-def test_standalone_airflow_packages(tmp_path, provider):
+@pytest.mark.parametrize(
+    "first_import", ["airflow.sdk.definitions.dag", "airflow.sdk.configuration"]
+)
+def test_standalone_airflow_packages(tmp_path, provider, first_import):
     import importlib.util
     from pathlib import Path
 
@@ -1478,6 +1481,7 @@ sys.path.insert(0, sys.argv[1])
 from riir_airflow import _bootstrap
 _bootstrap.activate()
 from importlib import import_module
+first = import_module(sys.argv[3])
 for name in (
     "airflow._shared",
     "airflow.sdk._shared",
@@ -1605,6 +1609,11 @@ else:
 from airflow.sdk import conf
 from airflow.sdk import configuration as sdk
 assert sdk.conf is conf
+assert first is import_module(sys.argv[3])
+if sys.argv[3] == "airflow.sdk.configuration":
+    assert first.conf is conf
+else:
+    assert first.DAG is DAG
 assert conf.get("core", "dags_folder") == os.path.join(sys.argv[1], "dags")
 assert conf.getint("core", "parallelism") == 17
 assert conf.getint("core", "parallelism", team_name="blue") == 19
@@ -1633,6 +1642,7 @@ if sys.argv[2] == "True":
 """,
             str(tmp_path),
             str(provider),
+            first_import,
         ],
         check=True,
         timeout=30,

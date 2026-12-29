@@ -657,6 +657,7 @@ fn __init__(slf: &Obj<'_>, register_defaults: bool) -> PyResult<()> {
     slf.setattr("_routes", PyDict::new(py))?;
     slf.setattr("_ordered", PyList::empty(py))?;
     slf.setattr("coordinator_importer_error", py.None())?;
+    slf.setattr("_coordinator_type", py.None())?;
     if register_defaults {
         slf.call_method1(
             "register",
@@ -874,20 +875,39 @@ fn pair_definition<'py>(
     }
     Ok(Some((importer.clone(), item.clone())))
 }
-fn manager(py: Python<'_>) -> PyResult<Obj<'_>> {
-    py.import("airflow.sdk.execution_time.coordinator")?
-        .getattr("get_coordinator_manager")
-}
 #[pyfunction(signature=(cls,bundle_name=None))]
 fn from_config<'py>(cls: &Obj<'py>, bundle_name: Option<&str>) -> PyResult<Obj<'py>> {
     let py = cls.py();
     let registry = cls.call0()?;
     let bundle_name = bundle_name.filter(|s| !s.is_empty());
-    if let Some(name) = bundle_name {
-        let build = py
-            .import("airflow.sdk.coordinators._dag_importer")?
-            .getattr("build_coordinator_dag_importers")?;
-        match manager(py)?.call0() {
+    // Keep manager configuration failures non-fatal for Python bundles.
+    let warn = |name: &str, e: PyErr| -> PyResult<()> {
+        py.import("logging")?.call_method1(
+            "warning",
+            ("Cannot load coordinators for %s: %s", name, e.value(py)),
+        )?;
+        Ok(())
+    };
+    if let Some(name) = bundle_name
+        && match conf(py)?.call_method1("getjson", ("sdk", "coordinators")) {
+            Ok(config) => config.is_truthy()?,
+            Err(e) if e.is_instance_of::<PyException>(py) => {
+                warn(name, e)?;
+                false
+            }
+            Err(e) => return Err(e),
+        }
+    {
+        let module = py.import("airflow.sdk.coordinators._dag_importer")?;
+        let build = module.getattr("build_coordinator_dag_importers")?;
+        registry.setattr(
+            "_coordinator_type",
+            module.getattr("CoordinatorDagImporter")?,
+        )?;
+        match py
+            .import("airflow.sdk.execution_time.coordinator")?
+            .call_method0("get_coordinator_manager")
+        {
             Ok(m) => match build.call1((m, name)) {
                 Ok(importers) => {
                     for i in importers.try_iter()? {
@@ -899,12 +919,7 @@ fn from_config<'py>(cls: &Obj<'py>, bundle_name: Option<&str>) -> PyResult<Obj<'
                 }
                 Err(e) => return Err(e),
             },
-            Err(e) if e.is_instance_of::<PyException>(py) => {
-                py.import("logging")?.call_method1(
-                    "warning",
-                    ("Cannot load coordinators for %s: %s", name, e.value(py)),
-                )?;
-            }
+            Err(e) if e.is_instance_of::<PyException>(py) => warn(name, e)?,
             Err(e) => return Err(e),
         }
     }
@@ -947,7 +962,16 @@ fn get_importer_registry<'py>(py: Python<'py>, bundle_name: Option<&str>) -> PyR
 #[pyfunction]
 fn reset_importer_registry(py: Python<'_>) -> PyResult<()> {
     base(py, "get_importer_registry")?.call_method0("cache_clear")?;
-    manager(py)?.call_method0("cache_clear")?;
+    // Only a loaded manager can have cached coordinator instances.
+    let module = py
+        .import("sys")?
+        .getattr("modules")?
+        .call_method1("get", ("airflow.sdk.execution_time.coordinator",))?;
+    if !module.is_none() {
+        module
+            .getattr("get_coordinator_manager")?
+            .call_method0("cache_clear")?;
+    }
     Ok(())
 }
 fn install_registry(m: &Bound<'_, PyModule>) -> PyResult<()> {

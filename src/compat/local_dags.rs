@@ -430,11 +430,12 @@ fn claimed(py: Python<'_>, name: &str, path: &std::path::Path) -> PyResult<bool>
     if !error.is_none() {
         return Err(PyErr::from_value(error));
     }
+    let coordinator = registry.getattr("_coordinator_type")?;
+    if coordinator.is_none() {
+        return Ok(false);
+    }
     let file = py.import("pathlib")?.getattr("Path")?.call1((path,))?;
     let importer = registry.call_method1("get_importer", (&file,))?;
-    let coordinator = py
-        .import("airflow.sdk.coordinators._dag_importer")?
-        .getattr("CoordinatorDagImporter")?;
     Ok(importer.is_instance(&coordinator)?
         && importer.call_method1("can_handle", (file,))?.is_truthy()?)
 }

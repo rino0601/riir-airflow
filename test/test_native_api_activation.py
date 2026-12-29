@@ -2112,8 +2112,10 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
 def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
     import os
     import sqlite3
-    from contextlib import closing
+    from contextlib import closing, nullcontext
     from pathlib import Path
+
+    from .probes.support import execution_api
 
     python, _, env = compat_runtime
     if mode == "wheel":
@@ -2129,6 +2131,8 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
         AIRFLOW__CORE__DAGS_FOLDER=str(folder),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+        AIRFLOW__CORE__PARALLELISM="1",
+        AIRFLOW__API_AUTH__JWT_SECRET="synthetic-secret-probe-" * 3,
         DAG_TEST_NATIVE=str(mode != "airflow"),
     )
     database = migrated_db_factory.prepare(tmp_path, env)
@@ -2152,7 +2156,13 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
         return os.getpid()""",
         )
     )
-    with subprocess.Popen([python, probe], env=env, cwd=tmp_path) as parent:
+    if mode == "wheel":
+        (tmp_path / source.name).write_bytes(probe.read_bytes())
+        probe = tmp_path / source.name
+    with (
+        nullcontext() if mode == "wheel" else execution_api(tmp_path, env),
+        subprocess.Popen([python, probe], env=env, cwd=tmp_path) as parent,
+    ):
         assert parent.wait(timeout=90) == 0
     with closing(sqlite3.connect(database)) as db:
         task, run, pid, value = db.execute("""

@@ -17,8 +17,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let method = functools.getattr("partialmethod")?;
     module.add(
         "stats",
-        py.import("airflow.sdk._shared.observability.metrics")?
-            .getattr("stats")?,
+        py.import("airflow.sdk._shared.observability.metrics.stats")?,
     )?;
     let ns = PyDict::new(py);
     ns.set_item("__module__", MODULE_PATH)?;

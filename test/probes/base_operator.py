@@ -26,6 +26,8 @@ from airflow.sdk.exceptions import (
 
 assert operator.BaseOperator is BaseOperator
 assert operator.BaseAsyncOperator is BaseAsyncOperator
+assert issubclass(BaseOperator, operator.AbstractOperator)
+assert issubclass(MappedOperator, operator.AbstractOperator)
 assert sdk.chain is chain
 assert sdk.chain_linear is chain_linear
 assert sdk.cross_downstream is cross_downstream
@@ -48,6 +50,10 @@ def increment(number):
 
 undated = BaseOperator(task_id="undated")
 assert undated.start_date is None and undated.end_date is None
+assert undated.dag_id == f"adhoc_{undated.owner}"
+assert not undated.get_flat_relative_ids()
+with pytest.raises(ValueError):
+    undated.on_failure_fail_dagrun = True
 dates = {
     "start_date": datetime(2026, 1, 1, 12),
     "end_date": datetime(2026, 1, 2, 12, tzinfo=timezone(timedelta(hours=-5))),
@@ -332,6 +338,8 @@ with dag:
         )
 
 assert list(dependent.iter_mapped_dependencies()) == [decorated]
+assert list(decorated.iter_mapped_dependants()) == [dependent]
+assert dependent.is_mapped and dependent.get_needs_expansion()
 assert dependent.upstream_task_ids == {decorated.task_id}
 assert render_index(mapped, 1).execute(context={}) == 3
 assert render_index(mapped, 0).execute(context={}) == 2

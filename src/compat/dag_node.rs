@@ -136,7 +136,10 @@ fn flat_ids(
                 .map_err(|_| PyValueError::new_err(format!("depth must be non-negative, got {d}")))
         })
         .transpose()?;
-    let dag = s.getattr("dag")?;
+    let dag = s.call_method0("get_dag")?;
+    if dag.is_none() {
+        return Ok(Default::default());
+    }
     crate::dag_graph::relative_ids(direct_ids(s, upstream)?.extract()?, depth, |id| {
         dag.getattr("task_dict")?
             .get_item(id)?
@@ -146,7 +149,7 @@ fn flat_ids(
 }
 #[pyfunction(signature=(s,upstream=false,depth=None))]
 fn flat(s: Obj<'_>, upstream: bool, depth: Option<i64>) -> PyResult<Vec<Obj<'_>>> {
-    let dag = s.getattr("dag")?;
+    let dag = s.call_method0("get_dag")?;
     flat_ids(s, upstream, depth)?
         .into_iter()
         .map(|id| dag.getattr("task_dict")?.get_item(id))

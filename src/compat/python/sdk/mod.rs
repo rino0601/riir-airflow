@@ -29,7 +29,10 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         "conf" => py.import("airflow.sdk.configuration")?,
         "DAG" | "dag" => py.import("airflow.sdk.definitions.dag")?,
         "Param" | "ParamsDict" => py.import(definitions::param::MODULE_PATH)?,
-        "TriggerRule" => return Ok(crate::compat::datamodels::class(py, name)?.unbind()),
+        "BaseOperator" | "BaseAsyncOperator" => py.import("airflow.sdk.bases.operator")?,
+        "TriggerRule" | "WeightRule" => {
+            return Ok(crate::compat::datamodels::class(py, name)?.unbind());
+        }
         "TaskGroup" => py.import(definitions::taskgroup::MODULE_PATH)?,
         "Asset" | "AssetAccessControl" => py.import("airflow.sdk.definitions.asset")?,
         "XComArg" => py.import("airflow.sdk.definitions.xcom_arg")?,

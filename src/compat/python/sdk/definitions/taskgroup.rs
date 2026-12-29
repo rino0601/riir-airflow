@@ -370,7 +370,7 @@ fn add<'p>(s: Obj<'p>, task: Obj<'p>) -> PyResult<Obj<'p>> {
             old.getattr("children")?
                 .call_method1("pop", (task.getattr("node_id")?, py.None()))?;
         } else if task.is_instance(
-            &py.import("airflow.sdk.definitions._internal.abstractoperator")?
+            &py.import("airflow.sdk.bases.operator")?
                 .getattr("AbstractOperator")?,
         )? {
             return Err(error(
@@ -500,7 +500,7 @@ fn iterate(s: Obj<'_>) -> PyResult<Obj<'_>> {
 fn iter_tasks(s: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = s.py();
     let operator = py
-        .import("airflow.sdk.definitions._internal.abstractoperator")?
+        .import("airflow.sdk.bases.operator")?
         .getattr("AbstractOperator")?;
     let mut queue = VecDeque::from([s]);
     let mut tasks = Vec::new();
@@ -688,7 +688,7 @@ fn update_relative<'p>(
             .call_method1("add", (target.getattr("group_id")?,))?;
     } else {
         let node = py
-            .import("airflow.sdk.definitions._internal.abstractoperator")?
+            .import("airflow.sdk.bases.operator")?
             .getattr("AbstractOperator")?;
         for task in other.getattr("roots")?.try_iter()? {
             let task = task?;

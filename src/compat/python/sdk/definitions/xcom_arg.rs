@@ -79,7 +79,7 @@ fn iter_xcom_references<'py>(arg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyA
         && arg.hasattr("template_fields")?
         && arg.is_instance(&symbol(
             py,
-            "airflow.sdk.definitions._internal.abstractoperator",
+            "airflow.sdk.bases.operator",
             "AbstractOperator",
         )?)?
     {

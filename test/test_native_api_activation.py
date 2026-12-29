@@ -1432,6 +1432,8 @@ print(json.dumps({
         "airflow.sdk.definitions.dag",
         "airflow.sdk.configuration",
         "airflow.sdk.definitions.xcom_arg",
+        "airflow.sdk.definitions.mappedoperator",
+        "airflow.sdk.bases.operator",
     ],
 )
 def test_standalone_airflow_packages(tmp_path, provider, first_import):
@@ -1484,7 +1486,7 @@ _bootstrap.activate()
 assert importers is import_module("airflow.sdk.importers")
 assert importers.python_importer is import_module("airflow.sdk.importers.python_importer")
 assert importer_type is python_importer.PythonDagImporter is importers.PythonDagImporter
-for missing in ("airflow.sdk.bases.operator", "airflow.sdk.bases.branch"):
+for missing in ("airflow.sdk.bases.branch",):
     try:
         import_module(missing)
     except ModuleNotFoundError as error:
@@ -1525,6 +1527,33 @@ assert env.from_string("{{ n | double }}").render() == 42
 sandbox = templated.get_template_env(force_sandboxed=True)
 assert isinstance(sandbox, SandboxedEnvironment)
 assert sandbox.from_string("{{ day | ds_nodash }}").render(day=datetime.date(2026, 1, 2)) == "20260102"
+from airflow.sdk import BaseOperator
+from airflow.sdk.bases import operator
+from airflow.sdk.definitions.mappedoperator import MappedOperator
+assert BaseOperator is operator.BaseOperator
+assert issubclass(BaseOperator, operator.AbstractOperator)
+assert issubclass(MappedOperator, operator.AbstractOperator)
+
+class RenderTask(BaseOperator):
+    template_fields = ("message",)
+    def __init__(self, *, message, **kwargs):
+        super().__init__(**kwargs)
+        self.message = message
+
+    def execute(self, context):
+        return self.message
+
+with templated:
+    start = BaseOperator(task_id="start")
+    with TaskGroup("group"):
+        end = RenderTask(task_id="end", message="{{ n | double }}")
+    start >> end
+assert templated.get_task("group.end") is end
+assert end.label == "end" and end.upstream_list == [start]
+assert start.downstream_list == [end] and not start.upstream_task_ids
+assert not end.is_mapped and not end.get_needs_expansion()
+end.render_template_fields({})
+assert end.execute(context={}) == 42
 from airflow.sdk import Param, ParamsDict
 from airflow.sdk.bases.timetable import BaseTimetable
 from airflow.sdk.definitions import param
@@ -1651,6 +1680,10 @@ if sys.argv[3] == "airflow.sdk.configuration":
     assert first.conf is conf
 elif sys.argv[3] == "airflow.sdk.definitions.xcom_arg":
     assert first.XComArg is XComArg
+elif sys.argv[3] == "airflow.sdk.bases.operator":
+    assert first.BaseOperator is BaseOperator
+elif sys.argv[3] == "airflow.sdk.definitions.mappedoperator":
+    assert first.MappedOperator is MappedOperator
 else:
     assert first.DAG is DAG
 assert conf.get("core", "dags_folder") == os.path.join(sys.argv[1], "dags")

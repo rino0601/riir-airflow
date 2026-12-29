@@ -2105,3 +2105,60 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
         assert encrypted and description == "probe"
         assert Fernet(key).decrypt(value.encode()) == b'{\n  "count": 3\n}'
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+@pytest.mark.differential
+@pytest.mark.parametrize("mode", ["airflow", "riir", "wheel"])
+def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
+    import os
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    python, _, env = compat_runtime
+    if mode == "wheel":
+        _install_task_provider(tmp_path)
+    else:
+        python = sys.executable
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__DAGS_FOLDER=str(folder),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+        DAG_TEST_NATIVE=str(mode != "airflow"),
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
+    probe = folder / source.name
+    script = source.read_text().replace(
+        "dag.test(**options)", "dag.test(use_executor=True, **options)"
+    )
+    probe.write_text(
+        script.replace(
+            "return 42",
+            """from airflow.sdk.log import mask_secret, redact
+        token = "synthetic.+[360]"
+        assert redact(token) == token
+        assert mask_secret(token) is None
+        assert redact(f"prefix {token}/{token}") == "prefix ***/***"
+        mask_secret({"apiToken": ["demo-value"], "label": "visible"})
+        mask_secret("tiny")
+        assert redact(["demo-value", "visible", "tiny"]) == ["***", "visible", "tiny"]
+        assert redact({"privateKey": ["sample", 1]}, replacement="X") == {"privateKey": ["X", 1]}
+        return os.getpid()""",
+        )
+    )
+    with subprocess.Popen([python, probe], env=env, cwd=tmp_path) as parent:
+        assert parent.wait(timeout=90) == 0
+    with closing(sqlite3.connect(database)) as db:
+        task, run, pid, value = db.execute("""
+            SELECT t.state, r.state, t.pid, x.value
+            FROM task_instance t JOIN dag_run r USING(dag_id, run_id)
+            JOIN xcom_v2 x ON x.task_instance_id=t.id AND x.key='return_value'
+        """).fetchone()
+    assert task == run == "success"
+    assert pid and pid != parent.pid and value == pid

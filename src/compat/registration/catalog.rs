@@ -148,6 +148,7 @@ macro_rules! catalog {
         if $standalone {
             $add!(super::python::package, "airflow" => &[], &[]);
             $add!(super::python::sdk::package, "airflow.sdk" => &[], &[]);
+            $add!(super::python::sdk::log::module, "airflow.sdk.log" => &["airflow.sdk.configuration"], &[]);
         } else {
             $add!(super::providers_discovery::register => {
                 "airflow._shared.providers_discovery" => &[], &["airflow._shared.providers_discovery.providers_discovery"];

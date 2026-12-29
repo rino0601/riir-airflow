@@ -8,6 +8,7 @@ mod dag_test;
 mod executor;
 mod http;
 mod local_dags;
+mod masking;
 mod module_init;
 mod process_title;
 mod provider_runtime;

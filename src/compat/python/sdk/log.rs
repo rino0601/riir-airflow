@@ -1,0 +1,175 @@
+use crate::masking::{Masks, Policy};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
+use std::sync::Mutex;
+
+#[pyclass(frozen)]
+struct Masker {
+    policy: Policy,
+    adapter: Option<Py<PyAny>>,
+    masks: Mutex<Masks>,
+}
+
+pub(crate) fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let m = PyModule::new(py, "airflow.sdk.log")?;
+    m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
+    Ok(m)
+}
+
+#[pyfunction]
+fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let conf = m
+        .py()
+        .import("airflow.sdk.configuration")?
+        .getattr("conf")?;
+    let hide = conf
+        .call_method1("getboolean", ("core", "hide_sensitive_var_conn_fields"))?
+        .extract()?;
+    let extra: String = conf
+        .call_method1("get", ("core", "sensitive_var_conn_names"))?
+        .extract()?;
+    let minimum = conf
+        .call_method1("getint", ("logging", "min_length_masked_secret"))?
+        .extract()?;
+    let adapter = conf
+        .call_method1("getimport", ("logging", "secret_mask_adapter"))?
+        .extract()?;
+    m.add(
+        "_masker",
+        Masker {
+            policy: Policy::new(hide, &extra, minimum),
+            adapter,
+            masks: Mutex::default(),
+        },
+    )?;
+    m.add_function(wrap_pyfunction!(mask_secret, m)?)?;
+    m.add_function(wrap_pyfunction!(redact, m)?)
+}
+
+#[pyfunction(pass_module, signature=(secret,name=None))]
+fn mask_secret(
+    m: &Bound<'_, PyModule>,
+    secret: &Bound<'_, PyAny>,
+    name: Option<&str>,
+) -> PyResult<()> {
+    m.getattr("_masker")?
+        .cast::<Masker>()?
+        .get()
+        .register(secret, name.unwrap_or_default(), 0)
+}
+
+impl Masker {
+    fn add(&self, value: String) {
+        if self.policy.accepts(&value) {
+            self.masks.lock().unwrap().add(value);
+        }
+    }
+
+    fn register(&self, value: &Bound<'_, PyAny>, name: &str, depth: usize) -> PyResult<()> {
+        if depth > 128 {
+            return Err(pyo3::exceptions::PyRecursionError::new_err("nested secret"));
+        }
+        if let Ok(dict) = value.cast::<PyDict>() {
+            for (key, item) in dict.iter() {
+                self.register(&item, key.extract().unwrap_or_default(), depth + 1)?;
+            }
+        } else if let Ok(text) = value.cast::<PyString>() {
+            let s = text.to_str()?;
+            if self.policy.accepts(s) && (name.is_empty() || self.policy.sensitive(name)) {
+                self.add(s.to_owned());
+                if let Some(adapter) = &self.adapter {
+                    let adapted = adapter.bind(value.py()).call1((text,))?;
+                    if adapted.is_instance_of::<PyString>() {
+                        self.add(adapted.extract()?);
+                    } else {
+                        for item in adapted.try_iter()? {
+                            self.add(item?.extract()?);
+                        }
+                    }
+                }
+            }
+        } else if let Ok(items) = value.try_iter() {
+            for item in items {
+                self.register(&item?, name, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[pyfunction(pass_module, signature=(value,name=None,max_depth=None,replacement="***"))]
+fn redact<'py>(
+    m: &Bound<'py, PyModule>,
+    value: &Bound<'py, PyAny>,
+    name: Option<&str>,
+    max_depth: Option<i64>,
+    replacement: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let state = m.getattr("_masker")?.cast_into::<Masker>()?;
+    let masker = state.get();
+    Redaction {
+        masker,
+        replacement,
+        limit: max_depth.filter(|d| *d != 0).unwrap_or(5),
+    }
+    .walk(value, masker.policy.sensitive(name.unwrap_or_default()), 0)
+}
+
+struct Redaction<'a> {
+    masker: &'a Masker,
+    replacement: &'a str,
+    limit: i64,
+}
+
+impl Redaction<'_> {
+    fn walk<'py>(
+        &self,
+        value: &Bound<'py, PyAny>,
+        hidden: bool,
+        depth: i64,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let py = value.py();
+        if depth > 128 {
+            return Ok(PyString::new(py, "<redaction-failed>").into_any());
+        }
+        if hidden && (depth > self.limit || value.is_instance_of::<PyString>()) {
+            return Ok(PyString::new(py, self.replacement).into_any());
+        }
+        if let Ok(dict) = value.cast::<PyDict>() {
+            let out = PyDict::new(py);
+            for (key, item) in dict.iter() {
+                let hide = hidden
+                    || self
+                        .masker
+                        .policy
+                        .sensitive(key.extract().unwrap_or_default());
+                out.set_item(key, self.walk(&item, hide, depth + 1)?)?;
+            }
+            return Ok(out.into_any());
+        }
+        if value.is_instance_of::<PyList>()
+            || value.is_instance_of::<PyTuple>()
+            || value.is_instance_of::<PySet>()
+        {
+            let items = value
+                .try_iter()?
+                .map(|item| self.walk(&item?, hidden, depth + 1))
+                .collect::<PyResult<Vec<_>>>()?;
+            return if value.is_instance_of::<PyList>() {
+                Ok(PyList::new(py, items)?.into_any())
+            } else {
+                Ok(PyTuple::new(py, items)?.into_any())
+            };
+        }
+        if let Ok(text) = value.cast::<PyString>() {
+            let result = self
+                .masker
+                .masks
+                .lock()
+                .unwrap()
+                .replace(text.to_str()?, self.replacement);
+            return Ok(PyString::new(py, &result).into_any());
+        }
+        Ok(value.clone())
+    }
+}

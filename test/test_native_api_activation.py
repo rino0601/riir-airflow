@@ -1702,6 +1702,8 @@ elif sys.argv[3] == "airflow.sdk.bases.operator":
 elif sys.argv[3] == "airflow.sdk.definitions.mappedoperator":
     assert first.MappedOperator is MappedOperator
 elif sys.argv[3] == "airflow.sdk.definitions.decorators":
+    from airflow.sdk.definitions.context import get_current_context
+    assert airflow.sdk.get_current_context is get_current_context
     for name in ("task", "task_group", "result", "setup", "teardown"):
         assert getattr(first, name) is getattr(airflow.sdk, name)
 else:
@@ -1733,7 +1735,7 @@ if sys.argv[2] == "True":
     assert airflow.sdk.task.python is python_task
     os.environ["DAG_TEST_NATIVE"] = "True"
     os.environ["AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"] = "0"
-    probe = importers.FilesystemDagDefinition(root / "bundle_test_probe.py")
+    probe = importers.FilesystemDagDefinition(bundle.path / "bundle_test_probe.py")
     parsed = importer.import_definition(probe, bundle)
     assert parsed.success, parsed.errors
     dags = {d.dag_id: d for d in parsed.dags}

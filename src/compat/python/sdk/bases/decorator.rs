@@ -1,4 +1,5 @@
 use crate::compat::definition_context as scope;
+use crate::compat::python::sdk::definitions::taskgroup as groups;
 use crate::compat::timezone::utc_date;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -9,7 +10,6 @@ pub const MODULE_PATH: &str = "airflow.sdk.bases.decorator";
 const OP: &str = "airflow.sdk.bases.operator";
 const MAP: &str = "airflow.sdk.definitions.mappedoperator";
 const INPUT: &str = "airflow.sdk.definitions._internal.expandinput";
-use crate::compat::python::sdk::definitions::taskgroup as groups;
 const XCOM: &str = "airflow.sdk.definitions.xcom_arg";
 type Obj<'p> = Bound<'p, PyAny>;
 type Dict<'p> = Bound<'p, PyDict>;

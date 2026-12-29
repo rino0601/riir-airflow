@@ -1,5 +1,6 @@
 use super::timetables::interval::delta_type;
 use crate::compat::definition_context as scope;
+use crate::compat::python::sdk::definitions::taskgroup as groups;
 use crate::compat::timezone::{register_default, utc_date};
 use crate::dag_test::{self, Backoff, Input, Runtime, Task};
 use pyo3::exceptions::{
@@ -12,7 +13,6 @@ use std::collections::HashMap;
 type Obj<'p> = Bound<'p, PyAny>;
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.dag";
 const PARAM: &str = "airflow.sdk.definitions.param";
-use crate::compat::python::sdk::definitions::taskgroup as groups;
 fn attr<'p>(py: Python<'p>, module: &str, name: &str) -> PyResult<Obj<'p>> {
     py.import(module)?.getattr(name)
 }

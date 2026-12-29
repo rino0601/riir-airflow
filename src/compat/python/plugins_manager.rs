@@ -664,6 +664,13 @@ registry_function!(
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, MODULE_PATH)?;
+    m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
+    Ok(m)
+}
+
+#[pyfunction]
+fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
     m.setattr(
         "__doc__",
         "Discover Airflow plugins and expose their extensions.",
@@ -698,28 +705,28 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     ] {
         plugin.setattr(field, PyList::empty(py))?;
     }
-    m.add_function(wrap_pyfunction!(shared_export, &m)?)?;
-    m.add_function(wrap_pyfunction!(_get_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(ensure_plugins_loaded, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_import_errors, &m)?)?;
-    m.add_function(wrap_pyfunction!(validate_plugin_teams, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_global_operator_extra_links, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_operator_extra_links, &m)?)?;
-    m.add_function(wrap_pyfunction!(_get_extra_link_class_teams, &m)?)?;
-    m.add_function(wrap_pyfunction!(is_extra_link_visible_to_team, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_scheduling_class_teams, &m)?)?;
-    m.add_function(wrap_pyfunction!(integrate_macros_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(integrate_listener_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_flask_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_fastapi_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_plugin_info, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_timetables_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_partition_mapper_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_windows_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_deadline_references_plugins, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_priority_weight_strategy_plugins, &m)?)?;
-    install_translations(&m)?;
-    install_ui(&m)?;
+    m.add_function(wrap_pyfunction!(shared_export, m)?)?;
+    m.add_function(wrap_pyfunction!(_get_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(ensure_plugins_loaded, m)?)?;
+    m.add_function(wrap_pyfunction!(get_import_errors, m)?)?;
+    m.add_function(wrap_pyfunction!(validate_plugin_teams, m)?)?;
+    m.add_function(wrap_pyfunction!(get_global_operator_extra_links, m)?)?;
+    m.add_function(wrap_pyfunction!(get_operator_extra_links, m)?)?;
+    m.add_function(wrap_pyfunction!(_get_extra_link_class_teams, m)?)?;
+    m.add_function(wrap_pyfunction!(is_extra_link_visible_to_team, m)?)?;
+    m.add_function(wrap_pyfunction!(get_scheduling_class_teams, m)?)?;
+    m.add_function(wrap_pyfunction!(integrate_macros_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(integrate_listener_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(get_flask_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(get_fastapi_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(get_plugin_info, m)?)?;
+    m.add_function(wrap_pyfunction!(get_timetables_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(get_partition_mapper_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(get_windows_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(get_deadline_references_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(get_priority_weight_strategy_plugins, m)?)?;
+    install_translations(m)?;
+    install_ui(m)?;
 
     for name in [
         "_get_plugins",
@@ -734,7 +741,7 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     .into_iter()
     .chain(CLASS_REGISTRIES.iter().map(|&(name, _)| name))
     {
-        cache_function(&m, name)?;
+        cache_function(m, name)?;
     }
     let exports = PyList::new(py, SHARED_EXPORTS.iter().copied())?;
     for name in m.dict().keys().iter() {
@@ -743,7 +750,7 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         }
     }
     m.add("__all__", exports)?;
-    Ok(m)
+    Ok(())
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

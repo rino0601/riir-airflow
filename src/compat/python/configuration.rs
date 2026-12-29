@@ -200,13 +200,6 @@ const RENAMES: &[(&str, &str, &str, &str, &str)] = &[
 pub(in crate::compat) fn register(modules: &Bound<'_, PyDict>) -> PyResult<()> {
     let m = PyModule::new(modules.py(), MODULE)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_airflow_home, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_airflow_config, &m)?)?;
-    m.add_function(wrap_pyfunction!(create_default_config_parser, &m)?)?;
-    m.add_function(wrap_pyfunction!(initialize_secrets_backends, &m)?)?;
-    m.add_function(wrap_pyfunction!(ensure_secrets_loaded, &m)?)?;
-    m.add_function(wrap_pyfunction!(get_custom_secret_backend, &m)?)?;
-    m.add_function(wrap_pyfunction!(initialize_auth_manager, &m)?)?;
     modules.set_item(MODULE, m)
 }
 
@@ -419,6 +412,13 @@ fn load_test_config(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
 
 #[pyfunction]
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(get_airflow_home, m)?)?;
+    m.add_function(wrap_pyfunction!(get_airflow_config, m)?)?;
+    m.add_function(wrap_pyfunction!(create_default_config_parser, m)?)?;
+    m.add_function(wrap_pyfunction!(initialize_secrets_backends, m)?)?;
+    m.add_function(wrap_pyfunction!(ensure_secrets_loaded, m)?)?;
+    m.add_function(wrap_pyfunction!(get_custom_secret_backend, m)?)?;
+    m.add_function(wrap_pyfunction!(initialize_auth_manager, m)?)?;
     let py = m.py();
     let home = get_airflow_home(py)?;
     let path = get_airflow_config(py, &home)?;
@@ -437,7 +437,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     }
     m.add(
         "AirflowConfigException",
-        super::exceptions::module(py)?.getattr("AirflowConfigException")?,
+        super::exceptions::config_exception(py)?,
     )?;
     let class = parser_class(m, false)?;
     m.add("AirflowConfigParser", &class)?;

@@ -174,6 +174,13 @@ fn window_namespace<'py>(
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
     let builtins = py.import("builtins")?;
     let typing = py.import("typing")?;
     module.add("ClassVar", typing.getattr("ClassVar")?)?;
@@ -211,13 +218,13 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let defaults = PyDict::new(py);
     defaults.set_item("direction", direction.getattr("FORWARD")?)?;
     let init = py.import("functools")?.getattr("partial")?.call(
-        (wrap_pyfunction!(init_direction, &module)?,),
+        (wrap_pyfunction!(init_direction, module)?,),
         Some(&defaults),
     )?;
     namespace.set_item(
         "__init__",
         annotated_method(
-            &module,
+            module,
             init,
             "Window.__init__",
             Some(("direction", direction)),
@@ -230,16 +237,16 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     namespace.set_item(
         "serialize",
         annotated_method(
-            &module,
-            wrap_pyfunction!(serialize, &module)?.into_any(),
+            module,
+            wrap_pyfunction!(serialize, module)?.into_any(),
             "Window.serialize",
             None,
             serialized_type.clone(),
         )?,
     )?;
     let deserialize = annotated_method(
-        &module,
-        wrap_pyfunction!(deserialize, &module)?.into_any(),
+        module,
+        wrap_pyfunction!(deserialize, module)?.into_any(),
         "Window.deserialize",
         Some(("data", serialized_type)),
         PyString::new(py, "Window").into_any(),
@@ -294,8 +301,8 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     options.set_item(
         "converter",
         annotated_method(
-            &module,
-            wrap_pyfunction!(convert_segments, &module)?.into_any(),
+            module,
+            wrap_pyfunction!(convert_segments, module)?.into_any(),
             "_convert_segments",
             Some(("segments", PyString::new(py, "Iterable[str]").into_any())),
             PyString::new(py, "frozenset[str]").into_any(),
@@ -307,7 +314,7 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     )?;
     let segment = class.call1(("SegmentWindow", bases, namespace))?;
     module.add("SegmentWindow", attrs.call_method1("define", (segment,))?)?;
-    Ok(module)
+    Ok(())
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

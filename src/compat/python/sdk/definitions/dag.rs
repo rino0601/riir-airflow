@@ -24,16 +24,16 @@ fn exception(py: Python<'_>, name: &str, msg: String) -> PyResult<PyErr> {
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, MODULE_PATH)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
-    m.add_function(wrap_pyfunction!(dag, &m)?)?;
-    m.add_function(wrap_pyfunction!(_create_timetable, &m)?)?;
-    m.add_function(wrap_pyfunction!(_run_task, &m)?)?;
-    m.add("__all__", vec!["DAG", "dag"])?;
-    m.add("TAG_MAX_LEN", 100)?;
     Ok(m)
 }
 
 #[pyfunction]
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(dag, m)?)?;
+    m.add_function(wrap_pyfunction!(_create_timetable, m)?)?;
+    m.add_function(wrap_pyfunction!(_run_task, m)?)?;
+    m.add("__all__", vec!["DAG", "dag"])?;
+    m.add("TAG_MAX_LEN", 100)?;
     let py = m.py();
     let ns = PyDict::new(py);
     let method = attr(py, "functools", "partialmethod")?;

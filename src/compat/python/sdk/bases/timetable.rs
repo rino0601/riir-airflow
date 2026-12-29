@@ -63,6 +63,13 @@ pub fn module<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
-    module.add("BaseTimetable", create_class(py, &module)?)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
     Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
+    module.add("BaseTimetable", create_class(py, module)?)?;
+    Ok(())
 }

@@ -51,7 +51,9 @@ use super::python::{
 use pyo3::{exceptions::PyImportError, prelude::*, types::PyDict};
 
 #[pyfunction]
-pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+pub(crate) fn airflow_module_replacements(
+    py: Python<'_>,
+) -> PyResult<(Bound<'_, PyDict>, Vec<&'static str>)> {
     let modules = PyDict::new(py);
     let standalone;
     macro_rules! register {
@@ -65,7 +67,10 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
                 let params = modules
                     .get_item(param::MODULE_PATH)?
                     .ok_or_else(|| PyImportError::new_err("Missing parameter module"))?;
-                param::register_defaults(params.cast::<PyModule>()?)?;
+                params.setattr(
+                    "_riir_exec_module",
+                    wrap_pyfunction!(param::standalone, py)?,
+                )?;
             }
         };
         ($factory:path => $group:tt) => {
@@ -78,8 +83,6 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
     catalog::catalog!(register, standalone);
     let declarations = catalog::declarations(standalone);
     let plan = crate::module_init::plan(&declarations).map_err(PyImportError::new_err)?;
-    // Bootstrap still owns execution. Verify the exact set, including grouped
-    // factories, without reordering creation or invoking any initializers.
     for name in &plan.order {
         crate::python::validate_registration(name, standalone).map_err(PyImportError::new_err)?;
         let module = modules
@@ -94,5 +97,10 @@ pub(crate) fn airflow_module_replacements(py: Python<'_>) -> PyResult<Bound<'_, 
     if modules.len() != plan.order.len() {
         return Err(PyImportError::new_err("Undeclared Airflow registration"));
     }
-    Ok(modules)
+    let ready = plan
+        .order
+        .into_iter()
+        .filter(|name| !plan.blocked.contains_key(name))
+        .collect();
+    Ok((modules, ready))
 }

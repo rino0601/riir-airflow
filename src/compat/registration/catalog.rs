@@ -1,6 +1,6 @@
 // The same declarations drive PyO3 registration and the offline check.
 // Each factory is followed by its registered prerequisites and unported imports.
-// Keep construction order independent of the future execution order.
+// Keep construction order independent of the execution order.
 macro_rules! catalog {
     ($add:ident, $standalone:ident) => {{
         $add!(importers::register_group => {
@@ -111,7 +111,7 @@ macro_rules! catalog {
             &[],
             &["airflow.sdk.definitions._internal.logging_mixin"]);
         $add!(lineage::legacy_module, "airflow.lineage" => &[], &["airflow.utils.deprecation_tools"]);
-        // Standalone supplies NOTSET and ResolveMixin during registration.
+        // Standalone supplies NOTSET and ResolveMixin during initialization.
         $add!(param::module, "airflow.sdk.definitions.param" =>
             &[],
             if $standalone { &[] } else { &["airflow.sdk.definitions._internal.types",

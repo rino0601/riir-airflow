@@ -73,6 +73,13 @@ fn replace<'py>(
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
     let abc = py.import("abc")?;
     let abc_meta = abc.getattr("ABCMeta")?;
     let abstractmethod = abc.getattr("abstractmethod")?;
@@ -95,32 +102,32 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     namespace.set_item("operators", PyList::empty(py))?;
 
     // Wrap Rust callables so abc can mark them before creating the class.
-    let name_fn = abstractmethod.call1((partial.call1((wrap_pyfunction!(name, &module)?,))?,))?;
+    let name_fn = abstractmethod.call1((partial.call1((wrap_pyfunction!(name, module)?,))?,))?;
     namespace.set_item("name", property_type.call1((name_fn,))?)?;
 
-    let xcom = wrap_pyfunction!(xcom_key, &module)?;
+    let xcom = wrap_pyfunction!(xcom_key, module)?;
     namespace.set_item("xcom_key", property_type.call1((xcom,))?)?;
 
-    let get_link_fn = partial.call1((wrap_pyfunction!(get_link, &module)?,))?;
+    let get_link_fn = partial.call1((wrap_pyfunction!(get_link, module)?,))?;
     let get_link_fn = abstractmethod.call1((get_link_fn,))?;
     namespace.set_item("get_link", partialmethod.call1((get_link_fn,))?)?;
 
     namespace.set_item("__slots__", ("__weakref__",))?;
     namespace.set_item("__match_args__", PyTuple::empty(py))?;
     for (key, function) in [
-        ("__init__", wrap_pyfunction!(init, &module)?),
-        ("__repr__", wrap_pyfunction!(link_repr, &module)?),
-        ("__eq__", wrap_pyfunction!(equal, &module)?),
-        ("__getstate__", wrap_pyfunction!(getstate, &module)?),
-        ("__setstate__", wrap_pyfunction!(setstate, &module)?),
-        ("__replace__", wrap_pyfunction!(replace, &module)?),
+        ("__init__", wrap_pyfunction!(init, module)?),
+        ("__repr__", wrap_pyfunction!(link_repr, module)?),
+        ("__eq__", wrap_pyfunction!(equal, module)?),
+        ("__getstate__", wrap_pyfunction!(getstate, module)?),
+        ("__setstate__", wrap_pyfunction!(setstate, module)?),
+        ("__replace__", wrap_pyfunction!(replace, module)?),
     ] {
         namespace.set_item(key, partialmethod.call1((function,))?)?;
     }
 
     let base_operator_link = abc_meta.call1(("BaseOperatorLink", PyTuple::empty(py), namespace))?;
     module.add("BaseOperatorLink", base_operator_link)?;
-    Ok(module)
+    Ok(())
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

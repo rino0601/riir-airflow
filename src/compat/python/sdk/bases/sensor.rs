@@ -9,13 +9,13 @@ pub const MODULE_PATH: &str = "airflow.sdk.bases.sensor";
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, MODULE_PATH)?;
     m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
-    m.add_function(wrap_pyfunction!(poke_mode_only, &m)?)?;
     Ok(m)
 }
 
 #[pyfunction]
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
+    m.add_function(wrap_pyfunction!(poke_mode_only, m)?)?;
     let builtins = py.import("builtins")?;
     let method = py.import("functools")?.getattr("partialmethod")?;
     let result = PyDict::new(py);

@@ -125,8 +125,15 @@ fn skip_if(
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let m = PyModule::new(py, MODULE_PATH)?;
-    m.add_function(wrap_pyfunction!(run_if, &m)?)?;
-    m.add_function(wrap_pyfunction!(skip_if, &m)?)?;
-    m.add("__all__", PyList::new(py, ["run_if", "skip_if"])?)?;
+    m.add_function(wrap_pyfunction!(_riir_exec_module, &m)?)?;
     Ok(m)
+}
+
+#[pyfunction]
+fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    m.add_function(wrap_pyfunction!(run_if, m)?)?;
+    m.add_function(wrap_pyfunction!(skip_if, m)?)?;
+    m.add("__all__", PyList::new(py, ["run_if", "skip_if"])?)?;
+    Ok(())
 }

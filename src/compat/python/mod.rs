@@ -16,10 +16,16 @@ use pyo3::prelude::*;
 
 pub(super) fn package(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, "airflow")?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("__version__", "3.4.0")?;
     module.add("__all__", vec!["__version__", "DAG", "Asset", "XComArg"])?;
-    module.add_function(wrap_pyfunction!(__getattr__, &module)?)?;
-    Ok(module)
+    module.add_function(wrap_pyfunction!(__getattr__, module)?)?;
+    Ok(())
 }
 
 #[pyfunction]

@@ -153,9 +153,14 @@ pub fn register_legacy(modules: &Bound<'_, PyDict>) -> PyResult<()> {
     let py = modules.py();
     let package = PyModule::new(py, PACKAGE)?;
     package.setattr("__path__", PyList::empty(py))?;
-    package.add_function(wrap_pyfunction!(resolve, &package)?)?;
+    package.add_function(wrap_pyfunction!(_riir_exec_module, &package)?)?;
     modules.set_item(PACKAGE, package)?;
     let base = PyModule::new(py, BASE)?;
-    base.add_function(wrap_pyfunction!(resolve, &base)?)?;
+    base.add_function(wrap_pyfunction!(_riir_exec_module, &base)?)?;
     modules.set_item(BASE, base)
+}
+
+#[pyfunction]
+fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(resolve, m)?)
 }

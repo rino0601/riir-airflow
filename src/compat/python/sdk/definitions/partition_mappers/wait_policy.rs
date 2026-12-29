@@ -31,6 +31,13 @@ fn class_namespace<'py>(py: Python<'py>, doc: &str) -> PyResult<Bound<'py, PyDic
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
     let class = py.import("builtins")?.getattr("type")?;
     let attrs = py.import("attrs")?;
     let options = PyDict::new(py);
@@ -69,14 +76,14 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     annotations.set_item("n", "int")?;
     minimum_namespace.set_item("__annotations__", annotations)?;
     let field_options = PyDict::new(py);
-    field_options.set_item("validator", wrap_pyfunction!(validate_n, &module)?)?;
+    field_options.set_item("validator", wrap_pyfunction!(validate_n, module)?)?;
     minimum_namespace.set_item("n", attrs.getattr("field")?.call((), Some(&field_options))?)?;
     let minimum = class.call1(("MinimumCount", &bases, minimum_namespace))?;
 
     module.add("WaitPolicy", policy)?;
     module.add("WaitForAll", define_frozen.call1((all,))?)?;
     module.add("MinimumCount", define_frozen.call1((minimum,))?)?;
-    Ok(module)
+    Ok(())
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

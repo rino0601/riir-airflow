@@ -1292,12 +1292,10 @@ import sys
 from pathlib import Path
 from uuid import uuid4
 
-from riir_airflow import _lowlevel
 from riir_airflow._bootstrap import activate
 
 path = "airflow.executors.base_executor"
-replacements = _lowlevel.airflow_module_replacements()
-activate(replacements)
+activate()
 
 from airflow.executors import base_executor
 from airflow.executors.base_executor import BaseExecutor, ExecutorLoader
@@ -1397,7 +1395,7 @@ assert legacy.slots_available == 1
 assert legacy.get_event_buffer(["first"]) == {low.key: (TaskInstanceState.FAILED, "finished at adoption")}
 
 print(json.dumps({
-    "module": base_executor is replacements[path] is sys.modules[path],
+    "module": base_executor is sys.modules[path] and BaseExecutor.__module__ == path,
     "class": BaseExecutor is base_executor.BaseExecutor,
     "loader": ExecutorLoader is DefiningExecutorLoader,
     "providers": issubclass(LocalExecutor, BaseExecutor),
@@ -1482,6 +1480,20 @@ from riir_airflow import _bootstrap
 _bootstrap.activate()
 from importlib import import_module
 first = import_module(sys.argv[3])
+from airflow.sdk import importers
+from airflow.sdk.importers import python_importer
+importer_type = importers.PythonDagImporter
+_bootstrap.activate()
+assert importers is import_module("airflow.sdk.importers")
+assert importers.python_importer is import_module("airflow.sdk.importers.python_importer")
+assert importer_type is python_importer.PythonDagImporter is importers.PythonDagImporter
+for missing in ("airflow.sdk.bases.operator", "airflow.sdk.bases.branch"):
+    try:
+        import_module(missing)
+    except ModuleNotFoundError as error:
+        assert error.name.startswith("airflow.sdk.definitions._internal")
+    else:
+        raise AssertionError(missing)
 for name in (
     "airflow._shared",
     "airflow.sdk._shared",
@@ -1554,7 +1566,6 @@ with dag as entered:
         assert dag.task_dict["tasks.sample"] is task
 from pathlib import Path
 from types import SimpleNamespace
-from airflow.sdk import importers
 root = Path(sys.argv[1])
 source = root / "auto-register.py"
 source.write_text('''from airflow.sdk import DAG

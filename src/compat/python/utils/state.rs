@@ -316,14 +316,21 @@ pub fn module<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyModule>> {
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
     module.setattr("__doc__", "Airflow task and DAG run states.")?;
     for spec in ENUMS {
         module.setattr(spec.name, create_enum(py, spec)?)?;
     }
     let task = module.getattr("TaskInstanceState")?;
     let dag_run = module.getattr("DagRunState")?;
-    let state = create_state(py, &module, &task, &dag_run)?;
+    let state = create_state(py, module, &task, &dag_run)?;
     module.setattr("State", state)?;
-    module.setattr("__getattr__", wrap_pyfunction!(state_getattr, &module)?)?;
-    Ok(module)
+    module.setattr("__getattr__", wrap_pyfunction!(state_getattr, module)?)?;
+    Ok(())
 }

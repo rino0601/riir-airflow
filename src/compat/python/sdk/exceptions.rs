@@ -532,9 +532,27 @@ fn annotations(namespace: &Bound<'_, PyDict>, entries: &[(&str, &str)]) -> PyRes
     namespace.set_item("__annotations__", annotations)
 }
 
+// Stock Airflow loads configuration while its exception imports are still pending.
+pub(super) fn config_exception(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
+    static ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    Ok(ERROR
+        .get_or_try_init(py, || {
+            PyErr::new_type(
+                py,
+                c"airflow.sdk.exceptions.AirflowConfigException",
+                Some(c"Raise when there is a configuration problem."),
+                None,
+                None,
+            )
+        })?
+        .bind(py))
+}
+
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
+    module.add("AirflowConfigException", config_exception(py)?)?;
+
     let exception = py.get_type::<PyException>().into_any();
     let base_exception = py.get_type::<PyBaseException>().into_any();
     let type_error = py.get_type::<PyTypeError>().into_any();
@@ -930,16 +948,6 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(MODULE
         .get_or_try_init(py, || {
             let module = PyModule::new(py, MODULE_PATH)?;
-            module.add(
-                "AirflowConfigException",
-                PyErr::new_type(
-                    py,
-                    c"airflow.sdk.exceptions.AirflowConfigException",
-                    Some(c"Raise when there is a configuration problem."),
-                    None,
-                    None,
-                )?,
-            )?;
             module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
             Ok::<_, PyErr>(module.unbind())
         })?

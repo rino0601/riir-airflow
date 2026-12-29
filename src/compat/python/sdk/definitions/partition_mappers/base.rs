@@ -67,6 +67,13 @@ fn define_attrs<'py>(py: Python<'py>, class: Bound<'py, PyAny>) -> PyResult<Boun
 
 fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(module)
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
     let policies = wait_policy::module(py)?;
     let wait_policy_type = policies.getattr("WaitPolicy")?;
     let wait_all = policies.getattr("WaitForAll")?;
@@ -101,7 +108,7 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     options.set_item("kw_only", true)?;
     options.set_item(
         "validator",
-        wrap_pyfunction!(validate_max_downstream_keys, &module)?,
+        wrap_pyfunction!(validate_max_downstream_keys, module)?,
     )?;
     namespace.set_item("max_downstream_keys", field.call((), Some(&options))?)?;
     let partition_mapper = py_type.call1(("PartitionMapper", PyTuple::empty(py), namespace))?;
@@ -144,14 +151,14 @@ fn create_module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         "__attrs_post_init__",
         py.import("functools")?
             .getattr("partialmethod")?
-            .call1((wrap_pyfunction!(validate_rollup, &module)?,))?,
+            .call1((wrap_pyfunction!(validate_rollup, module)?,))?,
     )?;
     let bases = PyTuple::new(py, [&partition_mapper])?;
     let rollup_mapper = py_type.call1(("RollupMapper", bases, namespace))?;
     let rollup_mapper = define_attrs(py, rollup_mapper)?;
     module.add("RollupMapper", &rollup_mapper)?;
 
-    Ok(module)
+    Ok(())
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

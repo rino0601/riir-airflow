@@ -1078,7 +1078,8 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
-pub(crate) fn register_defaults(module: &Bound<'_, PyModule>) -> PyResult<()> {
+#[pyfunction]
+pub(crate) fn standalone(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     let sentinel = create_class(
         module,
@@ -1097,7 +1098,8 @@ pub(crate) fn register_defaults(module: &Bound<'_, PyModule>) -> PyResult<()> {
             vec![],
             namespace(py, "A runtime-resolved value.")?,
         )?,
-    )
+    )?;
+    _riir_exec_module(module)
 }
 
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {

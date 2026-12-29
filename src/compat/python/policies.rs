@@ -11,6 +11,16 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         return Ok(module.bind(py).clone());
     }
     let module = PyModule::new(py, MODULE_PATH)?;
+    module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
+    Ok(POLICIES_MODULE
+        .get_or_init(|| module.unbind())
+        .bind(py)
+        .clone())
+}
+
+#[pyfunction]
+fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
     let pluggy = py.import("pluggy")?;
     let hookspec = pluggy
         .getattr("HookspecMarker")?
@@ -20,7 +30,7 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         .call1(("airflow.policy",))?;
     module.add("local_settings_hookspec", &hookspec)?;
     module.add("hookimpl", &hookimpl)?;
-    module.add_function(wrap_pyfunction!(make_plugin_from_local_settings, &module)?)?;
+    module.add_function(wrap_pyfunction!(make_plugin_from_local_settings, module)?)?;
 
     let builtins = py.import("builtins")?;
     let staticmethod = builtins.getattr("staticmethod")?;
@@ -64,11 +74,11 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     for (name, target) in [
         (
             "get_airflow_context_vars",
-            wrap_pyfunction!(_default_context_vars, &module)?,
+            wrap_pyfunction!(_default_context_vars, module)?,
         ),
         (
             "get_dagbag_import_timeout",
-            wrap_pyfunction!(_default_import_timeout, &module)?,
+            wrap_pyfunction!(_default_import_timeout, module)?,
         ),
     ] {
         let spec = module.getattr(name)?;
@@ -87,10 +97,7 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
             .call1(("DefaultPolicy", PyTuple::empty(py), defaults))?;
     module.add("DefaultPolicy", plugin)?;
     module.setattr("__all__", PyList::new(py, ["hookimpl"])?)?;
-    Ok(POLICIES_MODULE
-        .get_or_init(|| module.unbind())
-        .bind(py)
-        .clone())
+    Ok(())
 }
 
 // Pluggy 1.7 discovers staticmethod descriptors and reads positional names

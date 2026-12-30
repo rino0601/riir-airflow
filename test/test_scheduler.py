@@ -20,7 +20,7 @@ from .probes.support import execution_api, process
 @pytest.mark.parametrize(
     "scenario", ["success", "retry", "conflict", "recover", "exhaust", "single"]
 )
-def test_scheduler(tmp_path, migrated_db_factory, scenario):
+def test_scheduler(tmp_path, migrated_db_factory, scenario, isolated_airflow):
     dags = tmp_path / "dags"
     dags.mkdir()
     shutil.copy(Path(__file__).parent / "probes/dags/schedule_probe.py", dags)
@@ -55,6 +55,15 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
         check=True,
         timeout=90,
     )
+    if scenario == "success":
+        isolated_airflow("utils/log/task_log_address.py")
+        env["AIRFLOW__LOGGING__LOG_FILENAME_TEMPLATE"] = (
+            "{{ ti.dag_id }}/{{ ti.task_id }}-{{ ti.map_index }}-{{ try_number }}.log"
+        )
+    elif scenario == "retry":
+        env["AIRFLOW__LOGGING__LOG_FILENAME_TEMPLATE"] = (
+            "{dag_id}/{task_id}-{try_number}.log"
+        )
     log = tmp_path / "scheduler.log"
     with (
         closing(sqlite3.connect(database)) as db,
@@ -193,6 +202,12 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario):
                         "SELECT try_number,state FROM task_instance "
                         "WHERE task_id='work' AND working_set IS TRUE"
                     ).fetchall() == [(2, "success")]
+                logs = tmp_path / "logs" / "schedule_probe"
+                if scenario == "success":
+                    assert (logs / "work--1-1.log").is_file()
+                elif scenario == "retry":
+                    assert (logs / "work-1.log").is_file()
+                    assert (logs / "work-2.log").is_file()
                 assert (tmp_path / "finished").read_text() == "done"
                 scheduler.terminate()
                 assert scheduler.wait(timeout=15) == 0

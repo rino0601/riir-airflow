@@ -757,35 +757,40 @@ impl Inputs<'_> {
         args.set_item("version", &task.bundle_version)?;
         args.set_item("version_data", decode(data)?)?;
         let bundle = sdk.getattr("BundleInfo")?.call((), Some(&args))?;
-        let logs = py.import("airflow.utils.log.task_log_address")?;
-        args.clear();
-        args.set_item(
-            "filename_template",
-            self.conf
-                .call_method1("get", ("logging", "log_filename_template"))?,
-        )?;
-        for (name, date) in [
-            (
-                "logical_date",
-                Some(task.logical_date.as_deref().unwrap_or(&task.run_after)),
-            ),
-            ("data_interval_start", task.data_interval_start.as_deref()),
-            ("data_interval_end", task.data_interval_end.as_deref()),
-        ] {
-            if let Some(date) = date.filter(|s| !s.is_empty()) {
-                args.set_item(name, datetime(py, Some(date))?.call_method0("isoformat")?)?;
-            } else {
-                args.set_item(name, "")?;
+        let template = self
+            .conf
+            .call_method1("get", ("logging", "log_filename_template"))?;
+        let iso = |date: Option<&str>| -> PyResult<Object<'_>> {
+            match date.filter(|s| !s.is_empty()) {
+                Some(date) => datetime(py, Some(date))?.call_method0("isoformat"),
+                None => Ok(pyo3::types::PyString::new(py, "").into_any()),
             }
-        }
-        let context = logs.getattr("TaskLogContext")?.call((), Some(&args))?;
+        };
+        let logical_date = iso(Some(
+            task.logical_date.as_deref().unwrap_or(&task.run_after),
+        ))?;
         args.clear();
-        args.set_item("context", context)?;
-        let log_path = logs.call_method(
-            "render_task_log_filename",
-            (&ti, ti.getattr("try_number")?),
-            Some(&args),
-        )?;
+        args.set_item("try_number", task.try_number)?;
+        args.set_item("log_position", "")?;
+        let log_path = if template.extract::<String>()?.contains("{{") {
+            args.set_item("ti", &ti)?;
+            args.set_item("ts", logical_date)?;
+            py.import("jinja2")?
+                .getattr("Template")?
+                .call1((template,))?
+                .call_method("render", (), Some(&args))?
+        } else {
+            args.set_item("dag_id", &task.dag_id)?;
+            args.set_item("task_id", &task.task_id)?;
+            args.set_item("run_id", &task.run_id)?;
+            args.set_item("logical_date", logical_date)?;
+            args.set_item(
+                "data_interval_start",
+                iso(task.data_interval_start.as_deref())?,
+            )?;
+            args.set_item("data_interval_end", iso(task.data_interval_end.as_deref())?)?;
+            template.call_method("format", (), Some(&args))?
+        };
         let server = py
             .import("airflow.executors.base_executor")?
             .call_method1("get_execution_api_server_url", (&self.conf,))?;

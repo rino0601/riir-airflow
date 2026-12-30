@@ -3,6 +3,8 @@
 // Keep construction order independent of the execution order.
 macro_rules! catalog {
     ($add:ident, $standalone:ident) => {{
+        $add!(super::python::sdk::coordinators::package, "airflow.sdk.coordinators" => &[], &[]);
+        $add!(super::python::sdk::coordinators::node::package, "airflow.sdk.coordinators.node" => &[], &[]);
         $add!(importers::register_group => {
             "airflow.sdk.importers" => &["airflow.sdk.importers.base", "airflow.sdk.importers.python_importer", "airflow.sdk.importers.zip_importer"], &[];
             "airflow.sdk.importers.base" => &[], &[];

@@ -38,6 +38,8 @@ sdk/bases/skipmixin.py
 sdk/bases/timetable.py
 sdk/bases/xcom.py
 sdk/configuration.py
+sdk/coordinators/__init__.py
+sdk/coordinators/node/__init__.py
 sdk/definitions/__init__.py
 sdk/definitions/asset/__init__.py
 sdk/definitions/asset/decorators.py

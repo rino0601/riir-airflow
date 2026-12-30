@@ -283,3 +283,70 @@ assert get("example") is not named
         check=True,
         timeout=30,
     )
+
+
+@pytest.mark.parametrize("mode", ["airflow", "riir"])
+def test_external_coordinator(tmp_path, mode, compat_runtime):
+    python, _, env = compat_runtime
+    (tmp_path / "external.py").write_text(
+        """from pathlib import Path
+from airflow.sdk.coordinators.node import NodeCoordinator
+
+class External(NodeCoordinator):
+    def __init__(self):
+        Path("constructed").touch()
+        raise AssertionError
+
+Path("loaded").touch()
+"""
+    )
+    root = tmp_path / "example"
+    root.mkdir()
+    (root / "dag.py").write_text(
+        'from airflow.sdk import DAG\ndag = DAG("external_example", schedule=None)\n'
+    )
+    (root / "packed.min.mjs").write_text("//# airflowBundle=example")
+    (root / "plain.min.mjs").touch()
+    subprocess.run(
+        [
+            python if mode == "riir" else sys.executable,
+            "-c",
+            """
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+if sys.argv[1] == "riir":
+    from riir_airflow import _bootstrap
+    _bootstrap.activate()
+from airflow.sdk import importers
+named = importers.get_importer_registry("example")
+assert Path("loaded").exists()
+assert not Path("constructed").exists()
+node = named.get_importer(Path("packed.min.mjs"))
+assert node.can_handle("packed.min.mjs")
+assert not node.can_handle("plain.mjs")
+bundle = SimpleNamespace(name="example", path=Path.cwd() / "example")
+ids, artifacts = [], []
+for importer, item in named.list_dag_definitions(bundle):
+    result = importer.import_definition(item, bundle)
+    if importer is node:
+        assert result.errors
+        artifacts.append(item.path.name)
+    ids.extend(dag.dag_id for dag in result.dags)
+assert ids == ["external_example"], ids
+assert artifacts == ["packed.min.mjs"], artifacts
+assert not Path("constructed").exists()
+""",
+            mode,
+        ],
+        cwd=tmp_path,
+        env={
+            **env,
+            "AIRFLOW_HOME": str(tmp_path),
+            "AIRFLOW__SDK__COORDINATORS": json.dumps(
+                {"node": {"classpath": "external.External"}}
+            ),
+        },
+        check=True,
+        timeout=60,
+    )

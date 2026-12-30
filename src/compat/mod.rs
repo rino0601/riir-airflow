@@ -21,4 +21,4 @@ mod schema;
 mod setup_teardown;
 pub(crate) mod storage;
 mod templater;
-mod timezone;
+pub(crate) mod timezone;

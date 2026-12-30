@@ -107,7 +107,6 @@ def _sync_configured_bundle(dag, session):
 
 def _create_run(dag, session, run_after, logical_date, run_conf, local_scan):
     from airflow.models.dagrun import DagRun, get_or_create_dagrun
-    from airflow.sdk import timezone
     from airflow.serialization.encoders import coerce_to_core_timetable
     from airflow.serialization.serialized_objects import DagSerialization
     from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -118,11 +117,11 @@ def _create_run(dag, session, run_after, logical_date, run_conf, local_scan):
     else:
         _sync_bundle("dags-folder", None, local_scan)
 
-    now = timezone.utcnow()
+    now = datetime.now(dt_timezone.utc)
     logical_date = (
-        now if logical_date is NOTSET else timezone.coerce_datetime(logical_date)
+        now if logical_date is NOTSET else _lowlevel._coerce_datetime(logical_date)
     )
-    run_after = timezone.coerce_datetime(run_after) or now
+    run_after = _lowlevel._coerce_datetime(run_after) or now
     interval = None
     if logical_date is not None:
         timetable = coerce_to_core_timetable(dag.timetable)

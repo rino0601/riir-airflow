@@ -102,7 +102,7 @@ macro_rules! catalog {
             if $standalone { &["airflow.sdk"] } else { &[] },
             if $standalone { &[] } else { &["airflow.sdk"] });
         $add!(core_exceptions::module, "airflow.exceptions" => &["airflow.sdk.exceptions"], &[]);
-        $add!(io_path::module, "airflow.sdk.io.path" => &[], &["airflow.sdk.io.stat", "airflow.sdk.io.store"]);
+        $add!(io_path::module, "airflow.sdk.io.path" => &[], &["airflow.sdk.io.store"]);
         $add!(lineage::module, "airflow.sdk.lineage" =>
             &[],
             &["airflow.sdk.definitions._internal.logging_mixin"]);

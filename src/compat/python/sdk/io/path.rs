@@ -407,7 +407,7 @@ fn _open<'py>(
 #[pyfunction]
 fn _stat<'py>(instance: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = instance.py();
-    let stat_result = py.import("airflow.sdk.io.stat")?.getattr("stat_result")?;
+    let stat_result = py.import(MODULE_PATH)?.getattr("stat_result")?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("protocol", instance.getattr("protocol")?)?;
     kwargs.set_item("conn_id", instance.getattr("conn_id")?)?;
@@ -967,14 +967,11 @@ fn class_or_instance_method<'py>(
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     module.add_class::<TrackingFileWrapper>()?;
-    module.add(
-        "stat_result",
-        py.import("airflow.sdk.io.stat")?.getattr("stat_result")?,
-    )?;
     module.add("attach", store_attach(py)?)?;
 
     let builtins = py.import("builtins")?;
     let property = builtins.getattr("property")?;
+    crate::compat::storage::register_stat_result(module)?;
     let classmethod = builtins.getattr("classmethod")?;
 
     let namespace = PyDict::new(py);

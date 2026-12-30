@@ -3,9 +3,10 @@ import sys
 from textwrap import dedent
 
 
-def _run(code: str) -> None:
+def _run(code: str, cwd) -> None:
     result = subprocess.run(
         [sys.executable, "-c", dedent(code)],
+        cwd=cwd,
         capture_output=True,
         text=True,
         timeout=120,
@@ -13,9 +14,12 @@ def _run(code: str) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_object_storage_path_contract():
+def test_object_storage_path_contract(tmp_path, isolated_airflow):
+    isolated_airflow("sdk/io/stat.py")
     _run(
         """
+        import stat
+        from datetime import UTC, datetime
         import tempfile
         from pathlib import Path
 
@@ -54,7 +58,21 @@ def test_object_storage_path_contract():
             assert sdk_path(Path(root_dir) / "source.txt").read_text() == "lineage"
             assert source.exists()
             assert source.is_file()
-            assert source.stat().st_size == len("lineage")
+            info = source.stat()
+            assert info.st_size == info["size"] == len("lineage")
+            assert info.st_mtime == info["mtime"]
+            assert info.st_mode == info["mode"]
+            assert stat.S_ISREG(info.st_mode)
+            assert info.st_dev == 0
+            del info["mtime"]
+            assert info.st_mtime == 0
+            info["LastModified"] = datetime(1970, 1, 2, tzinfo=UTC)
+            assert info.st_mtime == 86400
+            del info["mode"]
+            info.update(type="directory", isLink=False)
+            assert stat.S_ISDIR(info.st_mode)
+            info["isLink"] = True
+            assert stat.S_ISLNK(info.st_mode)
 
             copy = root / "copy.txt"
             source.copy(copy)
@@ -69,5 +87,6 @@ def test_object_storage_path_contract():
             assert sdk_path.deserialize(state, 1) == source
 
         assert sdk_path.cwd()
-        """
+        """,
+        tmp_path,
     )

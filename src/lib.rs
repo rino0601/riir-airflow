@@ -17,6 +17,7 @@ mod python;
 mod scheduler;
 mod schema;
 mod sqlite;
+mod storage;
 mod task_payload;
 mod xcom;
 

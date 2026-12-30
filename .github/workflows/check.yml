@@ -32,7 +32,23 @@ jobs:
     - name: Setup
       run: mise run setup
     - name: Check
+      env:
+        RIIR_RUNTIME_METRIC: ${{ runner.temp }}/runtime-metric.json
       run: mise run check
+    - name: Summarize CLI runtime
+      run: |
+        {
+          echo '### CLI runtime'
+          echo '```json'
+          cat "$RUNNER_TEMP/runtime-metric.json"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+    - name: Upload CLI runtime
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: runtime-metric
+        path: ${{ runner.temp }}/runtime-metric.json
+        if-no-files-found: error
     - name: Example - Basic
       run: mise run examples:basic
     - name: Configure Pages

@@ -2,6 +2,8 @@ import json
 import os
 import subprocess
 import sys
+from decimal import Decimal
+from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
@@ -141,9 +143,9 @@ def test_compat_local_dag_collection(tmp_path, compat_runtime):
         "    BaseOperator(task_id='run')\n"
     )
 
-    def run(*args):
+    def run(*args, prefix=()):
         return subprocess.run(
-            [str(cli), "dags", *args],
+            [*prefix, str(cli), "dags", *args],
             cwd=tmp_path,
             env={**env, "AIRFLOW_HOME": str(tmp_path)},
             capture_output=True,
@@ -151,7 +153,10 @@ def test_compat_local_dag_collection(tmp_path, compat_runtime):
             timeout=30,
         )
 
-    table = run("list")
+    metric_path = os.environ.get("RIIR_RUNTIME_METRIC")
+    timing = tmp_path / "time.txt"
+    prefix = ("/usr/bin/time", "-f", "%e %U %S %M", "-o", timing) if metric_path else ()
+    table = run("list", prefix=prefix)
     assert table.returncode == 0, table.stderr
     assert "local" in table.stdout and str(source) in table.stdout
     broken = folder / "bad.py"
@@ -166,6 +171,21 @@ def test_compat_local_dag_collection(tmp_path, compat_runtime):
     (error,) = json.loads(errors.stdout)
     assert error["filepath"] == str(broken)
     assert "bad definition" in error["error"]
+
+    if metric_path:
+        elapsed, user, system, rss = timing.read_text().split()
+        wall, user_cpu, system_cpu = map(Decimal, (elapsed, user, system))
+        assert user_cpu >= 0 and system_cpu >= 0
+        metric = {
+            "commit": os.environ["GITHUB_SHA"],
+            "workload": "compat-dags-list",
+            "wall_ms": int(wall * 1000),
+            "cpu_ms": int((user_cpu + system_cpu) * 1000),
+            "max_rss_kib": int(rss),
+        }
+        assert metric["wall_ms"] > 0 and metric["cpu_ms"] > 0
+        assert metric["max_rss_kib"] > 0
+        Path(metric_path).write_text(json.dumps(metric, indent=2) + "\n")
 
 
 def test_local_dag_collection(tmp_path, isolated_airflow):

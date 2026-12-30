@@ -7,6 +7,7 @@ on:
     branches: [ "main" ]
 
 permissions:
+  actions: read
   contents: read
   pages: write
   id-token: write
@@ -17,6 +18,8 @@ concurrency:
 
 jobs:
   build:
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,6 +67,20 @@ jobs:
         name: runtime-metric
         path: ${{ runner.temp }}/runtime-metric.json
         if-no-files-found: error
+    - name: Download baseline runtime metrics
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?branch=main&event=push&status=success&head_sha=$BASE_SHA" \
+          --jq '.workflow_runs[0].id // empty') || exit 0
+        if [[ -n "$run_id" ]]; then
+          gh run download "$run_id" -n runtime-metric -D "$RUNNER_TEMP/base" || exit 0
+        fi
+    - name: Compare runtime metrics
+      shell: bash
+      run: |
+        mise run metric-runtime "$BASE_SHA" "$RUNNER_TEMP/base/runtime-metric.json" \
+          "$GITHUB_SHA" "$RUNNER_TEMP/runtime-metric.json" | tee -a "$GITHUB_STEP_SUMMARY"
     - name: Example - Basic
       run: mise run examples:basic
     - name: Configure Pages

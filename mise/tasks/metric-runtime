@@ -1,0 +1,61 @@
+#!/usr/bin/env python
+"""Compare CI runtime artifacts for two specified commits."""
+
+import json
+import sys
+from pathlib import Path
+
+
+def read_metric(path, sha):
+    metric = json.loads(Path(path).read_text())
+    if metric["commit"] != sha:
+        raise ValueError(f"expected {sha}, found {metric['commit']}")
+    upstream = metric["upstream_execution"]
+    workloads = metric["workload"], upstream["workload"]
+    if not all(isinstance(name, str) and name for name in workloads):
+        raise ValueError("missing workload")
+    riir = upstream["riir"]
+    values = {
+        "Wall time (ms)": metric["wall_ms"],
+        "CPU time (ms)": metric["cpu_ms"],
+        "Max RSS (KiB)": metric["max_rss_kib"],
+        "Upstream files": riir["file_count"],
+        "Upstream call events": riir["call_events"],
+    }
+    if not all(type(value) is int and value >= 0 for value in values.values()):
+        raise ValueError("invalid measurement")
+    files = riir["files"].keys()
+    if len(files) != riir["file_count"]:
+        raise ValueError("inconsistent upstream file count")
+    return workloads, values, files
+
+
+def compare(base_sha, base_path, current_sha, current_path):
+    print("### Runtime comparison")
+    print(f"Base `{base_sha}` → Current `{current_sha}`\n")
+    try:
+        workloads, current, files = read_metric(current_path, current_sha)
+        baseline, base, previous = read_metric(base_path, base_sha)
+        if workloads != baseline:
+            raise ValueError(f"workload mismatch: {baseline} vs {workloads}")
+    except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
+        print(f"Comparison unavailable: {error}")
+        return
+
+    print(f"CLI: {workloads[0]} · RIIR upstream: {workloads[1]}")
+    print("Time and RSS differences across runners are indicative only.\n")
+    print("| Metric | Base | Current | Delta | Change |")
+    print("|---|---:|---:|---:|---:|")
+    for name, value in current.items():
+        before = base[name]
+        delta = value - before
+        change = f"{delta / before:+.1%}" if before else "N/A"
+        print(f"| {name} | {before} | {value} | {delta:+d} | {change} |")
+
+    for label, paths in (("Added", files - previous), ("Removed", previous - files)):
+        print(f"\n#### {label} RIIR upstream files")
+        print("\n".join(f"- `{path}`" for path in sorted(paths)) or "None")
+
+
+if __name__ == "__main__":
+    compare(*sys.argv[1:])

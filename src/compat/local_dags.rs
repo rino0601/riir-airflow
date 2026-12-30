@@ -111,7 +111,15 @@ fn validate<'py>(
         }
     }
     let cycle = if let Some(out) = output {
-        out.check.call1((dag, team))?
+        if let Some(pool) = team.and_then(crate::local_dags::team_pool) {
+            for task in dag.getattr("tasks")?.try_iter()? {
+                let task = task?;
+                if task.getattr("pool")?.eq(crate::local_dags::DEFAULT_POOL)? {
+                    task.setattr("pool", &pool)?;
+                }
+            }
+        }
+        out.check.call1((dag,))?
     } else {
         dag.call_method0("check_cycle")?;
         py.None().into_bound(py)

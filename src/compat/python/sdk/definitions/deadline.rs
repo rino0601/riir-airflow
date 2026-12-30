@@ -71,9 +71,10 @@ fn deserialize_fixed<'py>(
     reference_data: &Object<'py>,
 ) -> PyResult<Object<'py>> {
     let py = cls.py();
-    let datetime = py
-        .import("airflow.sdk._shared.timezones.timezone")?
-        .call_method1("from_timestamp", (reference_data.get_item("datetime")?,))?;
+    let datetime = py.import("pendulum")?.call_method1(
+        "from_timestamp",
+        (reference_data.get_item("datetime")?, "UTC"),
+    )?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("_datetime", datetime)?;
     cls.call((), Some(&kwargs))

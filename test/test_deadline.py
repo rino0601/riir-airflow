@@ -87,6 +87,11 @@ dt = datetime(2026, 2, 3, 4, 5, 6, 123456, tzinfo=UTC)
 fixed = DeadlineReference.FIXED_DATETIME(dt=dt)
 assert fixed.serialize_reference() == {"reference_type": "FixedDatetimeDeadline", "datetime": dt.timestamp()}
 assert FixedDatetimeDeadline.deserialize_reference(reference_data=fixed.serialize_reference()) == fixed
+early = FixedDatetimeDeadline.deserialize_reference({"datetime": -0.125})
+assert early == DeadlineReference.FIXED_DATETIME(datetime(1969, 12, 31, 23, 59, 59, 875000, tzinfo=UTC))
+assert early.serialize_reference()["datetime"] == -0.125
+with pytest.raises(TypeError):
+    FixedDatetimeDeadline.deserialize_reference({"datetime": "0"})
 assert pickle.loads(pickle.dumps(fixed)) == fixed
 assert replace(fixed, _datetime=dt + timedelta(seconds=1)) != fixed
 

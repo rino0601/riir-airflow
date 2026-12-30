@@ -30,14 +30,7 @@ def _database_path() -> Path:
     return _lowlevel._sqlite_path(conf.get("database", "sql_alchemy_conn"), "DAG.test")
 
 
-def _check_bundle_dag(dag, team):
-    if team:
-        from airflow.models.pool import Pool
-
-        for task in dag.tasks:
-            if task.pool == Pool.DEFAULT_POOL_NAME:
-                task.pool = Pool.get_default_team_pool_name(team)
-
+def _check_bundle_dag(dag):
     with warnings.catch_warnings(record=True) as captured:
         warnings.simplefilter("always", TaskGroupCycleDeprecationWarning)
         dag.check_cycle()

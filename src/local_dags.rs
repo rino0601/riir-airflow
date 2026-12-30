@@ -3,6 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+pub(crate) const DEFAULT_POOL: &str = "default_pool";
+
+pub(crate) fn team_pool(team: &str) -> Option<String> {
+    (!team.is_empty()).then(|| format!("{DEFAULT_POOL}_{team}"))
+}
+
 #[derive(Default)]
 pub(crate) struct LocalDags {
     pub(crate) dags: BTreeMap<String, String>,

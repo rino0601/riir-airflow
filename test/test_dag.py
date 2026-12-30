@@ -65,7 +65,8 @@ def test_execution_enums(tmp_path):
 
 @pytest.mark.differential
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
-def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow):
+@pytest.mark.parametrize("team", [None, "blue"])
+def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team):
     bundles = []
     for name in ("empty", "selected", "later"):
         root = tmp_path / name
@@ -108,6 +109,13 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow):
         DAG_TEST_NATIVE=str(mode == "riir"),
     )
     database = migrated_db_factory.prepare(tmp_path, env)
+    if team:
+        bundles[1]["team_name"] = team
+        env["AIRFLOW__CORE__MULTI_TEAM"] = "True"
+        env["AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"] = json.dumps(bundles)
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("INSERT INTO team(name) VALUES (?)", (team,))
+            db.commit()
     if mode == "riir":
         # Airflow ORM setup and standard providers still import DagBag.
         # Expose that real class alone in the isolated installation.
@@ -120,6 +128,14 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow):
     )
     assert not (tmp_path / "later-loaded").exists()
     with closing(sqlite3.connect(database)) as db:
+        (data,) = db.execute(
+            "SELECT data FROM serialized_dag WHERE dag_id = 'bundle_target'"
+        ).fetchone()
+        pool = json.loads(data)["dag"]["tasks"][0]["__var"].get("pool", "default_pool")
+        assert pool == ("default_pool_blue" if team else "default_pool")
+        assert db.execute("SELECT pool FROM task_instance").fetchall() == [
+            ("default_pool",)
+        ]
         assert db.execute(
             "SELECT dag_id, bundle_name, relative_fileloc FROM dag ORDER BY dag_id"
         ).fetchall() == [

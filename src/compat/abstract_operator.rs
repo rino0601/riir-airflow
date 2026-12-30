@@ -64,7 +64,7 @@ pub(super) fn install(m: &Bound<'_, PyModule>) -> PyResult<()> {
             (conf.call_method1("get", ("core", "default_task_weight_rule"))?,),
         )?,
     )?;
-    m.add("DEFAULT_POOL_NAME", "default_pool")?;
+    m.add("DEFAULT_POOL_NAME", crate::local_dags::DEFAULT_POOL)?;
     m.add("DEFAULT_POOL_SLOTS", 1)?;
     m.add("DEFAULT_PRIORITY_WEIGHT", 1)?;
     m.add("DEFAULT_EXECUTOR", py.None())?;

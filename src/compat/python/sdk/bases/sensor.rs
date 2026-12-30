@@ -319,7 +319,6 @@ fn poll<'p>(task: &Obj<'p>, context: &Obj<'p>) -> PyResult<Obj<'p>> {
 
 // Rescheduled attempts share a wall-clock origin supplied by the task runtime.
 struct Clock<'p> {
-    now: Obj<'p>,
     start: Obj<'p>,
     wall: bool,
 }
@@ -327,26 +326,28 @@ impl<'p> Clock<'p> {
     fn new(task: &Obj<'p>, context: &Obj<'p>) -> PyResult<Self> {
         let py = task.py();
         let wall = task.getattr("reschedule")?.is_truthy()?;
-        let (now, start) = if wall {
-            let now = py.import("airflow.sdk.timezone")?.getattr("utcnow")?;
+        let start = if wall {
             let first = context
                 .get_item("ti")?
                 .call_method1("get_first_reschedule_date", (context,))?;
-            let start = if first.is_truthy()? {
+            if first.is_truthy()? {
                 first
             } else {
-                now.call0()?
-            };
-            (now, start)
+                crate::compat::timezone::utc_now(py)?
+            }
         } else {
-            let now = py.import("time")?.getattr("monotonic")?;
-            let start = now.call0()?;
-            (now, start)
+            py.import("time")?.call_method0("monotonic")?
         };
-        Ok(Self { now, start, wall })
+        Ok(Self { start, wall })
     }
     fn elapsed(&self) -> PyResult<f64> {
-        let diff = self.now.call0()?.sub(&self.start)?;
+        let py = self.start.py();
+        let now = if self.wall {
+            crate::compat::timezone::utc_now(py)?
+        } else {
+            py.import("time")?.call_method0("monotonic")?
+        };
+        let diff = now.sub(&self.start)?;
         if self.wall {
             diff.call_method0("total_seconds")?.extract()
         } else {
@@ -444,7 +445,7 @@ fn execute<'p>(task: Obj<'p>, context: Obj<'p>) -> PyResult<Obj<'p>> {
         }
         let delay = interval(&task, &clock, count, timeout)?;
         if clock.wall {
-            let date = clock.now.call0()?.add(delta(py, delay)?)?;
+            let date = crate::compat::timezone::utc_now(py)?.add(delta(py, delay)?)?;
             return Err(PyErr::from_value(
                 exception(py, "AirflowRescheduleException")?.call1((date,))?,
             ));

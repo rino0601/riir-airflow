@@ -11,10 +11,14 @@ fn __getattr__<'py>(m: &Bound<'py, PyModule>, name: &str) -> PyResult<Obj<'py>> 
     if name != "_default_timezone" {
         return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned()));
     }
-    let py = m.py();
+    let zone = default_zone(m.py())?;
+    m.setattr(name, &zone)?;
+    Ok(zone)
+}
+
+fn default_zone(py: Python<'_>) -> PyResult<Obj<'_>> {
     let pendulum = py.import("pendulum")?;
-    let zone = py
-        .import("airflow.sdk.configuration")?
+    py.import("airflow.sdk.configuration")?
         .getattr("conf")?
         .call_method1("get_mandatory_value", ("core", "default_timezone"))
         .and_then(|name| {
@@ -24,9 +28,7 @@ fn __getattr__<'py>(m: &Bound<'py, PyModule>, name: &str) -> PyResult<Obj<'py>> 
                 pendulum.call_method1("timezone", (name,))
             }
         })
-        .or_else(|_| pendulum.getattr("UTC"))?;
-    m.setattr(name, &zone)?;
-    Ok(zone)
+        .or_else(|_| pendulum.getattr("UTC"))
 }
 
 pub(super) fn utc_date<'p>(date: Obj<'p>, default: &Obj<'p>) -> PyResult<Obj<'p>> {
@@ -41,4 +43,29 @@ pub(super) fn utc_date<'p>(date: Obj<'p>, default: &Obj<'p>) -> PyResult<Obj<'p>
     };
     let utc = aware.call_method1("astimezone", (pendulum.getattr("UTC")?,))?;
     pendulum.call_method1("instance", (utc,))
+}
+
+pub(super) fn utc_now(py: Python<'_>) -> PyResult<Obj<'_>> {
+    let dt = py.import("datetime")?;
+    dt.getattr("datetime")?
+        .call_method1("now", (dt.getattr("UTC")?,))
+}
+
+#[pyfunction]
+pub(crate) fn _coerce_datetime<'p>(date: Obj<'p>) -> PyResult<Obj<'p>> {
+    if date.is_none() {
+        return Ok(date);
+    }
+    let py = date.py();
+    let aware = if date.getattr("tzinfo")?.is_none() {
+        let kwargs = pyo3::types::PyDict::new(py);
+        kwargs.set_item("fold", 1)?;
+        default_zone(py)?.call_method1(
+            "convert",
+            (date.call_method("replace", (), Some(&kwargs))?,),
+        )?
+    } else {
+        date
+    };
+    py.import("pendulum")?.call_method1("instance", (aware,))
 }

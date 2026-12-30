@@ -35,15 +35,30 @@ jobs:
       env:
         RIIR_RUNTIME_METRIC: ${{ runner.temp }}/runtime-metric.json
       run: mise run check
-    - name: Summarize CLI runtime
+    - name: Summarize runtime metrics
+      shell: bash
       run: |
-        {
-          echo '### CLI runtime'
-          echo '```json'
-          cat "$RUNNER_TEMP/runtime-metric.json"
-          echo '```'
-        } >> "$GITHUB_STEP_SUMMARY"
-    - name: Upload CLI runtime
+        cd "$RUNNER_TEMP"
+        python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+        import json
+        from pathlib import Path
+
+        path = Path("runtime-metric.json")
+        metric = json.loads(path.read_text())
+        print("### CLI runtime")
+        print("```json", json.dumps(metric, indent=2), "```", sep="\n")
+        print("### DAG probe upstream Python execution (main thread)")
+        print("| Mode | file_count | call_events |")
+        print("| --- | ---: | ---: |")
+        upstream = {"workload": "dag-probe"}
+        for mode in ("airflow", "riir"):
+            result = json.loads(path.with_suffix(f".{mode}.json").read_text())
+            upstream[mode] = result
+            print(f"| {mode} | {result['file_count']} | {result['call_events']} |")
+        metric["upstream_execution"] = upstream
+        path.write_text(json.dumps(metric, indent=2) + "\n")
+        PY
+    - name: Upload runtime metrics
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: runtime-metric

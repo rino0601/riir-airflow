@@ -3,6 +3,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import zipfile
 from contextlib import closing
 from pathlib import Path
 
@@ -286,8 +287,7 @@ assert get("example") is not named
 
 
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
-def test_external_coordinator(tmp_path, mode, compat_runtime):
-    python, _, env = compat_runtime
+def test_external_coordinator(tmp_path, mode):
     (tmp_path / "external.py").write_text(
         """from pathlib import Path
 from airflow.sdk.coordinators.node import NodeCoordinator
@@ -307,14 +307,29 @@ Path("loaded").touch()
     )
     (root / "packed.min.mjs").write_text("//# airflowBundle=example")
     (root / "plain.min.mjs").touch()
+    (root / "binary").write_bytes(b"AFBNDL01")
+    (root / "plain").touch()
+    with zipfile.ZipFile(root / "plain.jar", "w"):
+        pass
+    with zipfile.ZipFile(root / "app.jar", "w") as jar:
+        jar.writestr(
+            "META-INF/MANIFEST.MF",
+            "Main-Class: App\nAirflow-Java-SDK-Sources: index.json\n",
+        )
+        jar.writestr(
+            "index.json", json.dumps({"dag_source_paths": {"demo": "App.java"}})
+        )
+        jar.writestr("META-INF/airflow/sources/App.java", "class App {}")
     subprocess.run(
         [
-            python if mode == "riir" else sys.executable,
+            sys.executable,
             "-c",
             """
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+import os
+import pytest
 if sys.argv[1] == "riir":
     from riir_airflow import _bootstrap
     _bootstrap.activate()
@@ -329,22 +344,46 @@ bundle = SimpleNamespace(name="example", path=Path.cwd() / "example")
 ids, artifacts = [], []
 for importer, item in named.list_dag_definitions(bundle):
     result = importer.import_definition(item, bundle)
-    if importer is node:
+    if item.path.name != "dag.py":
+        assert importer is named.get_importer(item.path)
         assert result.errors
+        if item.path.name == "app.jar":
+            source = importer.get_source_code(item, dag_id="demo")
+            assert source.language == "java" and source.source_code == "class App {}"
+        else:
+            with pytest.raises(ValueError):
+                importer.get_source_code(item)
         artifacts.append(item.path.name)
     ids.extend(dag.dag_id for dag in result.dags)
 assert ids == ["external_example"], ids
-assert artifacts == ["packed.min.mjs"], artifacts
+assert sorted(artifacts) == ["app.jar", "binary", "packed.min.mjs"], artifacts
+os.environ["AIRFLOW__SDK__QUEUE_TO_COORDINATOR"] = '{"default":"missing"}'
+assert importers.get_importer_registry("example") is named
+importers.reset_importer_registry()
+invalid = importers.get_importer_registry("example")
+assert invalid.can_handle("dag.py")
+assert not invalid.can_handle("app.jar")
+del os.environ["AIRFLOW__SDK__QUEUE_TO_COORDINATOR"]
+importers.reset_importer_registry()
+assert importers.get_importer_registry("example").can_handle("app.jar")
 assert not Path("constructed").exists()
 """,
             mode,
         ],
         cwd=tmp_path,
         env={
-            **env,
+            **{k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")},
             "AIRFLOW_HOME": str(tmp_path),
             "AIRFLOW__SDK__COORDINATORS": json.dumps(
-                {"node": {"classpath": "external.External"}}
+                {
+                    "node": {"classpath": "external.External"},
+                    "java": {
+                        "classpath": "airflow.sdk.coordinators.java.JavaCoordinator"
+                    },
+                    "exe": {
+                        "classpath": "airflow.sdk.coordinators.executable.ExecutableCoordinator"
+                    },
+                }
             ),
         },
         check=True,

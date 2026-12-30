@@ -1,7 +1,7 @@
 use crate::local_dags::{LocalDags, discovery_scope};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use std::path::PathBuf;
 
 type Obj<'py> = Bound<'py, PyAny>;
@@ -511,65 +511,6 @@ fn scan_folder<'py>(
     Ok(scan)
 }
 
-#[pyclass]
-pub(crate) struct NodeDagImporter;
-
-#[pymethods]
-impl NodeDagImporter {
-    #[getter]
-    fn supported_extensions(&self) -> Vec<&'static str> {
-        vec![".mjs"]
-    }
-
-    fn can_handle(&self, definition: &Obj<'_>) -> PyResult<bool> {
-        Ok(crate::dag_discovery::node_artifact(
-            definition.str()?.to_str()?,
-        ))
-    }
-
-    #[pyo3(signature=(bundle, *, safe_mode=true))]
-    fn list_dag_definitions<'py>(&self, bundle: &Obj<'py>, safe_mode: bool) -> PyResult<Obj<'py>> {
-        // Packed artifacts always require the layout prefix, even outside safe mode.
-        let _ = safe_mode;
-        let py = bundle.py();
-        let found = PyList::empty(py);
-        let extensions = PyList::new(py, self.supported_extensions())?;
-        for item in py
-            .import("airflow.sdk.importers")?
-            .call_method1(
-                "find_file_dag_definitions",
-                (bundle.getattr("path")?, extensions),
-            )?
-            .try_iter()?
-        {
-            let item = item?;
-            let path = item.getattr("path")?;
-            if self.can_handle(&path)?
-                && crate::dag_discovery::packed_node_bundle(&path.extract::<PathBuf>()?)
-            {
-                found.append(item)?;
-            }
-        }
-        found.call_method0("__iter__")
-    }
-
-    fn import_definition<'py>(
-        &self,
-        definition: &Obj<'py>,
-        bundle: &Obj<'py>,
-    ) -> PyResult<Obj<'py>> {
-        let _ = bundle;
-        let py = definition.py();
-        let api = py.import("airflow.sdk.importers")?;
-        let result = api.getattr("DagImportResult")?.call1((definition,))?;
-        let error = api
-            .getattr("DagImportError")?
-            .call1((definition.repr()?, "Native DAGs require the DAG processor"))?;
-        result.getattr("errors")?.call_method1("append", (error,))?;
-        Ok(result)
-    }
-}
-
 fn claimed(py: Python<'_>, name: &str, path: &std::path::Path) -> PyResult<bool> {
     let registry = py
         .import("airflow.sdk.importers")?
@@ -578,8 +519,12 @@ fn claimed(py: Python<'_>, name: &str, path: &std::path::Path) -> PyResult<bool>
     if !error.is_none() {
         return Err(PyErr::from_value(error));
     }
+    let coordinator = registry.getattr("_coordinator_type")?;
+    if coordinator.is_none() {
+        return Ok(false);
+    }
     let file = py.import("pathlib")?.getattr("Path")?.call1((path,))?;
     let importer = registry.call_method1("get_importer", (&file,))?;
-    Ok(importer.is_instance_of::<NodeDagImporter>()
+    Ok(importer.is_instance(&coordinator)?
         && importer.call_method1("can_handle", (file,))?.is_truthy()?)
 }

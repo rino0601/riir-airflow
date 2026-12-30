@@ -158,8 +158,9 @@ fn state_color_fg(class: &Bound<'_, PyAny>, state: &Bound<'_, PyAny>) -> PyResul
     })
 }
 
-#[pyfunction]
-fn state_getattr(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+#[pyfunction(pass_module)]
+fn state_getattr(module: &Bound<'_, PyModule>, name: &str) -> PyResult<Py<PyAny>> {
+    let py = module.py();
     if name != "JobState" {
         return Err(PyAttributeError::new_err(format!(
             "module '{MODULE_PATH}' has no attribute '{name}'"
@@ -173,7 +174,7 @@ fn state_getattr(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
             2,
         ),
     )?;
-    Ok(py.import("airflow.jobs.job")?.getattr("JobState")?.unbind())
+    Ok(module.getattr("_JobState")?.unbind())
 }
 
 fn create_state<'py>(
@@ -327,6 +328,16 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     for spec in ENUMS {
         module.setattr(spec.name, create_enum(py, spec)?)?;
     }
+    let job = EnumSpec {
+        name: "JobState",
+        members: &[
+            ("RUNNING", "running"),
+            ("SUCCESS", "success"),
+            ("RESTARTING", "restarting"),
+            ("FAILED", "failed"),
+        ],
+    };
+    module.setattr("_JobState", create_enum(py, &job)?)?;
     let task = module.getattr("TaskInstanceState")?;
     let dag_run = module.getattr("DagRunState")?;
     let state = create_state(py, module, &task, &dag_run)?;

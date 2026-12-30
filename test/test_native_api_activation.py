@@ -5,9 +5,10 @@ import sys
 import pytest
 
 
-def _child(code: str) -> dict:
+def _child(code: str, *, cwd=None) -> dict:
     result = subprocess.run(
         [sys.executable, "-c", code],
+        cwd=cwd,
         capture_output=True,
         text=True,
         timeout=120,
@@ -16,7 +17,8 @@ def _child(code: str) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
-def test_airflow_state_contract():
+def test_airflow_state_contract(tmp_path, isolated_airflow):
+    isolated_airflow("jobs/job.py")
     report = _child(
         """
 import json
@@ -174,13 +176,17 @@ print(
             and State.color_fg(task.FAILED) == "white"
             and State.color_fg(task.QUEUED) == "black",
             "validation": TypeAdapter(task).validate_python("success") is task.SUCCESS,
-            "job_state_deprecation": compat_job_state.SUCCESS.value == "success"
+            "job_state_deprecation": [(m.name, str(m)) for m in compat_job_state]
+            == [("RUNNING", "running"), ("SUCCESS", "success"),
+                ("RESTARTING", "restarting"), ("FAILED", "failed")]
+            and compat_job_state("success") is state.JobState.SUCCESS
             and len(caught) == 1
             and issubclass(caught[0].category, DeprecationWarning),
         }
     )
 )
-"""
+""",
+        cwd=tmp_path,
     )
     assert all(report.values()), report
 

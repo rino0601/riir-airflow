@@ -92,3 +92,17 @@ pub(crate) fn discover<'a, E: From<Error> + 'a>(
     }
     Ok(files)
 }
+
+pub(crate) fn node_artifact(path: &str) -> bool {
+    path.ends_with(".min.mjs")
+}
+
+pub(crate) fn packed_node_bundle(path: &Path) -> bool {
+    use std::io::Read;
+    const PREFIX: &[u8] = b"//# airflowBundle=";
+    let mut header = [0; PREFIX.len()];
+    match std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut header)) {
+        Ok(()) => header == PREFIX,
+        Err(error) => error.kind() != io::ErrorKind::UnexpectedEof,
+    }
+}

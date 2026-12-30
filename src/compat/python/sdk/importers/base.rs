@@ -875,53 +875,106 @@ fn pair_definition<'py>(
     }
     Ok(Some((importer.clone(), item.clone())))
 }
+#[pyclass]
+struct NodeDagImporter;
+
+#[pymethods]
+impl NodeDagImporter {
+    #[getter]
+    fn supported_extensions(&self) -> Vec<&'static str> {
+        vec![".mjs"]
+    }
+
+    fn can_handle(&self, definition: &Obj<'_>) -> PyResult<bool> {
+        Ok(crate::dag_discovery::node_artifact(
+            definition.str()?.to_str()?,
+        ))
+    }
+
+    #[pyo3(signature=(bundle, *, safe_mode=true))]
+    fn list_dag_definitions<'py>(&self, bundle: &Obj<'py>, safe_mode: bool) -> PyResult<Obj<'py>> {
+        // Packed artifacts always require the layout prefix, even outside safe mode.
+        let _ = safe_mode;
+        let py = bundle.py();
+        let found = PyList::empty(py);
+        let extensions = PyList::new(py, self.supported_extensions())?;
+        for item in find_file_dag_definitions(&bundle.getattr("path")?, &extensions)?.try_iter()? {
+            let item = item?;
+            let path = item.getattr("path")?;
+            if self.can_handle(&path)?
+                && crate::dag_discovery::packed_node_bundle(&path.extract::<PathBuf>()?)
+            {
+                found.append(item)?;
+            }
+        }
+        found.call_method0("__iter__")
+    }
+
+    fn import_definition<'py>(
+        &self,
+        definition: &Obj<'py>,
+        bundle: &Obj<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let _ = bundle;
+        let py = definition.py();
+        let result = base(py, "DagImportResult")?.call1((definition,))?;
+        let error = base(py, "DagImportError")?
+            .call1((definition.repr()?, "Native DAGs require the DAG processor"))?;
+        result.getattr("errors")?.call_method1("append", (error,))?;
+        Ok(result)
+    }
+}
+
+fn register_coordinators(registry: &Obj<'_>) -> PyResult<()> {
+    use super::super::coordinators::node::NodeCoordinator;
+    let py = registry.py();
+    let specs = conf(py)?.call_method1("getjson", ("sdk", "coordinators"))?;
+    if !specs.is_truthy()? {
+        return Ok(());
+    }
+    let mut node = false;
+    for spec in specs.cast::<PyDict>()?.values() {
+        let path = spec.get_item("classpath")?;
+        match crate::compat::objects::loader(py)?.call_method1("import_string", (&path,)) {
+            Ok(class) => {
+                if let Ok(ty) = class.cast::<PyType>() {
+                    node |= ty.is_subclass_of::<NodeCoordinator>()?;
+                } else {
+                    py.import("logging")?
+                        .call_method1("warning", ("Coordinator %s is not a class", path))?;
+                }
+            }
+            Err(e) if e.is_instance_of::<PyException>(py) => {
+                py.import("logging")?.call_method1(
+                    "warning",
+                    ("Cannot import coordinator %s: %s", path, e.value(py)),
+                )?;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if node {
+        registry.setattr("_coordinator_type", py.get_type::<NodeDagImporter>())?;
+        registry.call_method1("register", (Py::new(py, NodeDagImporter)?,))?;
+    }
+    Ok(())
+}
+
 #[pyfunction(signature=(cls,bundle_name=None))]
 fn from_config<'py>(cls: &Obj<'py>, bundle_name: Option<&str>) -> PyResult<Obj<'py>> {
     let py = cls.py();
     let registry = cls.call0()?;
     let bundle_name = bundle_name.filter(|s| !s.is_empty());
-    // Keep manager configuration failures non-fatal for Python bundles.
-    let warn = |name: &str, e: PyErr| -> PyResult<()> {
+    if let Some(name) = bundle_name
+        && let Err(e) = register_coordinators(&registry)
+    {
+        if !e.is_instance_of::<PyException>(py) {
+            return Err(e);
+        }
         py.import("logging")?.call_method1(
             "warning",
             ("Cannot load coordinators for %s: %s", name, e.value(py)),
         )?;
-        Ok(())
-    };
-    if let Some(name) = bundle_name
-        && match conf(py)?.call_method1("getjson", ("sdk", "coordinators")) {
-            Ok(config) => config.is_truthy()?,
-            Err(e) if e.is_instance_of::<PyException>(py) => {
-                warn(name, e)?;
-                false
-            }
-            Err(e) => return Err(e),
-        }
-    {
-        let module = py.import("airflow.sdk.coordinators._dag_importer")?;
-        let build = module.getattr("build_coordinator_dag_importers")?;
-        registry.setattr(
-            "_coordinator_type",
-            module.getattr("CoordinatorDagImporter")?,
-        )?;
-        match py
-            .import("airflow.sdk.execution_time.coordinator")?
-            .call_method0("get_coordinator_manager")
-        {
-            Ok(m) => match build.call1((m, name)) {
-                Ok(importers) => {
-                    for i in importers.try_iter()? {
-                        registry.call_method1("register", (i?,))?;
-                    }
-                }
-                Err(e) if e.is_instance_of::<PyException>(py) => {
-                    registry.setattr("coordinator_importer_error", e.value(py))?
-                }
-                Err(e) => return Err(e),
-            },
-            Err(e) if e.is_instance_of::<PyException>(py) => warn(name, e)?,
-            Err(e) => return Err(e),
-        }
     }
     let kw = PyDict::new(py);
     kw.set_item("fallback", py.None())?;
@@ -962,16 +1015,6 @@ fn get_importer_registry<'py>(py: Python<'py>, bundle_name: Option<&str>) -> PyR
 #[pyfunction]
 fn reset_importer_registry(py: Python<'_>) -> PyResult<()> {
     base(py, "get_importer_registry")?.call_method0("cache_clear")?;
-    // Only a loaded manager can have cached coordinator instances.
-    let module = py
-        .import("sys")?
-        .getattr("modules")?
-        .call_method1("get", ("airflow.sdk.execution_time.coordinator",))?;
-    if !module.is_none() {
-        module
-            .getattr("get_coordinator_manager")?
-            .call_method0("cache_clear")?;
-    }
     Ok(())
 }
 fn install_registry(m: &Bound<'_, PyModule>) -> PyResult<()> {

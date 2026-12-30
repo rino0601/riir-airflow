@@ -1,5 +1,6 @@
 pub(crate) mod bases;
 pub(crate) mod configuration;
+pub(crate) mod coordinators;
 pub(crate) mod definitions;
 pub(crate) mod exceptions;
 pub(crate) mod execution_time;

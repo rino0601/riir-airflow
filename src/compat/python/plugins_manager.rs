@@ -426,20 +426,13 @@ fn is_extra_link_visible_to_team(
 #[pyfunction(pass_module)]
 fn get_scheduling_class_teams<'py>(m: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyDict>> {
     let py = m.py();
-    let helpers = py.import("airflow.serialization.helpers")?;
     let teams = PyDict::new(py);
     for plugin in loaded_plugins(m)?.iter() {
         let team = plugin.getattr("team_name")?;
         for &(_, field) in CLASS_REGISTRIES {
             for entry in plugin.getattr(field)?.try_iter()? {
                 let name = qualname(&entry?)?;
-                if helpers
-                    .call_method1("is_core_timetable_import_path", (&name,))?
-                    .is_truthy()?
-                    || helpers
-                        .call_method1("is_core_partition_mapper_import_path", (&name,))?
-                        .is_truthy()?
-                {
+                if crate::scheduler::is_core_scheduling_class(name.extract()?) {
                     continue;
                 }
                 add_team(&teams, &name, &team)?;

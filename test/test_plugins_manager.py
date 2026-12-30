@@ -15,6 +15,8 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
     (plugins / "directory_plugin.py").write_text(
         dedent("""
         from airflow.listeners import hookimpl
+        from airflow.partition_mappers.temporal import StartOfDayMapper
+        from airflow.timetables.simple import NullTimetable
         from airflow.plugins_manager import AirflowPlugin
         from airflow.sdk import BaseOperatorLink
         from airflow.sdk.bases.timetable import BaseTimetable
@@ -46,7 +48,8 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
             macros = [greet]
             listeners = [Listener()]
             global_operator_extra_links = [Link()]
-            timetables = [Schedule]
+            timetables = [Schedule, NullTimetable]
+            partition_mappers = [StartOfDayMapper]
             fastapi_apps = [{"app": FastAPI(), "url_prefix": "/ext", "name": "extension"}]
             external_views = [
                 {"name": "Scoped", "href": "/hello", "destination": "dag",
@@ -219,7 +222,10 @@ def test_plugin_discovery_and_extensions(tmp_path, native, eager):
         assert manager.is_extra_link_visible_to_team(link, "example")
         assert not manager.is_extra_link_visible_to_team(link, None)
         assert manager.get_timetables_plugins()["directory_plugin.Schedule"].__name__ == "Schedule"
-        assert manager.get_scheduling_class_teams()["directory_plugin.Schedule"] == {"example"}
+        teams = manager.get_scheduling_class_teams()
+        assert teams["directory_plugin.Schedule"] == {"example"}
+        assert "airflow.timetables.simple.NullTimetable" not in teams
+        assert "airflow.partition_mappers.temporal.StartOfDayMapper" not in teams
 
         manager.integrate_macros_plugins()
         from airflow.sdk.execution_time import macros

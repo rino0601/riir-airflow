@@ -1,7 +1,13 @@
+import os
 import sys
 from copy import deepcopy
 
 import pytest
+
+if os.environ.get("RIIR_RUNTIME_METRIC"):
+    from upstream_execution import start_profile
+
+    finish_profile = start_profile()
 
 if sys.argv[1] == "riir":
     from riir_airflow import _bootstrap
@@ -224,3 +230,6 @@ assert {t.task_id for t in stage.get_upstreams_follow_setups()} == {
 }
 with pytest.raises(ValueError):
     stage.get_flat_relative_ids(depth=-1)
+
+if os.environ.get("RIIR_RUNTIME_METRIC"):
+    finish_profile(os.environ["RIIR_RUNTIME_METRIC"], sys.argv[1])

@@ -18,7 +18,8 @@ from .probes.support import execution_api, process
 
 
 @pytest.mark.parametrize(
-    "scenario", ["success", "retry", "conflict", "recover", "exhaust", "single"]
+    "scenario",
+    ["startup", "success", "retry", "conflict", "recover", "exhaust", "single"],
 )
 def test_scheduler(tmp_path, migrated_db_factory, scenario, isolated_airflow):
     dags = tmp_path / "dags"
@@ -39,6 +40,25 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario, isolated_airflow):
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
     )
     database = migrated_db_factory.prepare(tmp_path, env)
+    if scenario == "startup":
+        isolated_airflow("sdk/execution_time/coordinator.py")
+        log = tmp_path / "scheduler.log"
+        with (
+            closing(sqlite3.connect(database)) as db,
+            process(
+                ["-m", "riir_airflow", "scheduler"], log, env=env, cwd=tmp_path
+            ) as scheduler,
+        ):
+            deadline = time.monotonic() + 60
+            while not db.execute(
+                "SELECT 1 FROM job WHERE job_type='SchedulerJob' AND state='running'"
+            ).fetchone():
+                assert scheduler.poll() is None and time.monotonic() < deadline, (
+                    log.read_text()
+                )
+            scheduler.terminate()
+            assert scheduler.wait(timeout=15) == 0, log.read_text()
+        return
     deny_writes = scenario in ("recover", "exhaust", "single")
     if deny_writes:
         mode = database.stat().st_mode

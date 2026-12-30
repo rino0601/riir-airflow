@@ -20,10 +20,17 @@ pub(crate) fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 
 #[pyfunction]
 fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    let conf = m
-        .py()
-        .import("airflow.sdk.configuration")?
-        .getattr("conf")?;
+    m.add_function(wrap_pyfunction!(mask_secret, m)?)?;
+    m.add_function(wrap_pyfunction!(redact, m)?)
+}
+
+// Configuration can import user code which itself imports the SDK.
+fn masker<'py>(m: &Bound<'py, PyModule>) -> PyResult<Bound<'py, Masker>> {
+    if let Some(state) = m.getattr_opt("_masker")? {
+        return Ok(state.cast_into()?);
+    }
+    let py = m.py();
+    let conf = py.import("airflow.sdk.configuration")?.getattr("conf")?;
     let hide = conf
         .call_method1("getboolean", ("core", "hide_sensitive_var_conn_fields"))?
         .extract()?;
@@ -36,17 +43,20 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let adapter = conf
         .call_method1("getimport", ("logging", "secret_mask_adapter"))?
         .extract()?;
-    m.add(
-        "_masker",
+    let state = Bound::new(
+        py,
         Masker {
             policy: Policy::new(hide, &extra, minimum),
-            enum_type: m.py().import("enum")?.getattr("Enum")?.unbind(),
+            enum_type: py.import("enum")?.getattr("Enum")?.unbind(),
             adapter,
             masks: Mutex::default(),
         },
     )?;
-    m.add_function(wrap_pyfunction!(mask_secret, m)?)?;
-    m.add_function(wrap_pyfunction!(redact, m)?)
+    // Import may release the GIL while another caller registers secrets.
+    Ok(m.dict()
+        .set_default_with_result("_masker", state)?
+        .1
+        .cast_into()?)
 }
 
 #[pyfunction(pass_module, signature=(secret,name=None))]
@@ -55,8 +65,7 @@ fn mask_secret(
     secret: &Bound<'_, PyAny>,
     name: Option<&str>,
 ) -> PyResult<()> {
-    m.getattr("_masker")?
-        .cast::<Masker>()?
+    masker(m)?
         .get()
         .register(secret, name.unwrap_or_default(), 0)
 }
@@ -108,7 +117,7 @@ fn redact<'py>(
     max_depth: Option<i64>,
     replacement: &str,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let state = m.getattr("_masker")?.cast_into::<Masker>()?;
+    let state = masker(m)?;
     let masker = state.get();
     Redaction {
         masker,

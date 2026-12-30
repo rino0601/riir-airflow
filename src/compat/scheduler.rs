@@ -151,15 +151,17 @@ impl<'py> Inputs<'py> {
                 "native scheduling does not support multi-team or state store cleanup",
             ));
         }
+        let configured = |key: &str, entries: &str| {
+            conf.call_method1("getjson", ("sdk", key, PyDict::new(py)))?
+                .call_method0(entries)?
+                .is_truthy()
+        };
         if flag(
             &py.import("airflow.listeners.listener")?
                 .call_method0("get_listener_manager")?,
             "has_listeners",
-        )? || py
-            .import("airflow.sdk.execution_time.coordinator")?
-            .call_method0("get_coordinator_manager")?
-            .call_method0("has_coordinators")?
-            .is_truthy()?
+        )? || configured("coordinators", "items")?
+            || configured("queue_to_coordinator", "values")?
             || !optional_flag(
                 &py.import("airflow.settings")?
                     .getattr("task_instance_mutation_hook")?,

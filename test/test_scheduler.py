@@ -55,12 +55,23 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario, isolated_airflow):
         check=True,
         timeout=90,
     )
+    command = ["-m", "riir_airflow", "scheduler"]
     if scenario == "success":
         isolated_airflow("utils/log/task_log_address.py")
         env["AIRFLOW__LOGGING__LOG_FILENAME_TEMPLATE"] = (
             "{{ ti.dag_id }}/{{ ti.task_id }}-{{ ti.map_index }}-{{ try_number }}.log"
         )
     elif scenario == "retry":
+        # The SDK supervisor starts a separate interpreter and still needs its coordinator.
+        isolated_airflow("sdk/execution_time/coordinator.py")
+        parent = tmp_path / "scheduler"
+        parent.mkdir()
+        (tmp_path / "airflow").rename(parent / "airflow")
+        launcher = parent / "scheduler.py"
+        launcher.write_text(
+            'import runpy\nrunpy.run_module("riir_airflow", run_name="__main__")\n'
+        )
+        command = [str(launcher), "scheduler"]
         env["AIRFLOW__LOGGING__LOG_FILENAME_TEMPLATE"] = (
             "{dag_id}/{task_id}-{try_number}.log"
         )
@@ -75,9 +86,7 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario, isolated_airflow):
         listener.settimeout(60)
         env["PROBE_PORT"] = str(listener.getsockname()[1])
         assert db.execute("SELECT state FROM dag_run").fetchall() == []
-        with process(
-            ["-m", "riir_airflow", "scheduler"], log, env=env, cwd=tmp_path
-        ) as scheduler:
+        with process(command, log, env=env, cwd=tmp_path) as scheduler:
             try:
                 conn, _ = listener.accept()
                 with conn:

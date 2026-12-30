@@ -657,7 +657,6 @@ fn __init__(slf: &Obj<'_>, register_defaults: bool) -> PyResult<()> {
     slf.setattr("_routes", PyDict::new(py))?;
     slf.setattr("_ordered", PyList::empty(py))?;
     slf.setattr("coordinator_importer_error", py.None())?;
-    slf.setattr("_coordinator_type", py.None())?;
     if register_defaults {
         slf.call_method1(
             "register",
@@ -875,56 +874,6 @@ fn pair_definition<'py>(
     }
     Ok(Some((importer.clone(), item.clone())))
 }
-#[pyclass]
-struct NodeDagImporter;
-
-#[pymethods]
-impl NodeDagImporter {
-    #[getter]
-    fn supported_extensions(&self) -> Vec<&'static str> {
-        vec![".mjs"]
-    }
-
-    fn can_handle(&self, definition: &Obj<'_>) -> PyResult<bool> {
-        Ok(crate::dag_discovery::node_artifact(
-            definition.str()?.to_str()?,
-        ))
-    }
-
-    #[pyo3(signature=(bundle, *, safe_mode=true))]
-    fn list_dag_definitions<'py>(&self, bundle: &Obj<'py>, safe_mode: bool) -> PyResult<Obj<'py>> {
-        // Packed artifacts always require the layout prefix, even outside safe mode.
-        let _ = safe_mode;
-        let py = bundle.py();
-        let found = PyList::empty(py);
-        let extensions = PyList::new(py, self.supported_extensions())?;
-        for item in find_file_dag_definitions(&bundle.getattr("path")?, &extensions)?.try_iter()? {
-            let item = item?;
-            let path = item.getattr("path")?;
-            if self.can_handle(&path)?
-                && crate::dag_discovery::packed_node_bundle(&path.extract::<PathBuf>()?)
-            {
-                found.append(item)?;
-            }
-        }
-        found.call_method0("__iter__")
-    }
-
-    fn import_definition<'py>(
-        &self,
-        definition: &Obj<'py>,
-        bundle: &Obj<'py>,
-    ) -> PyResult<Obj<'py>> {
-        let _ = bundle;
-        let py = definition.py();
-        let result = base(py, "DagImportResult")?.call1((definition,))?;
-        let error = base(py, "DagImportError")?
-            .call1((definition.repr()?, "Native DAGs require the DAG processor"))?;
-        result.getattr("errors")?.call_method1("append", (error,))?;
-        Ok(result)
-    }
-}
-
 fn register_coordinators(registry: &Obj<'_>) -> PyResult<()> {
     use super::super::coordinators::node::NodeCoordinator;
     let py = registry.py();
@@ -954,7 +903,7 @@ fn register_coordinators(registry: &Obj<'_>) -> PyResult<()> {
         }
     }
     if node {
-        registry.setattr("_coordinator_type", py.get_type::<NodeDagImporter>())?;
+        use crate::compat::local_dags::NodeDagImporter;
         registry.call_method1("register", (Py::new(py, NodeDagImporter)?,))?;
     }
     Ok(())

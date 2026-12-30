@@ -14,6 +14,10 @@ use rusqlite::{
 };
 use serde_json::{Value, json};
 
+pub(crate) fn is_core_scheduling_class(path: &str) -> bool {
+    path.starts_with("airflow.timetables.") || path.starts_with("airflow.partition_mappers.")
+}
+
 const RUN_COLUMNS: &str = "r.id AS id, r.dag_id AS dag_id, r.run_id AS run_id,
     r.run_type AS run_type, r.backfill_id AS backfill_id,
     r.created_dag_version_id AS created_dag_version_id,

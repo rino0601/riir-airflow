@@ -34,7 +34,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let type_ctor = py.get_type::<PyType>();
 
     // DeltaTriggerTimetable
-    let ns = super::schedule_fields(module, false)?;
+    let ns = crate::compat::timetable::schedule_fields(module, false)?;
     ns.set_item(
         "__doc__",
         "Trigger runs at a fixed delta, with an independent data interval.",
@@ -48,7 +48,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("DeltaTriggerTimetable", &delta_cls)?;
 
     // CronTriggerTimetable
-    let ns = super::schedule_fields(module, true)?;
+    let ns = crate::compat::timetable::schedule_fields(module, true)?;
     ns.set_item(
         "__doc__",
         "Trigger runs on a cron schedule, with an independent data interval.\n\n    Without a start time or prior runs, run_immediately selects the first run.\n    False waits for the next cron time and True uses the most recent cron time.\n    A timedelta allows the most recent cron time within that lookback window.\n    None uses 10 percent of the time between adjacent cron times.\n    ",

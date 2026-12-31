@@ -39,7 +39,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         ("CronDataIntervalTimetable", true),
         ("DeltaDataIntervalTimetable", false),
     ] {
-        let ns = super::schedule_fields(module, cron)?;
+        let ns = crate::compat::timetable::schedule_fields(module, cron)?;
         let class = py.get_type::<PyType>().call1((name, (&base,), ns))?;
         module.add(name, define.call1((class,))?)?;
     }

@@ -58,18 +58,14 @@ pub(crate) struct Inventory(BTreeMap<PathBuf, FileParse>);
 
 #[derive(Default)]
 pub(crate) struct FileParse {
-    definitions: BTreeSet<PathBuf>,
     finished: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl Inventory {
     pub(crate) fn stale(&self, location: &Path, parsed: Option<&str>, threshold: i32) -> bool {
-        let Some(file) = location.ancestors().find_map(|path| self.0.get(path)) else {
+        let Some(file) = self.0.get(location) else {
             return true;
         };
-        if !file.definitions.contains(location) {
-            return true;
-        }
         let Some((finished, parsed)) = file.finished.zip(parsed) else {
             return false;
         };
@@ -88,10 +84,8 @@ impl Inventory {
         {
             return None;
         }
-        let file = enclosing_file(&location)?.strip_prefix(root).ok()?;
-        let entry = self.0.entry(file.to_owned()).or_default();
-        entry.definitions.insert(relative.to_owned());
-        Some(entry)
+        enclosing_file(&location)?.strip_prefix(root).ok()?;
+        Some(self.0.entry(relative.to_owned()).or_default())
     }
 }
 

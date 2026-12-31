@@ -68,7 +68,7 @@ def _sync_configured_bundle(dag, session):
             if conf.getboolean("core", "multi_team")
             else None
         )
-        scan = _lowlevel._collect_bundle(bundle.name, bundle.path, team, dag.dag_id)
+        scan = _lowlevel._collect_bundle(bundle.name, bundle.path, team)
         if dag.dag_id in scan["dags"]:
             _sync_bundle(bundle.name, bundle.version, scan)
             break
@@ -86,7 +86,7 @@ def _create_run(dag, session, run_after, logical_date, run_conf, local_scan):
     if local_scan is None:
         _sync_configured_bundle(dag, session)
     else:
-        _sync_bundle("dags-folder", None, local_scan)
+        _sync_bundle(local_scan["bundle"], None, local_scan)
 
     now = datetime.now(dt_timezone.utc)
     logical_date = (

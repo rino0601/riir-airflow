@@ -4,6 +4,7 @@ use uuid::Uuid;
 
 pub(crate) struct Snapshot {
     pub id: String,
+    pub bundle: String,
     pub data: String,
     pub hash: String,
     pub source: String,
@@ -16,8 +17,36 @@ fn key() -> String {
     Uuid::now_v7().simple().to_string()
 }
 
+pub(crate) fn store_scan(
+    tx: &Transaction<'_>,
+    snapshots: &[Snapshot],
+    files: &crate::local_dags::SyncFiles,
+) -> rusqlite::Result<()> {
+    for snapshot in snapshots {
+        snapshot.write(tx)?;
+    }
+    for file @ (bundle, path) in &files.parsed {
+        tx.execute(
+            "DELETE FROM import_error WHERE bundle_name=?1 AND filename=?2",
+            [bundle, path],
+        )?;
+        if let Some(trace) = files.errors.get(file) {
+            tx.execute(
+                "INSERT INTO import_error(timestamp,bundle_name,filename,source_reference,stacktrace)
+                 VALUES(CURRENT_TIMESTAMP,?1,?2,?2,?3)",
+                [bundle, path, trace],
+            )?;
+        }
+        tx.execute(
+            "UPDATE dag SET has_import_errors=?3 WHERE bundle_name=?1 AND relative_fileloc=?2",
+            params![bundle, path, files.errors.contains_key(file)],
+        )?;
+    }
+    Ok(())
+}
+
 impl Snapshot {
-    pub fn write(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    fn write(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
         let now: String =
             tx.query_row("SELECT strftime('%Y-%m-%d %H:%M:%f000','now')", [], |r| {
                 r.get(0)
@@ -68,11 +97,11 @@ impl Snapshot {
         let latest = tx
             .query_row(
                 "SELECT v.id,v.version_number,
-        coalesce(s.dag_hash=?2 AND v.bundle_name='dags-folder',0),
+        coalesce(s.dag_hash=?2 AND v.bundle_name=?3,0),
         EXISTS(SELECT 1 FROM task_instance WHERE dag_id=v.dag_id AND dag_version_id=v.id)
         FROM dag_version v LEFT JOIN serialized_dag s ON s.dag_version_id=v.id
         WHERE v.dag_id=?1 ORDER BY v.version_number DESC LIMIT 1",
-                params![self.id, self.hash],
+                params![self.id, self.hash, self.bundle],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -87,21 +116,21 @@ impl Snapshot {
         let version = match latest {
             Some((id, _, true, _)) => id,
             Some((id, _, false, false)) => {
-                tx.execute("UPDATE dag_version SET bundle_name='dags-folder',bundle_version=NULL,last_updated=?2 WHERE id=?1",params![id,now])?;
+                tx.execute("UPDATE dag_version SET bundle_name=?3,bundle_version=NULL,last_updated=?2 WHERE id=?1",params![id,now,self.bundle])?;
                 id
             }
             previous => {
                 let id = key();
                 let number = previous.map_or(1, |v| v.1 + 1);
                 tx.execute("INSERT INTO dag_version(id,dag_id,version_number,bundle_name,created_at,last_updated)
-                VALUES(?1,?2,?3,'dags-folder',?4,?4)",params![id,self.id,number,now])?;
+                VALUES(?1,?2,?3,?5,?4,?4)",params![id,self.id,number,now,self.bundle])?;
                 id
             }
         };
         tx.execute("INSERT INTO serialized_dag(id,dag_id,dag_version_id,data,dag_hash,created_at,last_updated)
         VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(dag_version_id) DO UPDATE SET
         data=excluded.data,data_compressed=NULL,dag_hash=excluded.dag_hash,last_updated=excluded.last_updated
-        WHERE dag_hash!=excluded.dag_hash",params![key(),self.id,version,self.data,self.hash,now])?;
+        WHERE dag_hash!=excluded.dag_hash OR data->>'$.dag.bundle_name' IS NOT excluded.data->>'$.dag.bundle_name'",params![key(),self.id,version,self.data,self.hash,now])?;
         tx.execute("INSERT INTO dag_code(id,dag_id,dag_version_id,fileloc,source_code,source_code_hash,created_at,last_updated)
         VALUES(?1,?2,?3,?4->>'$.dag.fileloc',?5,?6,?7,?7) ON CONFLICT(dag_version_id) DO UPDATE SET
         fileloc=excluded.fileloc,source_code=excluded.source_code,source_code_hash=excluded.source_code_hash,

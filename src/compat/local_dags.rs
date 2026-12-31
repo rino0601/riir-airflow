@@ -291,30 +291,10 @@ pub(crate) fn _prepare_local_bundle<'py>(
     database: &str,
     target: &str,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    use crate::dag_test::{LOCAL_BUNDLE, default_local_bundle, sync_local_bundle};
     let conf = py.import("airflow.configuration")?.getattr("conf")?;
-    if conf
-        .call_method1("getboolean", ("core", "load_examples"))?
-        .is_truthy()?
-        || !default_local_bundle(
-            &conf
-                .call_method1("get", ("dag_processor", "dag_bundle_config_list"))?
-                .extract::<String>()?,
-        )
-    {
+    let Some(bundles) = configured_local_bundles(&conf)? else {
         return Ok(None);
-    }
-    let root = dags_folder(py)?;
-    let paths = py.import("sys")?.getattr("path")?;
-    if !paths.contains(&root)? {
-        paths.call_method1("append", (&root,))?;
-    }
-    let scan = _collect_bundle(py, LOCAL_BUNDLE.to_owned(), root, None, target)?;
-    if !scan.contains("parsed")? {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "No configured bundle contains {target}"
-        )));
-    }
+    };
     let filename = ("logging", "log_filename_template");
     let log_id = ("elasticsearch", "log_id_template");
     let template = conf.call_method1("get", filename)?;
@@ -328,19 +308,49 @@ pub(crate) fn _prepare_local_bundle<'py>(
         filename: template.extract()?,
         elasticsearch_id: elasticsearch.extract()?,
     };
-    if let Some(snapshots) = super::dag_snapshot::prepare(&scan, &conf)? {
-        let files = crate::local_dags::SyncFiles {
-            parsed: scan.as_any().get_item("parsed")?.extract()?,
-            errors: scan.as_any().get_item("errors")?.extract()?,
-        };
-        sync_local_bundle(database, &defaults, &snapshots, &files)?;
-        if let Some(snapshot) = snapshots.iter().find(|s| s.id == target) {
-            scan.set_item("stored", &snapshot.hash)?;
+    let bundles = crate::dag_test::sync_local_bundles(database, &defaults, bundles, target)?;
+    let default = dags_folder(py)?;
+    let paths = py.import("sys")?.getattr("path")?;
+    for bundle in bundles {
+        let root = bundle.root(&default);
+        if !paths.contains(&root)? {
+            paths.call_method1("append", (&root,))?;
         }
-    } else {
-        sync_local_bundle(database, &defaults, &[], &Default::default())?;
+        let scan = _collect_bundle(py, bundle.name.clone(), root, None)?;
+        scan.set_item("bundle", &bundle.name)?;
+        if let Some(snapshots) = super::dag_snapshot::prepare(&scan, &conf)? {
+            let files = crate::local_dags::SyncFiles {
+                parsed: scan.as_any().get_item("parsed")?.extract()?,
+                errors: scan.as_any().get_item("errors")?.extract()?,
+            };
+            crate::dag_test::store_local_scan(database, &snapshots, &files)?;
+            if let Some(snapshot) = snapshots.iter().find(|s| s.id == target) {
+                scan.set_item("stored", (&snapshot.hash, &snapshot.bundle))?;
+            }
+        }
+        if scan.as_any().get_item("dags")?.contains(target)? {
+            return Ok(Some(scan));
+        }
     }
-    Ok(Some(scan))
+    Err(pyo3::exceptions::PyValueError::new_err(format!(
+        "No configured bundle contains {target}"
+    )))
+}
+
+fn configured_local_bundles(
+    conf: &Obj<'_>,
+) -> PyResult<Option<Vec<crate::local_dags::LocalBundle>>> {
+    if conf
+        .call_method1("getboolean", ("core", "load_examples"))?
+        .is_truthy()?
+    {
+        return Ok(None);
+    }
+    Ok(crate::local_dags::local_bundles(
+        &conf
+            .call_method1("get", ("dag_processor", "dag_bundle_config_list"))?
+            .extract::<String>()?,
+    ))
 }
 
 #[pyfunction]
@@ -349,7 +359,6 @@ pub(crate) fn _collect_bundle<'py>(
     name: String,
     root: PathBuf,
     team: Option<String>,
-    target: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = BundleResults {
         name,
@@ -366,27 +375,25 @@ pub(crate) fn _collect_bundle<'py>(
     data.set_item("sources", out.sources)?;
     data.set_item("warnings", out.warnings)?;
     data.set_item("cycles", out.cycles)?;
-    if scan.dags.contains_key(target) {
-        let files = scan.sync_files(&out.name, &out.root, |path| {
-            match claimed(py, &out.name, path) {
-                Err(err) if err.is_instance_of::<PyException>(py) => {
-                    py.import("logging")?.call_method1(
-                        "error",
-                        (
-                            "Cannot load the Dag importer for %s in bundle %s: %s",
-                            path,
-                            &out.name,
-                            err.value(py),
-                        ),
-                    )?;
-                    Ok(false)
-                }
-                result => result,
+    let files = scan.sync_files(&out.name, &out.root, |path| {
+        match claimed(py, &out.name, path) {
+            Err(err) if err.is_instance_of::<PyException>(py) => {
+                py.import("logging")?.call_method1(
+                    "error",
+                    (
+                        "Cannot load the Dag importer for %s in bundle %s: %s",
+                        path,
+                        &out.name,
+                        err.value(py),
+                    ),
+                )?;
+                Ok(false)
             }
-        })?;
-        data.set_item("errors", files.errors)?;
-        data.set_item("parsed", files.parsed)?;
-    }
+            result => result,
+        }
+    })?;
+    data.set_item("errors", files.errors)?;
+    data.set_item("parsed", files.parsed)?;
     Ok(data)
 }
 
@@ -446,7 +453,13 @@ pub(super) fn worker_dag<'py>(
     path: &str,
     target: &str,
 ) -> PyResult<Obj<'py>> {
-    let root = dags_folder(py)?;
+    let conf = py.import("airflow.configuration")?.getattr("conf")?;
+    let bundle = configured_local_bundles(&conf)?
+        .and_then(|bundles| bundles.into_iter().find(|bundle| bundle.name == name))
+        .ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!("Unknown local bundle {name}"))
+        })?;
+    let root = bundle.root(&dags_folder(py)?);
     py.import("sys")?
         .getattr("path")?
         .call_method1("append", (&root,))?;

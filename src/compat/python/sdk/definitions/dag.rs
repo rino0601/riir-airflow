@@ -1966,7 +1966,7 @@ fn config_value<'py>(
 pub(crate) fn _create_manual_run(
     database: &str,
     dag: &Obj<'_>,
-    hash: String,
+    stored: (String, String),
     after: Obj<'_>,
     logical: Obj<'_>,
     conf: String,
@@ -1997,7 +1997,8 @@ pub(crate) fn _create_manual_run(
             .try_iter()?
             .map(|v| v?.extract())
             .collect::<PyResult<_>>()?,
-        hash,
+        hash: stored.0,
+        bundle: stored.1,
         start: stamp(&now)?,
         logical,
         after: stamp(&after)?,

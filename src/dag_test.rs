@@ -341,66 +341,55 @@ fn connect(database: &str, flags: OpenFlags) -> Result<Connection, Error> {
     Ok(db)
 }
 
-pub(crate) const LOCAL_BUNDLE: &str = "dags-folder";
-
-pub(crate) fn default_local_bundle(config: &str) -> bool {
-    serde_json::from_str::<Value>(config).is_ok_and(|value| {
-        value
-            == serde_json::json!([{
-                "name": LOCAL_BUNDLE,
-                "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
-                "kwargs": {}
-            }])
-    })
-}
-
-// Only called when this is the complete bundle configuration, with no examples.
-pub(crate) fn sync_local_bundle(
+pub(crate) fn sync_local_bundles(
     database: &str,
     defaults: &crate::sqlite::Defaults,
-    snapshots: &[crate::dag_store::Snapshot],
-    files: &crate::local_dags::SyncFiles,
-) -> Result<(), Error> {
+    mut bundles: Vec<crate::local_dags::LocalBundle>,
+    target: &str,
+) -> Result<Vec<crate::local_dags::LocalBundle>, Error> {
     let mut db = connect(
         database,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     defaults.initialize_empty(&tx)?;
-    tx.execute(
-        "INSERT INTO dag_bundle(name, active, template_params) VALUES (?1, 1, '{}')
-         ON CONFLICT(name) DO UPDATE SET active=1, signed_url_template=NULL, template_params='{}'",
-        [LOCAL_BUNDLE],
-    )?;
+    tx.execute("UPDATE dag_bundle SET active=0", [])?;
     tx.execute("DELETE FROM dag_bundle_team", [])?;
-    tx.execute(
-        "DELETE FROM import_error WHERE bundle_name IN (SELECT name FROM dag_bundle WHERE name != ?1)",
-        [LOCAL_BUNDLE],
-    )?;
-    tx.execute(
-        "UPDATE dag_bundle SET active=0 WHERE name != ?1",
-        [LOCAL_BUNDLE],
-    )?;
-    for snapshot in snapshots {
-        snapshot.write(&tx)?;
-    }
-    for file @ (bundle, path) in &files.parsed {
+    for bundle in &bundles {
         tx.execute(
-            "DELETE FROM import_error WHERE bundle_name=?1 AND filename=?2",
-            [bundle, path],
-        )?;
-        if let Some(trace) = files.errors.get(file) {
-            tx.execute(
-                "INSERT INTO import_error(timestamp,bundle_name,filename,source_reference,stacktrace)
-                 VALUES(CURRENT_TIMESTAMP,?1,?2,?2,?3)",
-                [bundle, path, trace],
-            )?;
-        }
-        tx.execute(
-            "UPDATE dag SET has_import_errors=?3 WHERE bundle_name=?1 AND relative_fileloc=?2",
-            params![bundle, path, files.errors.contains_key(file)],
+            "INSERT INTO dag_bundle(name, active, template_params) VALUES (?1, 1, '{}')
+             ON CONFLICT(name) DO UPDATE SET active=1, signed_url_template=NULL, template_params='{}'",
+            [&bundle.name],
         )?;
     }
+    tx.execute(
+        "DELETE FROM import_error WHERE bundle_name IN (SELECT name FROM dag_bundle WHERE active=0)",
+        [],
+    )?;
+    // On subsequent parses Airflow visits only the configured owner.
+    let owner: Option<String> = tx.query_row(
+        "SELECT (SELECT bundle_name FROM dag WHERE dag_id=?1)",
+        [target],
+        |row| row.get(0),
+    )?;
+    if bundles
+        .iter()
+        .any(|bundle| Some(&bundle.name) == owner.as_ref())
+    {
+        bundles.retain(|bundle| Some(&bundle.name) == owner.as_ref());
+    }
+    tx.commit()?;
+    Ok(bundles)
+}
+
+pub(crate) fn store_local_scan(
+    database: &str,
+    snapshots: &[crate::dag_store::Snapshot],
+    files: &crate::local_dags::SyncFiles,
+) -> Result<(), Error> {
+    let mut db = open_database(database)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    crate::dag_store::store_scan(&tx, snapshots, files)?;
     tx.commit()?;
     Ok(())
 }
@@ -594,6 +583,7 @@ pub(crate) struct ManualRun {
     pub dag: String,
     pub tasks: HashSet<String>,
     pub hash: String,
+    pub bundle: String,
     pub start: String,
     pub logical: Option<String>,
     pub after: String,
@@ -611,7 +601,7 @@ impl ManualRun {
         let (version, data): (String,String) = tx.query_row(
             "SELECT v.id,s.data FROM dag_version v JOIN serialized_dag s ON s.dag_version_id=v.id
              WHERE v.dag_id=?1 AND v.version_number=(SELECT max(version_number) FROM dag_version WHERE dag_id=?1)
-             AND s.dag_hash=?2",params![self.dag,self.hash],|r|Ok((r.get(0)?,r.get(1)?)))?;
+             AND s.dag_hash=?2 AND v.bundle_name=?3",params![self.dag,self.hash,self.bundle],|r|Ok((r.get(0)?,r.get(1)?)))?;
         let run = if self.logical.is_some() {
             // The FK cascade also removes the old working set. A later failure
             // rolls back the replacement including all dependent rows.

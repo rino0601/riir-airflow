@@ -2525,3 +2525,96 @@ print(json.dumps(DeadlineReference.Cutoff.serialize_reference()))
         cwd=tmp_path,
     )
     assert report == {"reference_type": "Cutoff"}
+
+
+@pytest.mark.differential
+@pytest.mark.parametrize("mode", ["airflow", "compat"])
+def test_configured_local_bundles(tmp_path, compat_runtime, migrated_db_factory, mode):
+    import os
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    if mode == "compat":
+        python, _, env = compat_runtime
+        _install_task_provider(tmp_path)
+    else:
+        python = sys.executable
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+        AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL="0",
+        DAG_TEST_NATIVE=str(mode == "compat"),
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    bundles = []
+    for name in ("empty", "selected", "later"):
+        root = tmp_path / name
+        root.mkdir()
+        bundles.append(
+            {
+                "name": name,
+                "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                "kwargs": {"path": str(root)},
+            }
+        )
+    source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
+    probe = tmp_path / source.name
+    probe.write_text(
+        source.read_text().replace(
+            "dag.test(**options)",
+            f"dag.test(use_executor={mode == 'compat'}, **options)",
+        )
+    )
+    selected = tmp_path / "selected/nested/manual.py"
+    selected.parent.mkdir()
+    selected.write_bytes(source.read_bytes())
+    (tmp_path / "selected/broken.py").write_text(
+        'from airflow.sdk import DAG\nraise ValueError("broken")\n'
+    )
+    (tmp_path / "later/manual.py").write_text(
+        'from airflow.sdk import DAG\nfrom pathlib import Path\nPath("visited").touch()\n'
+    )
+    with closing(sqlite3.connect(database)) as db:
+        for step, name in enumerate(("selected", "renamed", "renamed")):
+            if step == 1:
+                bundles[1]["name"] = name
+                bundles[0], bundles[1] = bundles[1], bundles[0]
+            elif step == 2:
+                # Once recorded, the owner takes precedence over discovery order.
+                bundles.reverse()
+            env["AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"] = json.dumps(bundles)
+            subprocess.run(
+                [python, probe], env=env, cwd=tmp_path, check=True, timeout=90
+            )
+            assert not (tmp_path / "visited").exists()
+            assert db.execute(
+                "SELECT bundle_name, filename FROM import_error"
+            ).fetchall() == [(name, "broken.py")]
+            assert (
+                db.execute(
+                    "SELECT bundle_name, relative_fileloc FROM dag ORDER BY dag_id"
+                ).fetchall()
+                == [(name, "nested/manual.py")] * 2
+            )
+        assert db.execute(
+            "SELECT name, active FROM dag_bundle ORDER BY name"
+        ).fetchall() == [("empty", 1), ("later", 1), ("renamed", 1), ("selected", 0)]
+        assert db.execute(
+            """SELECT v.dag_id, v.version_number, v.bundle_name,
+                      json_extract(s.data, '$.__version'),
+                      json_extract(s.data, '$.dag.bundle_name'), c.source_code
+               FROM dag_version v JOIN serialized_dag s ON s.dag_version_id=v.id
+               JOIN dag_code c ON c.dag_version_id=v.id
+               ORDER BY v.dag_id, v.version_number"""
+        ).fetchall() == [
+            (dag, version, name, 3, name, source.read_text())
+            for dag, version, name in [
+                ("bundle_sibling", 1, "renamed"),
+                ("bundle_target", 1, "selected"),
+                ("bundle_target", 2, "renamed"),
+            ]
+        ]

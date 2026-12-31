@@ -293,6 +293,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             .extract::<String>()?;
         snapshots.push(Snapshot {
             id: key.extract()?,
+            bundle: dag.getattr("bundle_name")?.extract()?,
             owner: dag.getattr("owner")?.extract()?,
             paused,
             hash: digest(py, &text)?,

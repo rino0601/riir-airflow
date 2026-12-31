@@ -97,6 +97,10 @@ fn component(index: usize, item: &str) -> Result<String, String> {
 }
 
 pub fn validate(expression: &str) -> Result<(), String> {
+    compile(expression).map(|_| ())
+}
+
+pub fn compile(expression: &str) -> Result<croner::Cron, String> {
     let fields: Vec<_> = expression.split_whitespace().collect();
     if matches!(fields.len(), 5..=7) {
         let day = fields[4];
@@ -121,9 +125,8 @@ pub fn validate(expression: &str) -> Result<(), String> {
     parse(expression)
 }
 
-fn parse(expression: &str) -> Result<(), String> {
+fn parse(expression: &str) -> Result<croner::Cron, String> {
     croner::parser::CronParser::new()
         .parse(expression)
-        .map(|_| ())
         .map_err(|err| err.to_string())
 }

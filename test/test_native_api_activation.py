@@ -2618,3 +2618,71 @@ def test_configured_local_bundles(tmp_path, compat_runtime, migrated_db_factory,
                 ("bundle_target", 2, "renamed"),
             ]
         ]
+
+
+@pytest.mark.parametrize("interval", [False, True])
+def test_scheduled_bundle(tmp_path, compat_runtime, migrated_db_factory, interval):
+    import os
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    probe = folder / "scheduled.py"
+    source = (Path(__file__).parent / "probes/dags/bundle_test_probe.py").read_text()
+    probe.write_text(
+        source[: source.index("from airflow.sdk import")]
+        + """
+from datetime import timedelta
+import pendulum
+from airflow.sdk import DAG, BaseOperator
+
+dates = dict(start_date=pendulum.datetime(2024, 1, 1, 9, 15, tz="Asia/Seoul"),
+             end_date=pendulum.datetime(2025, 1, 1), catchup=True)
+dag = DAG("scheduled", schedule="@daily", **dates)
+with DAG("delta", schedule=timedelta(hours=2), **dates) as sibling:
+    BaseOperator(task_id="first") >> BaseOperator(task_id="second")
+once = DAG("once", schedule="@once", **dates)
+"""
+        + source[source.index("if __name__") :].replace(
+            "dag.test(**options)",
+            'dag.test(use_executor=os.environ["DAG_TEST_NATIVE"]=="True", **options)',
+        )
+    )
+
+    def collect(native):
+        if native:
+            python, _, env = compat_runtime
+        else:
+            python = sys.executable
+            env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+        home = tmp_path / str(native)
+        env = dict(
+            env,
+            AIRFLOW_HOME=str(home),
+            AIRFLOW__CORE__DAGS_FOLDER=str(folder),
+            AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+            AIRFLOW__CORE__LOAD_EXAMPLES="False",
+            AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS=str(interval),
+            DAG_TEST_NATIVE=str(native),
+            BUNDLE_TEST_DATE="2024-03-02T12:34:00+00:00",
+        )
+        database = migrated_db_factory.prepare(home, env)
+        subprocess.run([python, probe], env=env, cwd=home, check=True, timeout=90)
+        with closing(sqlite3.connect(database)) as db:
+            rows = db.execute("""SELECT s.data,s.dag_hash,v.version_number,v.bundle_name,c.source_code,
+                d.timetable_type,d.timetable_summary,d.timetable_description,d.timetable_periodic,
+                d.next_dagrun,d.next_dagrun_create_after,d.next_dagrun_data_interval_start,
+                d.next_dagrun_data_interval_end FROM dag d JOIN serialized_dag s USING(dag_id)
+                JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
+                ORDER BY d.dag_id""").fetchall()
+            assert len(rows) == 3
+            runs = db.execute(
+                "SELECT logical_date,data_interval_start,data_interval_end FROM dag_run"
+            ).fetchall()
+            assert len(runs) == 1
+            return [(json.loads(data), *metadata) for data, *metadata in rows], runs
+
+    expected = collect(False)
+    assert collect(True) == expected

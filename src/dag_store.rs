@@ -1,4 +1,4 @@
-//! Airflow v3 manual DAG snapshots. The caller holds an immediate transaction.
+//! Airflow v3 DAG snapshots. The caller holds an immediate transaction.
 use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
@@ -21,7 +21,7 @@ pub(crate) fn store_scan(
     tx: &Transaction<'_>,
     snapshots: &[Snapshot],
     files: &crate::local_dags::SyncFiles,
-) -> rusqlite::Result<()> {
+) -> Result<(), crate::dag_test::Error> {
     for snapshot in snapshots {
         snapshot.write(tx)?;
     }
@@ -46,32 +46,40 @@ pub(crate) fn store_scan(
 }
 
 impl Snapshot {
-    fn write(&self, tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    fn write(&self, tx: &Transaction<'_>) -> Result<(), crate::dag_test::Error> {
         let now: String =
             tx.query_row("SELECT strftime('%Y-%m-%d %H:%M:%f000','now')", [], |r| {
                 r.get(0)
             })?;
+        let payload: serde_json::Value = serde_json::from_str(&self.data)
+            .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
+        let dag = &payload["dag"];
+        let schedule = crate::dag_schedule::Schedule::read(dag)?;
+        let previous=tx.query_row("SELECT data_interval_start,data_interval_end FROM dag_run
+            WHERE dag_id=? AND run_type IN ('scheduled','backfill') AND data_interval_end IS NOT NULL
+            ORDER BY logical_date DESC LIMIT 1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
+        let (start, end) = schedule.next(dag, &now, previous)?.unzip();
         tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
-        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types)
+        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end)
         VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?5,?4->>'$.dag.dag_display_name',
-        ?4->>'$.dag.description','NullTimetable','None','Never, external triggers only',0,0,0,'[]',
+        ?4->>'$.dag.description',?6,?7,?8,0,?9,0,'[]',
         ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
-        0,0,?4->>'$.dag.fail_fast','null')
+        0,0,?4->>'$.dag.fail_fast','null',?10,?11,?10,?11)
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
         bundle_version=NULL,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
         asset_expression=NULL,deadline=NULL,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
         timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
-        timetable_partitioned=0,timetable_periodic=0,timetable_asset_gated=0,partition_mapper_info='[]',
+        timetable_partitioned=0,timetable_periodic=excluded.timetable_periodic,timetable_asset_gated=0,partition_mapper_info='[]',
         max_active_tasks=excluded.max_active_tasks,max_active_runs=excluded.max_active_runs,
         max_consecutive_failed_dag_runs=excluded.max_consecutive_failed_dag_runs,has_task_concurrency_limits=0,
-        has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types='null',next_dagrun=NULL,
-        next_dagrun_create_after=NULL,next_dagrun_data_interval_start=NULL,next_dagrun_data_interval_end=NULL,
+        has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types='null',next_dagrun=excluded.next_dagrun,
+        next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
         next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
-        params![self.id,self.paused,now,self.data,self.owner])?;
-        // This path accepts only manual definitions without assets.
+        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end])?;
+        // This path accepts only definitions without assets.
         // Remove references from the previous definition, preserving historical events.
         for table in [
             "dag_schedule_asset_name_reference",

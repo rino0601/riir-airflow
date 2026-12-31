@@ -1,4 +1,4 @@
-//! Convert the SDK's manual DAG and operator fields to Airflow serialization v3.
+//! Convert the SDK's DAG and operator fields to Airflow serialization v3.
 use crate::dag_store::Snapshot;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PySet};
@@ -47,8 +47,6 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
             "params",
             "resources",
             "executor_config",
-            "start_date",
-            "end_date",
             "execution_timeout",
             "max_active_tis_per_dag",
             "max_active_tis_per_dagrun",
@@ -84,6 +82,7 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let value = task.getattr(&name)?;
         if !value.is_none() {
             let value = match name.as_str() {
+                "start_date" | "end_date" => value.call_method0("timestamp")?,
                 "retry_delay" | "max_retry_delay" => value.call_method0("total_seconds")?,
                 "weight_rule" | "trigger_rule" => value.getattr("value").unwrap_or(value),
                 _ => value,
@@ -168,6 +167,68 @@ fn serialize_reference(value: Obj<'_>) -> PyResult<Obj<'_>> {
     ))
 }
 
+fn timetable<'py>(dag: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+    use super::python::sdk::definitions::timetables::{interval, trigger};
+    let py = dag.py();
+    let schedule = dag.getattr("schedule")?;
+    let tt = dag.getattr("timetable")?;
+    let args = PyDict::new(py);
+    let (module, name) = if schedule.is_none() {
+        ("simple", "NullTimetable")
+    } else if schedule.eq("@once")? {
+        ("simple", "OnceTimetable")
+    } else if schedule.eq("@continuous")? {
+        ("simple", "ContinuousTimetable")
+    } else {
+        let ty = tt.get_type();
+        let (module, name, cron) = match ty.name()?.to_str()? {
+            "CronTriggerTimetable" => ("trigger", "CronTriggerTimetable", true),
+            "CronDataIntervalTimetable" => ("interval", "CronDataIntervalTimetable", true),
+            "DeltaTriggerTimetable" => ("trigger", "DeltaTriggerTimetable", false),
+            "DeltaDataIntervalTimetable" => ("interval", "DeltaDataIntervalTimetable", false),
+            _ => return Ok(None),
+        };
+        let trigger = module == "trigger";
+        let sdk = if trigger {
+            py.import(trigger::MODULE_PATH)?
+        } else {
+            py.import(interval::MODULE_PATH)?
+        };
+        if !ty.is(&sdk.getattr(name)?) {
+            return Ok(None);
+        }
+        if cron {
+            args.set_item("expression", tt.getattr("expression")?)?;
+            args.set_item("timezone", tt.getattr("timezone")?.str()?)?;
+            if trigger {
+                let value = tt.getattr("run_immediately")?;
+                args.set_item(
+                    "run_immediately",
+                    if value.hasattr("total_seconds")? {
+                        value.call_method0("total_seconds")?
+                    } else {
+                        value
+                    },
+                )?;
+            }
+        }
+        for (key, required) in [("delta", !cron), ("interval", trigger)] {
+            if required {
+                let value = tt.getattr(key)?;
+                if !value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
+                    return Ok(None);
+                }
+                args.set_item(key, value.call_method0("total_seconds")?)?;
+            }
+        }
+        (module, name)
+    };
+    let value = PyDict::new(py);
+    value.set_item("__type", format!("airflow.timetables.{module}.{name}"))?;
+    value.set_item("__var", args)?;
+    Ok(Some(value))
+}
+
 pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
     let py = scan.py();
     let json = py.import("json")?;
@@ -180,8 +241,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
     let sources = scan.as_any().get_item("sources")?;
     // Keep the complete scan on one persistence path for unsupported SDK types.
     for (key, dag) in dags.cast::<PyDict>()?.iter() {
-        if !dag.getattr("schedule")?.is_none()
-            || !sources.contains(&key)?
+        if !sources.contains(&key)?
             || active(
                 &dag,
                 &[
@@ -189,8 +249,6 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                     "default_args",
                     "deadline",
                     "allowed_run_types",
-                    "start_date",
-                    "end_date",
                     "dagrun_timeout",
                     "on_success_callback",
                     "on_failure_callback",
@@ -258,9 +316,15 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             "_processor_dags_folder",
             conf.call_method1("get", ("core", "dags_folder"))?,
         )?;
-        let timetable = PyDict::new(py);
-        timetable.set_item("__type", "airflow.timetables.simple.NullTimetable")?;
-        timetable.set_item("__var", PyDict::new(py))?;
+        for name in ["start_date", "end_date"] {
+            let date = dag.getattr(name)?;
+            if !date.is_none() {
+                data.set_item(name, date.call_method0("timestamp")?)?;
+            }
+        }
+        let Some(timetable) = timetable(&dag)? else {
+            return Ok(None);
+        };
         data.set_item("timetable", timetable)?;
         for name in ["params", "dag_dependencies"] {
             data.set_item(name, Vec::<String>::new())?;

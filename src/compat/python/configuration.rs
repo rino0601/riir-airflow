@@ -1074,18 +1074,14 @@ fn mask_secrets(py: Python<'_>, parser: &Bound<'_, PyAny>) -> PyResult<()> {
     let core = match py.import("airflow._shared.secrets_masker") {
         Ok(module) => Some(module.getattr("mask_secret")?),
         Err(err)
-            if err.is_instance_of::<pyo3::exceptions::PyImportError>(py) && is_sdk(parser)? =>
+            if err.is_instance_of::<pyo3::exceptions::PyModuleNotFoundError>(py)
+                && err.value(py).getattr("name")?.eq("airflow._shared")? =>
         {
             None
         }
         Err(err) => return Err(err),
     };
-    let sdk = if is_sdk(parser)? {
-        py.import("airflow.sdk._shared.secrets_masker")?
-    } else {
-        py.import("airflow.sdk.log")?
-    }
-    .getattr("mask_secret")?;
+    let sdk = py.import("airflow.sdk.log")?.getattr("mask_secret")?;
     let mask = |value: Bound<'_, PyAny>| -> PyResult<()> {
         if let Some(core) = &core {
             core.call1((&value,))?;

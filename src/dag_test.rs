@@ -345,7 +345,7 @@ pub(crate) fn sync_local_bundles(
     database: &str,
     defaults: &crate::sqlite::Defaults,
     mut bundles: Vec<crate::local_dags::LocalBundle>,
-    target: &str,
+    target: Option<&str>,
 ) -> Result<Vec<crate::local_dags::LocalBundle>, Error> {
     let mut db = connect(
         database,
@@ -366,17 +366,19 @@ pub(crate) fn sync_local_bundles(
         "DELETE FROM import_error WHERE bundle_name IN (SELECT name FROM dag_bundle WHERE active=0)",
         [],
     )?;
-    // On subsequent parses Airflow visits only the configured owner.
-    let owner: Option<String> = tx.query_row(
-        "SELECT (SELECT bundle_name FROM dag WHERE dag_id=?1)",
-        [target],
-        |row| row.get(0),
-    )?;
-    if bundles
-        .iter()
-        .any(|bundle| Some(&bundle.name) == owner.as_ref())
-    {
-        bundles.retain(|bundle| Some(&bundle.name) == owner.as_ref());
+    if let Some(target) = target {
+        // On subsequent parses Airflow visits only the configured owner.
+        let owner: Option<String> = tx.query_row(
+            "SELECT (SELECT bundle_name FROM dag WHERE dag_id=?1)",
+            [target],
+            |row| row.get(0),
+        )?;
+        if bundles
+            .iter()
+            .any(|bundle| Some(&bundle.name) == owner.as_ref())
+        {
+            bundles.retain(|bundle| Some(&bundle.name) == owner.as_ref());
+        }
     }
     tx.commit()?;
     Ok(bundles)
@@ -385,11 +387,21 @@ pub(crate) fn sync_local_bundles(
 pub(crate) fn store_local_scan(
     database: &str,
     snapshots: &[crate::dag_store::Snapshot],
-    files: &crate::local_dags::SyncFiles,
+    scan: &crate::local_dags::BundleRefresh,
+    processor: bool,
 ) -> Result<(), Error> {
     let mut db = open_database(database)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    crate::dag_store::store_scan(&tx, snapshots, files)?;
+    crate::dag_store::store_scan(&tx, snapshots, &scan.files)?;
+    if processor {
+        tx.execute(
+            "UPDATE dag_bundle SET last_refreshed=? WHERE name=?",
+            params![
+                scan.started.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+                scan.name
+            ],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! One local scan. Discovery order chooses the owner of each ID, while
 //! display order is lexical for both CLI views.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -51,6 +51,46 @@ pub(crate) struct LocalDags {
     pub(crate) dags: BTreeMap<String, String>,
     pub(crate) errors: BTreeMap<String, String>,
     versions: HashMap<String, String>,
+}
+
+#[derive(Default)]
+pub(crate) struct Inventory(BTreeMap<PathBuf, FileParse>);
+
+#[derive(Default)]
+pub(crate) struct FileParse {
+    definitions: BTreeSet<PathBuf>,
+    finished: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Inventory {
+    // Archive members share one physical file but have distinct DAG locations.
+    pub(crate) fn listed(&mut self, root: &Path, source: &Path) -> Option<&mut FileParse> {
+        let location = root.join(source);
+        let relative = location.strip_prefix(root).ok()?;
+        if relative
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+        {
+            return None;
+        }
+        let file = enclosing_file(&location)?.strip_prefix(root).ok()?;
+        let entry = self.0.entry(file.to_owned()).or_default();
+        entry.definitions.insert(relative.to_owned());
+        Some(entry)
+    }
+}
+
+impl FileParse {
+    pub(crate) fn complete(&mut self) {
+        self.finished = Some(chrono::Utc::now());
+    }
+}
+
+pub(crate) struct BundleRefresh {
+    pub(crate) name: String,
+    pub(crate) started: chrono::DateTime<chrono::Utc>,
+    pub(crate) inventory: Inventory,
+    pub(crate) files: SyncFiles,
 }
 
 /// A configured source can be a directory, a single file, or an archive member.

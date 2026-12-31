@@ -2758,3 +2758,56 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
 
     expected = collect(False)
     assert collect(True) == expected
+
+
+def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
+    import sqlite3
+    from contextlib import closing
+
+    python, _, env = compat_runtime
+    bundles = []
+    for name in ("first", "second", "empty"):
+        root = tmp_path / name
+        root.mkdir()
+        bundles.append(
+            {
+                "name": name,
+                "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                "kwargs": {"path": str(root)},
+            }
+        )
+        if name != "empty":
+            (root / "same.py").write_text(
+                f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n'
+            )
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    with closing(sqlite3.connect(database)) as db:
+        for broken in (False, True):
+            if broken:
+                (tmp_path / "first/same.py").write_text(
+                    'from airflow.sdk import DAG\nraise ValueError("failed")\n'
+                )
+            subprocess.run(
+                [python, "-m", "riir_airflow._dag_processor"],
+                cwd=tmp_path,
+                env=env,
+                check=True,
+                timeout=90,
+            )
+            assert db.execute(
+                "SELECT name FROM dag_bundle WHERE active AND last_refreshed IS NOT NULL ORDER BY name"
+            ).fetchall() == [("empty",), ("first",), ("second",)]
+            assert db.execute(
+                """SELECT dag_id, bundle_name, relative_fileloc, has_import_errors
+                   FROM dag ORDER BY dag_id"""
+            ).fetchall() == [
+                ("first", "first", "same.py", broken),
+                ("second", "second", "same.py", False),
+            ]
+            assert db.execute("SELECT count(*) FROM dag_run").fetchone() == (0,)

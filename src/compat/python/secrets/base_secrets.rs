@@ -23,6 +23,20 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
         .clone())
 }
 
+pub(crate) fn connection_class(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    match py.import("airflow.models") {
+        Ok(models) => models.getattr("Connection"),
+        Err(e)
+            if e.is_instance_of::<PyModuleNotFoundError>(py)
+                && e.value(py).getattr("name")?.eq("airflow.models")? =>
+        {
+            py.import("airflow.sdk.definitions.connection")?
+                .getattr("Connection")
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[pyfunction]
 fn _get_connection_class<'py>(backend: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = backend.py();
@@ -33,17 +47,7 @@ fn _get_connection_class<'py>(backend: &Bound<'py, PyAny>) -> PyResult<Bound<'py
         Err(error) => return Err(error),
     }
 
-    let connection_class = match py.import("airflow.models") {
-        Ok(models) => models.getattr("Connection")?,
-        Err(e)
-            if e.is_instance_of::<PyModuleNotFoundError>(py)
-                && e.value(py).getattr("name")?.eq("airflow.models")? =>
-        {
-            py.import("airflow.sdk.definitions.connection")?
-                .getattr("Connection")?
-        }
-        Err(e) => return Err(e),
-    };
+    let connection_class = connection_class(py)?;
     backend.setattr("_connection_class", &connection_class)?;
     Ok(connection_class)
 }
@@ -192,12 +196,6 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         py.get_type::<PyType>()
             .call1(("BaseSecretsBackend", bases, namespace))?;
     module.add("BaseSecretsBackend", base_secrets_backend)?;
-    let search_path = PyList::new(
-        py,
-        [
-            "airflow.secrets.environment_variables.EnvironmentVariablesBackend",
-            "airflow.secrets.metastore.MetastoreBackend",
-        ],
-    )?;
+    let search_path = PyList::new(py, crate::configuration::SERVER_BACKENDS)?;
     module.add("DEFAULT_SECRETS_SEARCH_PATH", search_path)
 }

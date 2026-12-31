@@ -1,5 +1,6 @@
 //! SDK configuration is lazy and has its own file, defaults and backend cache.
 use super::super::configuration as config;
+use crate::configuration::SERVER_BACKENDS;
 use pyo3::{
     exceptions::{PyAttributeError, PyIndexError, PyKeyError, PyValueError},
     prelude::*,
@@ -190,19 +191,14 @@ fn get_custom_secret_backend(py: Python<'_>, worker_mode: bool) -> PyResult<Boun
     config::backend(&py.import(MODULE)?.getattr("conf")?, worker_mode)
 }
 
-const SERVER: [&str; 2] = [
-    "airflow.secrets.environment_variables.EnvironmentVariablesBackend",
-    "airflow.secrets.metastore.MetastoreBackend",
-];
-
 #[pyfunction(signature=(default_backends=None))]
 fn initialize_secrets_backends(
     py: Python<'_>,
     default_backends: Option<Vec<String>>,
 ) -> PyResult<Bound<'_, PyList>> {
-    let paths = default_backends.unwrap_or_else(|| SERVER.map(String::from).to_vec());
+    let paths = default_backends.unwrap_or_else(|| SERVER_BACKENDS.map(String::from).to_vec());
     let backends = PyList::empty(py);
-    let custom = get_custom_secret_backend(py, paths != SERVER)?;
+    let custom = get_custom_secret_backend(py, paths != SERVER_BACKENDS)?;
     if !custom.is_none() {
         backends.append(custom)?;
     }
@@ -229,7 +225,7 @@ fn ensure_secrets_loaded(
     py: Python<'_>,
     default_backends: Option<Vec<String>>,
 ) -> PyResult<Bound<'_, PyAny>> {
-    let paths = default_backends.unwrap_or_else(|| SERVER.map(String::from).to_vec());
+    let paths = default_backends.unwrap_or_else(|| SERVER_BACKENDS.map(String::from).to_vec());
     let key = PyTuple::new(py, &paths)?;
     let cache = py.import(MODULE)?.getattr("_secrets_backend_cache")?;
     if !cache.contains(&key)? {

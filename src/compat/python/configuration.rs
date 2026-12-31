@@ -3,8 +3,8 @@
 use super::sdk::configuration as sdk;
 use crate::configuration::{
     Aliases, DefaultLayer, Defaults, DictOutput, DictValue, IniOutput, Metadata, Method, Names,
-    PostgresUpgrade, Source, Sources, env_name, minimum_sqlite_version, parse_boolean,
-    parse_env_name, parse_list, validation_rules,
+    PostgresUpgrade, SERVER_BACKENDS, Source, Sources, env_name, minimum_sqlite_version,
+    parse_boolean, parse_env_name, parse_list, validation_rules,
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -1015,9 +1015,7 @@ fn initialize_secrets_backends<'py>(
     py: Python<'py>,
     default_backends: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let defaults = py
-        .import("airflow.secrets")?
-        .getattr("DEFAULT_SECRETS_SEARCH_PATH")?;
+    let defaults = PyList::new(py, SERVER_BACKENDS)?.into_any();
     let paths = default_backends.as_ref().unwrap_or(&defaults);
     let backends = PyList::empty(py);
     let custom = get_custom_secret_backend(py, paths.ne(&defaults)?)?;
@@ -1031,7 +1029,10 @@ fn initialize_secrets_backends<'py>(
                 .call0()?,
         )?;
     }
-    let connection = py.import("airflow.models")?.getattr("Connection")?;
+    if backends.is_empty() {
+        return Ok(backends.into_any());
+    }
+    let connection = super::secrets::base_secrets::connection_class(py)?;
     for backend in backends.iter() {
         backend.call_method1("_set_connection_class", (&connection,))?;
     }
@@ -1043,16 +1044,14 @@ fn ensure_secrets_loaded<'py>(
     py: Python<'py>,
     default_backends: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let current = py.import(MODULE)?.getattr("secrets_backend_list")?;
-    if current.len()? == 2 {
+    if let Some(paths) = &default_backends
+        && paths.ne(PyList::new(py, SERVER_BACKENDS)?)?
+    {
         return initialize_secrets_backends(py, default_backends);
     }
-    if let Some(paths) = default_backends
-        && paths.ne(py
-            .import("airflow.secrets")?
-            .getattr("DEFAULT_SECRETS_SEARCH_PATH")?)?
-    {
-        return initialize_secrets_backends(py, Some(paths));
+    let current = py.import(MODULE)?.getattr("secrets_backend_list")?;
+    if current.len()? == SERVER_BACKENDS.len() {
+        return initialize_secrets_backends(py, default_backends);
     }
     Ok(current)
 }

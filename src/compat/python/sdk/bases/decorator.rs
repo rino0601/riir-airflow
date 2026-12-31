@@ -1,5 +1,5 @@
 use crate::compat::definition_context as scope;
-use crate::compat::python::sdk::definitions::taskgroup as groups;
+use crate::compat::python::sdk::definitions::{mappedoperator, taskgroup as groups};
 use crate::compat::timezone::utc_date;
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -538,7 +538,6 @@ fn names(s: Obj<'_>) -> PyResult<Obj<'_>> {
 
 #[pyfunction]
 fn validate(s: Obj<'_>, func: &str, kwargs: Dict<'_>) -> PyResult<()> {
-    let py = s.py();
     if is_decorated_task(s.clone())? {
         let opts = options(&s)?;
         let ctx = keys(group(&get(&opts, "dag")?, get(&opts, "task_group")?)?)?;
@@ -566,7 +565,7 @@ fn validate(s: Obj<'_>, func: &str, kwargs: Dict<'_>) -> PyResult<()> {
     for (k, v) in kwargs.iter() {
         if !params.contains(&k)? {
             unknown.push(format!("'{k}'"));
-        } else if func == "expand" && !sym(py, INPUT, "is_mappable")?.call1((&v,))?.is_truthy()? {
+        } else if func == "expand" && !mappedoperator::is_mappable(&v)? {
             return Err(PyValueError::new_err(format!(
                 "expand() got an unexpected type '{}' for keyword argument '{k}'",
                 v.get_type().name()?

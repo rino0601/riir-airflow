@@ -18,16 +18,32 @@ fn xcom(py: Python<'_>) -> PyResult<Obj<'_>> {
 }
 
 pub(super) fn is_expand_input(value: &Obj<'_>) -> PyResult<bool> {
+    matches_input(
+        value,
+        &[
+            "MappedArgument",
+            "DictOfListsExpandInput",
+            "ListOfDictsExpandInput",
+        ],
+    )
+}
+
+pub(crate) fn is_mappable(value: &Obj<'_>) -> PyResult<bool> {
+    let py = value.py();
+    Ok(!value.is_instance_of::<PyString>()
+        && (value.is_instance(&sym(py, "collections.abc", "Mapping")?)?
+            || value.is_instance(&sym(py, "collections.abc", "Sequence")?)?
+            || value.is_instance(&xcom(py)?)?
+            || matches_input(value, &["MappedArgument"])?))
+}
+
+fn matches_input(value: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
     // Unmapped DAGs do not load the optional SDK mapping implementation.
     let modules = value.py().import("sys")?.getattr("modules")?;
     let Some(input) = modules.cast::<PyDict>()?.get_item(INPUT)? else {
         return Ok(false);
     };
-    for name in [
-        "MappedArgument",
-        "DictOfListsExpandInput",
-        "ListOfDictsExpandInput",
-    ] {
+    for &name in names {
         if let Some(class) = input.getattr_opt(name)?
             && value.is_instance(&class)?
         {
@@ -378,7 +394,6 @@ fn trigger<'p>(s: Obj<'p>, context: Obj<'p>) -> PyResult<Obj<'p>> {
 fn validate_mapping_kwargs(op: Obj<'_>, func: &str, value: Dict<'_>) -> PyResult<()> {
     let unknown = value.copy()?;
     let py = op.py();
-    let input = py.import(INPUT)?;
     for base in op.call_method0("mro")?.try_iter()? {
         let init = base?.getattr("__init__")?;
         if !init.hasattr("_BaseOperatorMeta__param_names")? {
@@ -390,7 +405,7 @@ fn validate_mapping_kwargs(op: Obj<'_>, func: &str, value: Dict<'_>) -> PyResult
                 unknown.del_item(&name)?;
                 if func == "expand"
                     && !v.is(&sym(py, "airflow.sdk.definitions.param", "NOTSET")?)
-                    && !input.call_method1("is_mappable", (&v,))?.is_truthy()?
+                    && !is_mappable(&v)?
                 {
                     return Err(PyValueError::new_err(format!(
                         "{}.expand() got an unexpected type {} for keyword argument {name}",

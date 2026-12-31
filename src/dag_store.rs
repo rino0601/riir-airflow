@@ -22,17 +22,17 @@ impl Snapshot {
             tx.query_row("SELECT strftime('%Y-%m-%d %H:%M:%f000','now')", [], |r| {
                 r.get(0)
             })?;
-        tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,owners,
+        tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
         has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types)
-        VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?5,
+        VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?5,?4->>'$.dag.dag_display_name',
         ?4->>'$.dag.description','NullTimetable','None','Never, external triggers only',0,0,0,'[]',
         ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
         0,0,?4->>'$.dag.fail_fast','null')
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
-        bundle_version=NULL,owners=excluded.owners,description=excluded.description,dag_display_name=NULL,
+        bundle_version=NULL,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
         asset_expression=NULL,deadline=NULL,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
         timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
         timetable_partitioned=0,timetable_periodic=0,timetable_asset_gated=0,partition_mapper_info='[]',
@@ -42,7 +42,7 @@ impl Snapshot {
         next_dagrun_create_after=NULL,next_dagrun_data_interval_start=NULL,next_dagrun_data_interval_end=NULL,
         next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
         params![self.id,self.paused,now,self.data,self.owner])?;
-        // This path accepts only manual definitions without assets, tags or owner links.
+        // This path accepts only manual definitions without assets.
         // Remove references from the previous definition, preserving historical events.
         for table in [
             "dag_schedule_asset_name_reference",
@@ -56,6 +56,15 @@ impl Snapshot {
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE dag_id=?1"), [&self.id])?;
         }
+        tx.execute(
+            "INSERT INTO dag_tag(dag_id,name) SELECT ?1,value FROM json_each(?2,'$.dag.tags')",
+            params![self.id, self.data],
+        )?;
+        tx.execute(
+            "INSERT INTO dag_owner_attributes(dag_id,owner,link)
+             SELECT ?1,key,value FROM json_each(?2,'$.dag.owner_links')",
+            params![self.id, self.data],
+        )?;
         let latest = tx
             .query_row(
                 "SELECT v.id,v.version_number,

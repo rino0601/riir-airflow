@@ -2143,7 +2143,13 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
 
     branch = Pick(task_id="pick")
     branch >> run()
-    branch >> excluded()""",
+    branch >> excluded()
+
+    from airflow.sdk import BaseOperator
+    class Queued(BaseOperator):
+        def execute(self, context):
+            raise AssertionError("queued task ran")
+    branch >> Queued(task_id="waiting", trigger_rule="always")""",
         )
         probe.write_text(code)
         (folder / probe.name).write_text(code)
@@ -2157,6 +2163,7 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
             ("excluded", "skipped", None),
             ("pick", "success", '{"followed":["run"]}'),
             ("run", "success", None),
+            ("waiting", "skipped", None),
         ]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
 

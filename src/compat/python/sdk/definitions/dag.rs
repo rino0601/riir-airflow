@@ -1745,7 +1745,9 @@ pub(crate) fn _execute_local_task(
     run: i64,
     id: &str,
 ) -> PyResult<()> {
-    let (payload, path, bundle) = dag_test::local_workload(database, id)?;
+    let Some((payload, path, bundle)) = dag_test::local_workload(database, id)? else {
+        return Ok(());
+    };
     let fields = py
         .import("json")?
         .call_method1("loads", (payload,))?

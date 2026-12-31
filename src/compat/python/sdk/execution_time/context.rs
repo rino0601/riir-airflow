@@ -1155,7 +1155,6 @@ fn register_events(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 const CONFIG: &str = "airflow.sdk.configuration";
-const STATE: &str = "airflow.sdk._shared.state";
 const REF_KEY: &str = "__airflow_state_ref__";
 
 #[pyfunction]
@@ -1254,7 +1253,7 @@ impl Scope {
                 let params = PyDict::new(py);
                 params.set_item("name", name)?;
                 params.set_item("uri", uri)?;
-                object(py, STATE, "AssetScope")?.call((), Some(&params))
+                object(py, MODULE_PATH, "AssetScope")?.call((), Some(&params))
             }
         }
     }
@@ -1994,7 +1993,47 @@ fn add_store<T: PyTypeInfo>(
     module.add(name, class)
 }
 
+#[pyfunction]
+fn validate_asset_scope(scope: &Bound<'_, PyAny>) -> PyResult<()> {
+    for field in ["asset_id", "name", "uri"] {
+        if !scope.getattr(field)?.is_none() {
+            return Ok(());
+        }
+    }
+    Err(PyValueError::new_err(
+        "An asset scope needs an ID, name or URI",
+    ))
+}
+
+fn register_asset_scope(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
+    let ns = PyDict::new(py);
+    ns.set_item(
+        "__post_init__",
+        py.import("functools")?.call_method1(
+            "partialmethod",
+            (wrap_pyfunction!(validate_asset_scope, module)?,),
+        )?,
+    )?;
+    let options = PyDict::new(py);
+    options.set_item("namespace", ns)?;
+    options.set_item("module", MODULE_PATH)?;
+    options.set_item("frozen", true)?;
+    let fields = [
+        ("asset_id", "int | None", py.None()),
+        ("name", "str | None", py.None()),
+        ("uri", "str | None", py.None()),
+    ];
+    let scope = py.import("dataclasses")?.call_method(
+        "make_dataclass",
+        ("AssetScope", fields),
+        Some(&options),
+    )?;
+    module.add("AssetScope", scope)
+}
+
 fn register_store(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_asset_scope(module)?;
     add_cached(
         module,
         wrap_pyfunction!(_get_worker_state_store_backend, module)?,

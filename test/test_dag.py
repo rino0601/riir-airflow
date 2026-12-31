@@ -440,7 +440,12 @@ def test_lifecycle_worker(
     from .test_native_api_activation import _install_task_provider
 
     python, _, env = compat_runtime
-    env = dict(env, AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__EXECUTOR="LocalExecutor")
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+    )
     database = migrated_db_factory.prepare(tmp_path, env)
     _install_task_provider(tmp_path)
     dags = tmp_path / "dags"

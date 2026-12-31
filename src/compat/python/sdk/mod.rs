@@ -50,6 +50,7 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         }
         "get_current_context" => py.import("airflow.sdk.definitions.context")?,
         "TaskGroup" => py.import(definitions::taskgroup::MODULE_PATH)?,
+        "Label" | "EdgeModifier" => py.import(definitions::edges::MODULE_PATH)?,
         "Asset" | "AssetAccessControl" => py.import("airflow.sdk.definitions.asset")?,
         "XComArg" => py.import("airflow.sdk.definitions.xcom_arg")?,
         _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),

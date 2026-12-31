@@ -1658,10 +1658,10 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         return {"answer": ti.xcom_pull(task_ids="outer.inner.run") + 1}
 
     from datetime import timedelta
-    from airflow.sdk import TaskGroup
+    from airflow.sdk import Label, TaskGroup
     with TaskGroup("outer"), TaskGroup("inner", doc_md="source"):
         producer = run.override(max_retry_delay=timedelta(seconds=2.5))()
-    producer >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
+    producer >> Label("approved") >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
 """,
         )
         probe.write_text(pipeline)
@@ -1684,11 +1684,15 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             (stored()[1][3],),
         ).fetchone() == (2.5,)
 
-        root = json.loads(
+        snapshot = json.loads(
             db.execute(
                 "SELECT data FROM serialized_dag WHERE id=?", (stored()[1][3],)
             ).fetchone()[0]
-        )["dag"]["task_group"]
+        )["dag"]
+        assert snapshot["edge_info"] == {
+            "outer.inner.downstream_join_id": {"consume": {"label": "approved"}}
+        }
+        root = snapshot["task_group"]
         kind, outer = root["children"]["outer"]
         assert kind == "taskgroup"
         kind, inner = outer["children"]["outer.inner"]

@@ -2145,7 +2145,15 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
         Broken()({})""",
                 "failed",
             ),
-            ("return os.getpid()", "success"),
+            (
+                """from datetime import UTC, datetime
+        from airflow.sdk import get_current_context
+        run = get_current_context()["dag_run"]
+        assert isinstance(run.logical_date, datetime) and run.logical_date.tzinfo is UTC
+        assert run.run_after == run.logical_date
+        return os.getpid()""",
+                "success",
+            ),
             (
                 """from airflow.sdk import Variable
         from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType

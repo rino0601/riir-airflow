@@ -129,7 +129,10 @@ fn discovery_error<'py>(
     ))
 }
 
-fn within<'py, T>(cm: &Obj<'py>, f: impl FnOnce(Obj<'py>) -> PyResult<T>) -> PyResult<T> {
+pub(crate) fn within<'py, T>(
+    cm: &Obj<'py>,
+    f: impl FnOnce(Obj<'py>) -> PyResult<T>,
+) -> PyResult<T> {
     let py = cm.py();
     let result = f(cm.call_method0("__enter__")?);
     match &result {

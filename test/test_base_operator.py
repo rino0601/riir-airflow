@@ -90,3 +90,43 @@ assert task.resources.cpus.qty == 1
         check=True,
         timeout=60,
     )
+
+
+def test_partial_mapping_validation(tmp_path, compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-I",
+            "-c",
+            """
+from riir_airflow._bootstrap import activate
+activate()
+from airflow.sdk import BaseOperator
+
+class Load(BaseOperator):
+    def __init__(self, *, item, **kwargs):
+        super().__init__(**kwargs)
+
+load = Load.partial(task_id="load")
+bound = Load.partial(task_id="bound", item=1)
+try:
+    bound.expand(item=[2])
+except TypeError:
+    pass
+else:
+    raise AssertionError("duplicate item")
+for kwargs, error in [({"item": "abc"}, ValueError), ({"unknown": [1]}, TypeError)]:
+    try:
+        load.expand(**kwargs)
+    except error:
+        pass
+    else:
+        raise AssertionError(kwargs)
+""",
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        timeout=60,
+    )

@@ -1309,7 +1309,7 @@ pub(crate) struct DependencyGraph {
 }
 
 impl DependencyGraph {
-    // The manual v3 writer emits explicit trigger rules and downstream edges.
+    // Airflow v3 omits the default all_success rule and empty downstream lists.
     // Only consume rows whose dependencies the native scheduler can evaluate.
     pub(crate) fn from_snapshot(raw: &[u8]) -> Option<Self> {
         let mut payload: Value = serde_json::from_slice(raw).ok()?;
@@ -1350,7 +1350,9 @@ impl DependencyGraph {
         for wrapper in dag["tasks"].as_array()? {
             let task = &wrapper["__var"];
             if wrapper["__type"] != "operator"
-                || task["trigger_rule"] != "all_success"
+                || task
+                    .get("trigger_rule")
+                    .is_some_and(|rule| rule != "all_success")
                 || task["_needs_expansion"] != false
                 || !inactive(
                     task,
@@ -1390,8 +1392,12 @@ impl DependencyGraph {
             if id.is_empty() || upstreams.insert(id.clone(), Vec::new()).is_some() {
                 return None;
             }
-            let children: Vec<String> =
-                serde_json::from_value(task["downstream_task_ids"].clone()).ok()?;
+            let children: Vec<String> = task
+                .get("downstream_task_ids")
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .ok()?
+                .unwrap_or_default();
             if children.is_empty() {
                 leaves.insert(id.clone());
             }

@@ -350,6 +350,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 .call_method1("getboolean", ("core", "dags_are_paused_at_creation"))?
                 .extract()?,
         };
+        let encoded = crate::dag_store::compact(&encoded)?;
         let canonical = crate::dag_store::canonical(&encoded)?;
         let normalized = json.call_method1("loads", (canonical,))?;
         let text = json

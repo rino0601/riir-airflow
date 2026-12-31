@@ -171,7 +171,7 @@ impl Schedule {
             if let Some(date) = timestamp(&op["start_date"])? {
                 earliest = Some(date.min(earliest.unwrap_or(date)));
             }
-            if let Some(date) = timestamp(&op["end_date"])? {
+            if let Some(date) = timestamp(&op["end_date"])?.or(timestamp(&dag["end_date"])?) {
                 task_end = task_end.max(Some(date));
             } else {
                 all_bounded = false;

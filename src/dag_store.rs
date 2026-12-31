@@ -66,7 +66,7 @@ impl Snapshot {
         VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?5,?4->>'$.dag.dag_display_name',
         ?4->>'$.dag.description',?6,?7,?8,0,?9,0,'[]',
         ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
-        0,0,?4->>'$.dag.fail_fast','null',?10,?11,?10,?11)
+        0,0,coalesce(?4->>'$.dag.fail_fast',0),'null',?10,?11,?10,?11)
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
         bundle_version=NULL,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
@@ -147,6 +147,48 @@ impl Snapshot {
         params![key(),self.id,version,self.data,self.source,self.source_hash,now])?;
         Ok(())
     }
+}
+
+// Airflow v3 omits constructor defaults and dates inherited from the DAG.
+// Only strip equal values. Overrides must survive serialization and hashing.
+pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
+    use serde_json::{Value, json};
+    let mut payload: Value = serde_json::from_str(encoded)
+        .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
+    let dag = &mut payload["dag"];
+    for name in ["fail_fast", "render_template_as_native_obj"] {
+        if dag[name] == false {
+            dag.as_object_mut()
+                .ok_or(crate::dag_test::Error::Invalid("Invalid DAG"))?
+                .remove(name);
+        }
+    }
+    let defaults = json!({
+        "owner":"airflow","trigger_rule":"all_success","depends_on_past":false,
+        "ignore_first_depends_on_past":false,"wait_for_past_depends_before_skipping":false,
+        "wait_for_downstream":false,"retries":0,"queue":"default","pool":"default_pool",
+        "pool_slots":1,"priority_weight":1,"weight_rule":"downstream","retry_exponential_backoff":0,
+        "do_xcom_push":true,"returns_dag_result":false,"email_on_failure":true,"email_on_retry":true,
+        "ui_color":"#fff","ui_fgcolor":"#000","template_ext":[],"template_fields_renderers":{},
+        "downstream_task_ids":[],"allow_nested_operators":true,"multiple_outputs":false,
+        "start_from_trigger":false,"is_setup":false,"is_teardown":false,"on_failure_fail_dagrun":false,
+        "has_on_execute_callback":false,"has_on_failure_callback":false,"has_on_skipped_callback":false,
+        "has_on_success_callback":false,"has_on_retry_callback":false,
+        "start_date":dag["start_date"],"end_date":dag["end_date"]
+    });
+    for task in dag["tasks"]
+        .as_array_mut()
+        .ok_or(crate::dag_test::Error::Invalid("Invalid DAG tasks"))?
+    {
+        let op = &mut task["__var"];
+        let same_name = op["_operator_name"] == op["task_type"];
+        if let Some(fields) = op.as_object_mut() {
+            fields.retain(|key, value| {
+                !(same_name && key == "_operator_name") && defaults.get(key) != Some(value)
+            });
+        }
+    }
+    Ok(payload.to_string())
 }
 
 // Airflow hashes the relative path, compares the bundle separately, and sorts

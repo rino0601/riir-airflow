@@ -752,6 +752,68 @@ fn base_xcom_aget_one<'py>(
     )
 }
 
+pub(crate) fn mapped_value<'py>(
+    sequence: &Bound<'py, PyAny>,
+    index: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let py = sequence.py();
+    let arg = sequence.getattr("arg")?;
+    let task = arg.getattr("operator")?;
+    let fields = PyDict::new(py);
+    fields.set_item("key", arg.getattr("key")?)?;
+    fields.set_item("dag_id", task.getattr("dag_id")?)?;
+    fields.set_item("task_id", task.getattr("task_id")?)?;
+    fields.set_item("run_id", sequence.getattr("ti")?.getattr("run_id")?)?;
+    let request = match index {
+        None => "GetXComCount",
+        Some(slice) if slice.is_instance_of::<pyo3::types::PySlice>() => {
+            let operator = py.import("operator")?;
+            for name in ["step", "start", "stop"] {
+                let mut value = slice.getattr(name)?;
+                if !value.is_none() {
+                    value = operator.call_method1("index", (value,))?;
+                    if name == "step" && value.eq(0)? {
+                        return Err(PyValueError::new_err("slice step cannot be zero"));
+                    }
+                }
+                fields.set_item(name, value)?;
+            }
+            "GetXComSequenceSlice"
+        }
+        Some(key) => {
+            fields.set_item(
+                "offset",
+                py.import("operator")?.call_method1("index", (key,))?,
+            )?;
+            "GetXComSequenceItem"
+        }
+    };
+    let message = comms_attr(py, request)?.call((), Some(&fields))?;
+    let reply = supervisor_comms(py)?.call_method1("send", (message,))?;
+    if index.is_none() {
+        if reply.is_instance(&comms_attr(py, "ErrorResponse")?)? {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(reply.unbind()));
+        }
+        expect_result(&reply, "XComCountResponse")?;
+        return reply.getattr("len");
+    }
+    let backend = py
+        .import(super::super::execution_time::xcom::MODULE_PATH)?
+        .getattr("XCom")?;
+    if let Some(key) = index
+        && !key.is_instance_of::<pyo3::types::PySlice>()
+    {
+        if reply.is_instance(&comms_attr(py, "ErrorResponse")?)? {
+            return Err(pyo3::exceptions::PyIndexError::new_err(
+                key.clone().unbind(),
+            ));
+        }
+        expect_result(&reply, "XComSequenceIndexResult")?;
+        return backend.call_method1("_load", (value_wrapper(py, &reply.getattr("root")?)?,));
+    }
+    backend.call_method1("_load_many", (slice_root(&reply)?,))
+}
+
 fn slice_message<'py>(
     py: Python<'py>,
     key: &Bound<'py, PyAny>,

@@ -43,12 +43,10 @@ macro_rules! catalog {
         $add!(timetable::module, "airflow.sdk.bases.timetable" => &[], &[]);
         $add!(timetables::interval::module, "airflow.sdk.definitions.timetables.interval" =>
             &["airflow.sdk.bases.timetable"],
-            &["airflow.sdk.definitions.timetables._cron",
-              "airflow.sdk.definitions.timetables._delta"]);
+            &[]);
         $add!(timetables::trigger::module, "airflow.sdk.definitions.timetables.trigger" =>
             &["airflow.sdk.bases.timetable"],
-            &["airflow.sdk.definitions.timetables._cron",
-              "airflow.sdk.definitions.timetables._delta"]);
+            &[]);
         $add!(timetables::assets::module, "airflow.sdk.definitions.timetables.assets" =>
             &["airflow.sdk.bases.timetable",
               "airflow.sdk.definitions.partition_mappers.identity",

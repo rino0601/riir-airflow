@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule, PyType};
+use pyo3::types::{PyModule, PyType};
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.timetables.interval";
 
@@ -32,33 +32,16 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let base = py
         .import(crate::compat::python::sdk::bases::timetable::MODULE_PATH)?
         .getattr("BaseTimetable")?;
-    let cron_mixin = py
-        .import("airflow.sdk.definitions.timetables._cron")?
-        .getattr("CronMixin")?;
-    let delta_mixin = py
-        .import("airflow.sdk.definitions.timetables._delta")?
-        .getattr("DeltaMixin")?;
     module.add("Delta", delta_type(py)?)?;
 
-    // The attrs mixins provide the instance layout, constructor and validation.
-    // Keep them first in the MRO so their descriptors also work for subclasses.
-    let metaclass = py.get_type::<PyType>();
-    for (name, mixin, doc) in [
-        (
-            "CronDataIntervalTimetable",
-            cron_mixin,
-            "Timetable that schedules data intervals with a cron expression.",
-        ),
-        (
-            "DeltaDataIntervalTimetable",
-            delta_mixin,
-            "Timetable that schedules data intervals with a time delta.",
-        ),
+    let define = py.import("attrs")?.getattr("define")?;
+    for (name, cron) in [
+        ("CronDataIntervalTimetable", true),
+        ("DeltaDataIntervalTimetable", false),
     ] {
-        let attrs = PyDict::new(py);
-        attrs.set_item("__module__", MODULE_PATH)?;
-        attrs.set_item("__doc__", doc)?;
-        module.add(name, metaclass.call1((name, (mixin, &base), attrs))?)?;
+        let ns = crate::compat::timetable::schedule_fields(module, cron)?;
+        let class = py.get_type::<PyType>().call1((name, (&base,), ns))?;
+        module.add(name, define.call1((class,))?)?;
     }
     Ok(())
 }

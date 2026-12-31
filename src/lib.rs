@@ -19,6 +19,7 @@ mod schema;
 mod sqlite;
 mod storage;
 mod task_payload;
+mod task_source;
 mod xcom;
 
 const HEALTH_BODY: &str = r#"{"status":"healthy"}"#;

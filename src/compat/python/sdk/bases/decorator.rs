@@ -1171,11 +1171,62 @@ fn source(s: Obj<'_>) -> PyResult<Obj<'_>> {
         .filter(|l| !l.trim_start().starts_with('#'))
         .collect::<Vec<_>>()
         .join("\n");
-    let text = sym(py, "textwrap", "dedent")?.call1((lines,))?;
-    sym(
-        py,
-        "airflow.sdk.definitions._internal.decorators",
-        "remove_task_decorator",
-    )?
-    .call1((format!("{text}\n"), s.getattr("custom_operator_name")?))
+    let text = sym(py, "textwrap", "dedent")?.call1((format!("{lines}\n"),))?;
+    let operator = s.getattr("custom_operator_name")?.extract::<String>()?;
+    let ast = py.import("ast")?;
+    let tree = ast.call_method1("parse", (&text,))?;
+    let mut remove = std::collections::BTreeSet::<usize>::new();
+    for node in ast.call_method1("walk", (tree,))?.try_iter()? {
+        let node = node?;
+        if !node.is_instance(&ast.getattr("FunctionDef")?)?
+            && !node.is_instance(&ast.getattr("AsyncFunctionDef")?)?
+        {
+            continue;
+        }
+        for decorator in node.getattr("decorator_list")?.try_iter()? {
+            let mut target = decorator?;
+            let line = target.getattr("lineno")?.extract()?;
+            while target.is_instance(&ast.getattr("Call")?)? {
+                target = target.getattr("func")?;
+            }
+            let name = ast
+                .call_method1("unparse", (target,))?
+                .extract::<String>()?;
+            if crate::task_source::task_decorator(&name, &operator) {
+                remove.insert(line);
+            }
+        }
+    }
+    if remove.is_empty() {
+        return Ok(text);
+    }
+    // AST positions omit surrounding parentheses. Keep the full logical line intact.
+    let tokenize = py.import("tokenize")?;
+    let reader = sym(py, "io", "StringIO")?
+        .call1((&text,))?
+        .getattr("readline")?;
+    let newline = tokenize.getattr("NEWLINE")?;
+    let mut start = None;
+    let mut lines = text
+        .extract::<&str>()?
+        .split_inclusive('\n')
+        .collect::<Vec<_>>();
+    for token in tokenize
+        .call_method1("generate_tokens", (reader,))?
+        .try_iter()?
+    {
+        let token = token?;
+        if start.is_none() && token.getattr("string")?.eq("@")? {
+            start = Some(token.getattr("start")?.get_item(0)?.extract::<usize>()?);
+        }
+        if token.getattr("type")?.eq(&newline)?
+            && let Some(first) = start.take()
+        {
+            let last = token.getattr("start")?.get_item(0)?.extract::<usize>()?;
+            if remove.range(first..=last).next().is_some() {
+                lines[first - 1..last].fill("");
+            }
+        }
+    }
+    Ok(lines.concat().into_pyobject(py)?.into_any())
 }

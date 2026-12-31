@@ -5,6 +5,7 @@ mod configuration;
 mod cron;
 mod dag_discovery;
 mod dag_graph;
+mod dag_schedule;
 mod dag_store;
 mod dag_test;
 mod executor;

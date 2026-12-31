@@ -602,6 +602,15 @@ impl ManualRun {
             "SELECT v.id,s.data FROM dag_version v JOIN serialized_dag s ON s.dag_version_id=v.id
              WHERE v.dag_id=?1 AND v.version_number=(SELECT max(version_number) FROM dag_version WHERE dag_id=?1)
              AND s.dag_hash=?2 AND v.bundle_name=?3",params![self.dag,self.hash,self.bundle],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let payload: Value =
+            serde_json::from_str(&data).map_err(|_| Error::Invalid("Invalid serialized DAG"))?;
+        let schedule = crate::dag_schedule::Schedule::read(&payload["dag"])?;
+        let (interval_start, interval_end) = self
+            .logical
+            .as_deref()
+            .map(|d| schedule.manual(d))
+            .transpose()?
+            .unzip();
         let run = if self.logical.is_some() {
             // The FK cascade also removes the old working set. A later failure
             // rolls back the replacement including all dependent rows.
@@ -616,9 +625,9 @@ impl ManualRun {
         tx.execute("INSERT INTO dag_run(dag_id,run_id,run_type,state,triggered_by,triggering_user_name,
             logical_date,data_interval_start,data_interval_end,run_after,start_date,created_at,updated_at,
             conf,created_dag_version_id,log_template_id)
-            VALUES(?1,?2,'manual','running','TEST','dag_test',?3,?3,?3,?4,?5,?5,?5,?6,?7,
+            VALUES(?1,?2,'manual','running','TEST','dag_test',?3,?8,?9,?4,?5,?5,?5,?6,?7,
             (SELECT max(id) FROM log_template))",
-            params![self.dag,run,self.logical,self.after,self.start,self.conf,version])?;
+            params![self.dag,run,self.logical,self.after,self.start,self.conf,version,interval_start,interval_end])?;
         let id = tx.last_insert_rowid();
         let mut expected = self.tasks;
         let mut tasks = tx.prepare(
@@ -627,8 +636,8 @@ impl ManualRun {
         let mut insert=tx.prepare("INSERT INTO task_instance(id,dag_id,run_id,dag_version_id,task_id,
             try_number,max_tries,working_set,hostname,unixname,queue,pool,pool_slots,priority_weight,
             operator,custom_operator_name,is_stub,executor_config,task_display_name)
-            VALUES(?1,?2,?3,?4,?5,0,?6->>'$.retries',1,'',?7,?6->>'$.queue',?6->>'$.pool',
-            ?6->>'$.pool_slots',?6->>'$.priority_weight',?6->>'$.task_type',?6->>'$._operator_name',
+            VALUES(?1,?2,?3,?4,?5,0,coalesce(?6->>'$.retries',0),1,'',?7,coalesce(?6->>'$.queue','default'),coalesce(?6->>'$.pool','default_pool'),
+            coalesce(?6->>'$.pool_slots',1),coalesce(?6->>'$.priority_weight',1),?6->>'$.task_type',?6->>'$._operator_name',
             0,?8,coalesce(?6->>'$.task_display_name',?5))")?;
         for row in tasks.query_map([data], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))

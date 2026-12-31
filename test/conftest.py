@@ -173,10 +173,13 @@ def isolated_airflow(tmp_path):
         package = Path(find_spec("airflow").origin).parent
         overlay = tmp_path / "airflow"
         for excluded in Path(relative_path).parts:
-            overlay.mkdir()
-            for entry in package.iterdir():
-                if entry.name not in (excluded, "__pycache__"):
-                    (overlay / entry.name).symlink_to(entry)
+            if not overlay.exists():
+                overlay.mkdir()
+                for entry in package.iterdir():
+                    if entry.name not in (excluded, "__pycache__"):
+                        (overlay / entry.name).symlink_to(entry)
+            elif (overlay / excluded).is_symlink():
+                (overlay / excluded).unlink()
             package /= excluded
             overlay /= excluded
         return package, overlay

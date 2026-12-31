@@ -23,7 +23,10 @@ def _run(tmp_path, code, *args):
 
 
 @pytest.mark.parametrize("native", ["airflow", "riir"])
-def test_listener_manager_contract(tmp_path, native):
+def test_listener_manager_contract(tmp_path, native, isolated_airflow):
+    if native == "riir":
+        isolated_airflow("_shared/listeners/spec")
+        isolated_airflow("listeners/spec")
     _run(
         tmp_path,
         """
@@ -52,6 +55,18 @@ def test_listener_manager_contract(tmp_path, native):
         ) == []
         assert core.hook.on_asset_created(asset=object()) == []
         assert core.hook.on_new_dag_import_error(filename="dag.py", stacktrace="") == []
+
+        class TaskListener:
+            @hookimpl
+            def on_task_instance_failed(self, previous_state, task_instance, error):
+                return previous_state, task_instance, error
+
+        core.add_listener(TaskListener())
+        failure = ValueError()
+        task = object()
+        assert ("running", task, failure) in core.hook.on_task_instance_failed(
+            previous_state="running", task_instance=task, error=failure
+        )
 
         if sys.argv[1] == "riir":
             assert ListenerManager.__module__ == "airflow.listeners.listener"

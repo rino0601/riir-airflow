@@ -166,14 +166,19 @@ fn register_custom_reference<'py>(
         ))?
         .is_truthy()?
     {
-        // Legacy Core bases are accepted at the plugin registration boundary.
-        let legacy_base = py
-            .import("airflow.models.deadline")?
-            .getattr("ReferenceModels")?
-            .getattr("BaseDeadlineReference")?;
-        if !issubclass
-            .call1((reference_class, legacy_base))?
-            .is_truthy()?
+        // A plugin inheriting the legacy base has already loaded Core.
+        let core = py
+            .import("sys")?
+            .getattr("modules")?
+            .call_method1("get", ("airflow.models.deadline",))?;
+        if core.is_none()
+            || !issubclass
+                .call1((
+                    reference_class,
+                    core.getattr("ReferenceModels")?
+                        .getattr("BaseDeadlineReference")?,
+                ))?
+                .is_truthy()?
         {
             return Err(PyValueError::new_err(format!(
                 "{} must inherit from BaseDeadlineReference",

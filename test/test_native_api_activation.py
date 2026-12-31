@@ -2440,3 +2440,31 @@ def test_local_test_initializes_sqlite(
             "SELECT value FROM xcom_v2 WHERE key='return_value'"
         ).fetchall() == [(42,)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_deadline_registration_without_core_model(tmp_path, isolated_airflow):
+    isolated_airflow("models/deadline.py")
+    report = _child(
+        """
+import json
+import pytest
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
+from airflow.sdk import BaseDeadlineReference, DeadlineReference, deadline_reference
+
+class Cutoff:
+    pass
+
+with pytest.raises(ValueError):
+    deadline_reference(Cutoff)
+
+@deadline_reference
+class Cutoff(BaseDeadlineReference):
+    pass
+
+print(json.dumps(DeadlineReference.Cutoff.serialize_reference()))
+""",
+        cwd=tmp_path,
+    )
+    assert report == {"reference_type": "Cutoff"}

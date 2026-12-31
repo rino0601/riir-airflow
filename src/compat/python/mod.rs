@@ -22,6 +22,10 @@ pub(super) fn package(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add(
+        "DeprecatedImportWarning",
+        module.py().get_type::<DeprecatedImportWarning>(),
+    )?;
     module.add("__version__", "3.4.0")?;
     module.add("__all__", vec!["__version__", "DAG", "Asset", "XComArg"])?;
     module.add_function(wrap_pyfunction!(__getattr__, module)?)?;
@@ -35,3 +39,9 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         _ => Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),
     }
 }
+
+pyo3::create_exception!(
+    airflow,
+    DeprecatedImportWarning,
+    pyo3::exceptions::PyFutureWarning
+);

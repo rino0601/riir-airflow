@@ -32,7 +32,7 @@ macro_rules! catalog {
         $add!(edges::module, "airflow.sdk.definitions.edges" => &["airflow.sdk.definitions.param"], &[]);
         $add!(context::module, "airflow.sdk.definitions.context" => &[], &[]);
         $add!(execution_context::module, "airflow.sdk.execution_time.context" => &[], &[]);
-        $add!(hooks::module, "airflow.hooks.base" => &[], &["airflow.utils.deprecation_tools"]);
+        $add!(hooks::module, "airflow.hooks.base" => &[], &[]);
         $add!(hook::module, "airflow.sdk.bases.hook" => &[], &[]);
         $add!(notifier::module, "airflow.sdk.bases.notifier" =>
             &[],
@@ -104,7 +104,7 @@ macro_rules! catalog {
         $add!(lineage::module, "airflow.sdk.lineage" =>
             &[],
             &[]);
-        $add!(lineage::legacy_module, "airflow.lineage" => &[], &["airflow.utils.deprecation_tools"]);
+        $add!(lineage::legacy_module, "airflow.lineage" => &[], &[]);
         // Share SDK sentinels and mixins with all consumers through Param initialization.
         $add!(param::module, "airflow.sdk.definitions.param" =>
             &[],

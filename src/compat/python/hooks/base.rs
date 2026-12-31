@@ -68,19 +68,20 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
             .call1(("DiscoverableHook", bases, namespace))?;
     module.add("DiscoverableHook", discoverable_hook)?;
 
-    // The old path is a deprecated alias of the SDK hook, including for providers
-    // that subclass the SDK class and for overrides using its connection methods.
-    let imports = PyDict::new(py);
-    imports.set_item("BaseHook", "airflow.sdk.bases.hook.BaseHook")?;
-    let resolve = py
-        .import("airflow.utils.deprecation_tools")?
-        .getattr("getattr_with_deprecation")?;
-    let getattr = py.import("functools")?.getattr("partial")?.call1((
-        resolve,
-        imports,
+    module.add_function(wrap_pyfunction!(__getattr__, module)?)
+}
+
+#[pyfunction]
+fn __getattr__<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    if name != "BaseHook" {
+        return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned()));
+    }
+    crate::compat::objects::warn_redirect(
+        py,
         MODULE_PATH,
-        PyDict::new(py),
-        "",
-    ))?;
-    module.add("__getattr__", getattr)
+        name,
+        "airflow.sdk.bases.hook.BaseHook",
+    )?;
+    py.import(crate::compat::python::sdk::bases::hook::MODULE_PATH)?
+        .getattr(name)
 }

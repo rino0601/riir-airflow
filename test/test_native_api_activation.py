@@ -2899,3 +2899,40 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
                 ("removed", threshold == 0, 0),
             ]
             assert history() == before
+
+
+def test_processor_unreadable_archive(tmp_path, compat_runtime):
+    import sqlite3
+    from contextlib import closing
+    from zipfile import ZipFile
+
+    python, _, env = compat_runtime
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__DAG_PROCESSOR__STALE_DAG_THRESHOLD="0",
+    )
+    archive = tmp_path / "dags/bundle.zip"
+    archive.parent.mkdir()
+    for members in (("one", "two"), None, ("two",)):
+        if members is None:
+            archive.write_bytes(b"unreadable")
+        else:
+            with ZipFile(archive, "w") as bundle:
+                for name in members:
+                    bundle.writestr(
+                        f"{name}.py",
+                        f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n',
+                    )
+        subprocess.run(
+            [python, "-m", "riir_airflow._dag_processor"],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            timeout=90,
+        )
+        with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
+            assert db.execute(
+                "SELECT dag_id,is_stale,has_import_errors FROM dag ORDER BY dag_id"
+            ).fetchall() == [("one", members == ("two",), 0), ("two", 0, 0)]

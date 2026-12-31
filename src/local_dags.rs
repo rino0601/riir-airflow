@@ -63,7 +63,7 @@ pub(crate) struct FileParse {
 
 impl Inventory {
     pub(crate) fn stale(&self, location: &Path, parsed: Option<&str>, threshold: i32) -> bool {
-        let Some(file) = self.0.get(location) else {
+        let Some(file) = location.ancestors().find_map(|path| self.0.get(path)) else {
             return true;
         };
         let Some((finished, parsed)) = file.finished.zip(parsed) else {

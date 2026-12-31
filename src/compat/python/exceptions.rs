@@ -61,11 +61,8 @@ fn _syntax_message<'py>(error: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyStri
     )
 }
 
-fn _parse_message<'py>(
-    error: &Bound<'py, PyAny>,
-    is_tty: &Bound<'py, PyAny>,
-    prepare_code_snippet: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyString>> {
+#[pyfunction(name = "__str__")]
+fn file_parse_str<'py>(error: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyString>> {
     let py = error.py();
     let file_path = error.getattr("file_path")?;
     let parts = PyList::empty(py);
@@ -84,8 +81,12 @@ fn _parse_message<'py>(
         let line = parse_error.getattr("line_no")?;
         if line.is_truthy()? {
             parts.append(format_message(py, "Line number:  {}\n", (&line,))?)?;
-            if is_tty.call0()?.is_truthy()? {
-                let snippet = prepare_code_snippet.call1((&file_path, line))?;
+            if let Some(is_tty) = py.import("sys")?.getattr("stdout")?.getattr_opt("isatty")?
+                && is_tty.call0()?.is_truthy()?
+            {
+                let source = file_path.call_method0("read_text")?;
+                let snippet =
+                    crate::dag_discovery::parse_context(source.extract()?, line.extract()?);
                 parts.append(format_message(py, "\n{}\n", (snippet,))?)?;
             }
         }
@@ -236,16 +237,6 @@ fn file_parse_init<'py>(
     slf.setattr("msg", msg)?;
     slf.setattr("file_path", file_path)?;
     slf.setattr("parse_errors", parse_errors)
-}
-
-#[pyfunction(name = "__str__")]
-fn file_parse_str<'py>(slf: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyString>> {
-    let py = slf.py();
-    let snippet = py
-        .import("airflow.utils.code_utils")?
-        .getattr("prepare_code_snippet")?;
-    let is_tty = py.import("airflow.utils.platform")?.getattr("is_tty")?;
-    _parse_message(slf, &is_tty, &snippet)
 }
 
 #[pyfunction(name = "__str__")]

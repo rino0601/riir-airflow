@@ -2,6 +2,11 @@
 
 use std::collections::HashSet;
 
+pub(crate) const SERVER_BACKENDS: [&str; 2] = [
+    "airflow.secrets.environment_variables.EnvironmentVariablesBackend",
+    "airflow.secrets.metastore.MetastoreBackend",
+];
+
 const ENV_PREFIX: &str = "AIRFLOW__";
 
 pub(crate) fn parse_boolean(text: &str) -> Result<bool, String> {

@@ -113,6 +113,7 @@ activate()
 from airflow.secrets.base_secrets import BaseSecretsBackend
 from airflow.sdk import Connection
 from airflow.sdk.configuration import initialize_secrets_backends
+from airflow import configuration
 
 class Legacy(BaseSecretsBackend):
     def get_conn_value(self, conn_id):
@@ -125,6 +126,14 @@ class Scoped(BaseSecretsBackend):
         if team == "denied":
             raise TypeError("denied")
         return '{"conn_type":"http","host":"' + team + '.example"}'
+
+for load in (configuration.initialize_secrets_backends, configuration.ensure_secrets_loaded):
+    assert load(default_backends=[]) == []
+    scoped, legacy = load(default_backends=["__main__.Scoped", "__main__.Legacy"])
+    assert isinstance(legacy, Legacy)
+    service = scoped.get_connection("service", team_name="blue")
+    assert isinstance(service, Connection)
+    assert service.host == "blue.example"
 
 legacy = Legacy()
 assert legacy.get_connection("missing") is None

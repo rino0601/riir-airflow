@@ -181,7 +181,6 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                     "on_success_callback",
                     "on_failure_callback",
                     "access_control",
-                    "edge_info",
                 ],
             )?
         {

@@ -40,17 +40,29 @@ def compare(base_sha, base_path, current_sha, current_path):
             raise ValueError(f"workload mismatch: {baseline} vs {workloads}")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as error:
         print(f"Comparison unavailable: {error}")
+        print("\nRuntime penalty: N/A")
         return
 
     print(f"CLI: {workloads[0]} · RIIR upstream: {workloads[1]}")
     print("Time and RSS differences across runners are indicative only.\n")
-    print("| Metric | Base | Current | Delta | Change |")
-    print("|---|---:|---:|---:|---:|")
+    print("| Metric | Base | Current | Delta | Change | Penalty |")
+    print("|---|---:|---:|---:|---:|---:|")
+    total = 0
     for name, value in current.items():
         before = base[name]
         delta = value - before
+        if name == "Upstream files":
+            penalty = -1000 * max(0, delta)
+        elif name == "Upstream call events":
+            penalty = -5 * max(0, delta)
+        elif name == "Max RSS (KiB)":
+            penalty = -(100 * max(0, delta - 2048) // 1024)
+        else:
+            penalty = 0
+        total += penalty
         change = f"{delta / before:+.1%}" if before else "N/A"
-        print(f"| {name} | {before} | {value} | {delta:+d} | {change} |")
+        print(f"| {name} | {before} | {value} | {delta:+d} | {change} | {penalty} |")
+    print(f"\nRuntime penalty: {total}")
 
     for label, paths in (("Added", files - previous), ("Removed", previous - files)):
         print(f"\n#### {label} RIIR upstream files")

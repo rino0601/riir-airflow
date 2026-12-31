@@ -194,3 +194,48 @@ assert decoded.reference.evaluate_with(
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_callbacks_without_airflow(compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-I",
+            "-c",
+            """
+from datetime import timedelta
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow.sdk import AsyncCallback, SyncCallback, DeadlineAlert, DeadlineReference, DAG
+
+async def notify():
+    pass
+
+callback = AsyncCallback(notify, {"b": 1, "a": 2}, queue="urgent")
+alert = DeadlineAlert(DeadlineReference.DAGRUN_LOGICAL_DATE, timedelta(hours=1), callback)
+assert DAG("alerts", deadline=alert).deadline
+assert callback.serialize() == {"path": "__main__.notify", "kwargs": {"a": 2, "b": 1}, "queue": "urgent"}
+assert AsyncCallback.deserialize(callback.serialize(), 1) == callback
+assert hash(callback) == hash(AsyncCallback(" __main__.notify ", {"a": 2, "b": 1}, queue="urgent"))
+sync = SyncCallback("worker_only.notify", executor="local")
+assert sync.serialize() == {"path": "worker_only.notify", "kwargs": {}, "executor": "local"}
+assert AsyncCallback.deserialize({"path": "builtins.print"}, version=1).path == "builtins.print"
+for error, factory, target, kwargs in [
+    (AttributeError, AsyncCallback, print, {}),
+    (AttributeError, AsyncCallback, "builtins.print", {}),
+    (AttributeError, SyncCallback, "builtins.True", {}),
+    (ImportError, SyncCallback, "bad-path", {}),
+    (ValueError, SyncCallback, print, {"context": None}),
+]:
+    try:
+        factory(target, kwargs)
+    except error:
+        continue
+    raise AssertionError(target)
+""",
+        ],
+        env=env,
+        check=True,
+    )

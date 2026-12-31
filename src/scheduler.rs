@@ -3,7 +3,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::compat::scheduler::{Inputs, RunFields, TaskFields};
+use crate::compat::scheduler::{Inputs, LoadedDag, RunFields, TaskFields};
 use crate::executor::{self, Executor, Workload};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -1302,9 +1302,111 @@ struct DependencyTi {
     region_id: Option<String>,
 }
 
-struct DependencyGraph {
+#[derive(Clone)]
+pub(crate) struct DependencyGraph {
     upstreams: HashMap<String, Vec<String>>,
     leaves: HashSet<String>,
+}
+
+impl DependencyGraph {
+    // The manual v3 writer emits explicit trigger rules and downstream edges.
+    // Only consume rows whose dependencies the native scheduler can evaluate.
+    pub(crate) fn from_snapshot(raw: &[u8]) -> Option<Self> {
+        let mut payload: Value = serde_json::from_slice(raw).ok()?;
+        if let Some(text) = payload.as_str() {
+            payload = serde_json::from_str(text).ok()?;
+        }
+        let dag = &payload["dag"];
+        let inactive = |obj: &Value, fields: &[&str]| {
+            fields.iter().all(|key| {
+                let v = &obj[*key];
+                v.is_null() || v == false || v.as_array().is_some_and(Vec::is_empty)
+            })
+        };
+        if payload["__version"] != 3
+            || dag["timetable"]["__type"] != "airflow.timetables.simple.NullTimetable"
+            || dag["max_consecutive_failed_dag_runs"] != 0
+            || !inactive(
+                dag,
+                &[
+                    "partial",
+                    "deadline",
+                    "dagrun_timeout",
+                    "has_task_concurrency_limits",
+                    "has_on_failure_callback",
+                    "has_on_success_callback",
+                    "start_date",
+                    "end_date",
+                    "default_args",
+                    "has_dynamic_nodes",
+                ],
+            )
+        {
+            return None;
+        }
+        let mut upstreams = HashMap::new();
+        let mut leaves = HashSet::new();
+        let mut edges = Vec::new();
+        for wrapper in dag["tasks"].as_array()? {
+            let task = &wrapper["__var"];
+            if wrapper["__type"] != "operator"
+                || task["trigger_rule"] != "all_success"
+                || task["_needs_expansion"] != false
+                || !inactive(
+                    task,
+                    &[
+                        "start_date",
+                        "end_date",
+                        "depends_on_past",
+                        "wait_for_downstream",
+                        "wait_for_past_depends_before_skipping",
+                        "inherits_from_skipmixin",
+                        "_can_skip_downstream",
+                        "_is_empty",
+                        "is_setup",
+                        "is_teardown",
+                        "inlets",
+                        "outlets",
+                        "executor",
+                        "start_from_trigger",
+                        "start_trigger_args",
+                        "on_failure_fail_dagrun",
+                        "has_on_execute_callback",
+                        "has_on_failure_callback",
+                        "has_on_retry_callback",
+                        "has_on_skipped_callback",
+                        "has_on_success_callback",
+                        "max_active_tis_per_dag",
+                        "max_active_tis_per_dagrun",
+                        "deps",
+                        "expand_input",
+                        "_is_mapped",
+                    ],
+                )
+            {
+                return None;
+            }
+            let id = task["task_id"].as_str()?.to_owned();
+            if id.is_empty() || upstreams.insert(id.clone(), Vec::new()).is_some() {
+                return None;
+            }
+            let children: Vec<String> =
+                serde_json::from_value(task["downstream_task_ids"].clone()).ok()?;
+            if children.is_empty() {
+                leaves.insert(id.clone());
+            }
+            edges.push((id, children));
+        }
+        if edges.is_empty() || crate::dag_graph::faulty_task(&edges).is_some() {
+            return None;
+        }
+        for (parent, children) in edges {
+            for child in children {
+                upstreams.get_mut(&child)?.push(parent.clone());
+            }
+        }
+        Some(Self { upstreams, leaves })
+    }
 }
 
 struct PreparedRun {
@@ -1347,7 +1449,7 @@ fn prepare_scheduled_run(
             return Ok(None);
         }
     }
-    let Some(dag) = inputs.load_dag(db, version)? else {
+    let Some(LoadedDag::Installed(dag)) = inputs.load_dag(db, version)? else {
         return Ok(None);
     };
     let schedule = dag.schedule()?;
@@ -1457,6 +1559,10 @@ fn dependency_graph(
     let Some(dag) = inputs.load_dag(db, version)? else {
         return Ok(None);
     };
+    let dag = match dag {
+        LoadedDag::Manual(graph) => return Ok(Some(graph)),
+        LoadedDag::Installed(dag) => dag,
+    };
     let flags = dag.constraints()?;
     if dag.dynamic
         || dag.deadline
@@ -1549,7 +1655,11 @@ fn prepare_workload(
     let Some(dag) = inputs.load_dag(db, version)? else {
         return Ok(None);
     };
-    if dag.has_outlets(&task.task_id)? != Some(false) {
+    let eligible = match dag {
+        LoadedDag::Manual(graph) => graph.upstreams.contains_key(&task.task_id),
+        LoadedDag::Installed(dag) => dag.has_outlets(&task.task_id)? == Some(false),
+    };
+    if !eligible {
         return Ok(None);
     }
     let data = if task

@@ -237,3 +237,96 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario, isolated_airflow):
             except Exception as error:
                 error.add_note(log.read_text())
                 raise
+
+
+def test_manual_snapshot_dependencies(tmp_path, compat_runtime, migrated_db_factory):
+    from .test_native_api_activation import _install_task_provider
+
+    python, _, env = compat_runtime
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION="False",
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    _install_task_provider(tmp_path)
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    probe = tmp_path / "manual.py"
+    probe.write_text("""
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+from airflow.sdk import DAG, task
+
+with DAG("manual", schedule=None) as dag:
+    @task
+    def first():
+        return 1
+
+    @task
+    def last():
+        return 2
+
+    first() >> last()
+
+if __name__ == "__main__":
+    assert dag.test().state == "success"
+""")
+    source = dags / probe.name
+    shutil.copy(probe, source)
+    subprocess.run([python, probe], env=env, cwd=tmp_path, check=True, timeout=60)
+    source.unlink()
+    probe.unlink()
+    stock = tmp_path / "stock"
+    stock.mkdir()
+    with (
+        closing(sqlite3.connect(database)) as db,
+        closing(sqlite3.connect(stock / "airflow.db")) as baseline,
+    ):
+        db.execute("UPDATE dag_run SET state='running', end_date=NULL")
+        db.execute(
+            "UPDATE task_instance SET state=CASE WHEN task_id='first' THEN 'failed' END, working_set=1"
+        )
+        db.commit()
+        db.backup(baseline)
+        query = """SELECT t.task_id,t.state,r.state FROM task_instance t
+                   JOIN dag_run r USING(dag_id,run_id) ORDER BY t.task_id"""
+        subprocess.run(
+            [sys.executable, "-m", "airflow", "scheduler", "--num-runs", "3"],
+            env=dict(
+                env,
+                AIRFLOW_HOME=str(stock),
+                AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{stock / 'airflow.db'}",
+                AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+                AIRFLOW__CORE__PARALLELISM="1",
+            ),
+            cwd=stock,
+            check=True,
+            timeout=90,
+        )
+        expected = baseline.execute(query).fetchall()
+        assert expected == [
+            ("first", "failed", "failed"),
+            ("last", "upstream_failed", "failed"),
+        ]
+        log = tmp_path / "scheduler.log"
+        with (
+            log.open("w") as output,
+            subprocess.Popen(
+                [python, "-m", "riir_airflow", "scheduler"],
+                env=env,
+                cwd=tmp_path,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+            ) as scheduler,
+        ):
+            try:
+                deadline = time.monotonic() + 60
+                while db.execute(query).fetchall() != expected:
+                    assert scheduler.poll() is None and time.monotonic() < deadline, (
+                        log.read_text()
+                    )
+            finally:
+                scheduler.terminate()
+                assert scheduler.wait(timeout=15) == 0, log.read_text()

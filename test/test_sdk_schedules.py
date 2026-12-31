@@ -32,11 +32,16 @@ def test_schedule_validation(compat_runtime, interval):
                 assert isinstance(table, DeltaDataIntervalTimetable if data else DeltaTriggerTimetable)
                 assert table.delta == delta
                 table.validate()
-            for expression in ("0 20 * * mon-fri", "0 20 * * * 55", "0 20 * * * 55 2030"):
+            for expression in (
+                "0 20 * * mon-fri", "0 20 * * * 55", "0 20 * * * 55 2030",
+                "0/15 * * * L5", "0 0 * * * 0 2020/5", "R(10-20) * * * *",
+            ):
                 CronTriggerTimetable(expression, "UTC").validate()
             for table in (
                 CronDataIntervalTimetable("61 * * * *", "UTC"),
                 CronTriggerTimetable("bad cron", "UTC"),
+                CronTriggerTimetable("0 0 * * * 0 2100", "UTC"),
+                CronTriggerTimetable("0 0 * * 5L", "UTC"),
                 DeltaTriggerTimetable(timedelta(0)),
                 DeltaDataIntervalTimetable(relativedelta(months=-1)),
             ):

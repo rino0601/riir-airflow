@@ -10,14 +10,78 @@ pub fn expand(expression: &str) -> &str {
     }
 }
 
-pub fn validate(expression: &str) -> Result<(), String> {
-    // Airflow accepts seconds after weekday, followed by an optional year.
-    let mut fields: Vec<_> = expression.split_whitespace().collect();
-    if matches!(fields.len(), 6 | 7) {
-        fields[..6].rotate_right(1);
+// Convert Airflow's start/step shorthand to the bounded range croner expects.
+fn component(index: usize, item: &str) -> Result<String, String> {
+    const MAX: [u16; 7] = [59, 23, 31, 12, 6, 59, 2099];
+    let (range, step) = item.split_once('/').unwrap_or((item, ""));
+    // Validation needs the possible values, not a random draw.
+    if range.eq_ignore_ascii_case("R") || range.starts_with("R(") || range.starts_with("r(") {
+        let values = if range.len() == 1 {
+            "*"
+        } else {
+            let bounds = range[2..].strip_suffix(')').ok_or("invalid random range")?;
+            let (low, high) = bounds.split_once('-').ok_or("missing random range")?;
+            if !matches!((low.parse::<u16>(), high.parse::<u16>()), (Ok(a), Ok(b)) if a < b) {
+                return Err("invalid random range".into());
+            }
+            bounds
+        };
+        return Ok(format!("{values}{}", &item[range.len()..]));
     }
+    if index == 6
+        && range != "*"
+        && !range
+            .split('-')
+            .all(|n| n.parse::<u16>().is_ok_and(|y| (1970..=2099).contains(&y)))
+    {
+        return Err("cron year must be between 1970 and 2099".into());
+    }
+    if index == 4 {
+        // The last Friday is L5 in Airflow and 5L in croner.
+        if let Some(n) = item.strip_prefix(['L', 'l']) {
+            if !n.parse::<u8>().is_ok_and(|n| n <= 7) {
+                return Err("expected weekday number after L".into());
+            }
+            return Ok(format!("{n}L"));
+        }
+        if item.ends_with(['L', 'l']) {
+            return Err("expected L before weekday number".into());
+        }
+    }
+    if !step.is_empty() && range != "*" && !range.contains('-') {
+        return Ok(format!("{range}-{}/{step}", MAX[index]));
+    }
+    Ok(item.to_owned())
+}
+
+pub fn validate(expression: &str) -> Result<(), String> {
+    let fields: Vec<_> = expression.split_whitespace().collect();
+    if matches!(fields.len(), 5..=7) {
+        let day = fields[4];
+        let numbered = |item: &str| item.contains('#') || item.starts_with(['L', 'l']);
+        if day.split(',').any(numbered) && !day.split(',').all(numbered) {
+            return Err("cannot mix numbered and ordinary weekdays".into());
+        }
+        let mut normalized = Vec::new();
+        for (index, field) in fields.iter().enumerate() {
+            let items = field
+                .split(',')
+                .map(|item| component(index, item))
+                .collect::<Result<Vec<_>, _>>()?;
+            normalized.push(items.join(","));
+        }
+        // Airflow places seconds after weekday, followed by an optional year.
+        if fields.len() >= 6 {
+            normalized[..6].rotate_right(1);
+        }
+        return parse(&normalized.join(" "));
+    }
+    parse(expression)
+}
+
+fn parse(expression: &str) -> Result<(), String> {
     croner::parser::CronParser::new()
-        .parse(&fields.join(" "))
+        .parse(expression)
         .map(|_| ())
         .map_err(|err| err.to_string())
 }

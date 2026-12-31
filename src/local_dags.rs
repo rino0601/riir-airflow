@@ -3,6 +3,43 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LocalBundle {
+    pub name: String,
+    classpath: String,
+    kwargs: LocalOptions,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalOptions {
+    path: Option<std::path::PathBuf>,
+}
+
+impl LocalBundle {
+    pub fn root(&self, default: &Path) -> std::path::PathBuf {
+        self.kwargs.path.as_deref().unwrap_or(default).to_owned()
+    }
+}
+
+// Only reconcile a complete, ordered configuration of unversioned local bundles.
+// Leave extension options, team ownership and importer overrides to their manager.
+pub(crate) fn local_bundles(config: &str) -> Option<Vec<LocalBundle>> {
+    let bundles: Vec<LocalBundle> = serde_json::from_str(config).ok()?;
+    let mut names = BTreeSet::new();
+    for bundle in &bundles {
+        if bundle.classpath != "airflow.dag_processing.bundles.local.LocalDagBundle"
+            || bundle.name.is_empty()
+            || bundle.name == "example_dags"
+            || !names.insert(&bundle.name)
+        {
+            return None;
+        }
+    }
+    (!bundles.is_empty()).then_some(bundles)
+}
+
 pub(crate) const DEFAULT_POOL: &str = "default_pool";
 
 pub(crate) fn team_pool(team: &str) -> Option<String> {

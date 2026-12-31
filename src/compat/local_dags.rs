@@ -282,17 +282,22 @@ fn dags_folder(py: Python<'_>) -> PyResult<PathBuf> {
 }
 
 pub(super) fn collect(py: Python<'_>) -> PyResult<LocalDags> {
-    scan_folder(py, &dags_folder(py)?, None)
+    scan_folder(py, &dags_folder(py)?, None, None)
 }
 
-#[pyfunction]
+#[pyfunction(signature = (database, target))]
 pub(crate) fn _prepare_local_bundle<'py>(
     py: Python<'py>,
     database: &str,
-    target: &str,
+    target: Option<&str>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let conf = py.import("airflow.configuration")?.getattr("conf")?;
     let Some(bundles) = configured_local_bundles(&conf)? else {
+        if target.is_none() {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "DAG processor requires local bundles with examples disabled",
+            ));
+        }
         return Ok(None);
     };
     let filename = ("logging", "log_filename_template");
@@ -316,22 +321,31 @@ pub(crate) fn _prepare_local_bundle<'py>(
         if !paths.contains(&root)? {
             paths.call_method1("append", (&root,))?;
         }
-        let scan = _collect_bundle(py, bundle.name.clone(), root, None)?;
+        let (scan, refresh) =
+            collect_bundle(py, bundle.name.clone(), root, None, target.is_none())?;
         scan.set_item("bundle", &bundle.name)?;
         if let Some(snapshots) = super::dag_snapshot::prepare(&scan, &conf)? {
-            let files = crate::local_dags::SyncFiles {
-                parsed: scan.as_any().get_item("parsed")?.extract()?,
-                errors: scan.as_any().get_item("errors")?.extract()?,
-            };
-            crate::dag_test::store_local_scan(database, &snapshots, &files)?;
-            if let Some(snapshot) = snapshots.iter().find(|s| s.id == target) {
+            crate::dag_test::store_local_scan(database, &snapshots, &refresh, target.is_none())?;
+            if let Some(target) = target
+                && let Some(snapshot) = snapshots.iter().find(|s| s.id == target)
+            {
                 scan.set_item("stored", (&snapshot.hash, &snapshot.bundle))?;
             }
+        } else if target.is_none() {
+            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                "Cannot serialize local bundle {}",
+                bundle.name
+            )));
         }
-        if scan.as_any().get_item("dags")?.contains(target)? {
+        if let Some(target) = target
+            && scan.as_any().get_item("dags")?.contains(target)?
+        {
             return Ok(Some(scan));
         }
     }
+    let Some(target) = target else {
+        return Ok(None);
+    };
     Err(pyo3::exceptions::PyValueError::new_err(format!(
         "No configured bundle contains {target}"
     )))
@@ -360,6 +374,23 @@ pub(crate) fn _collect_bundle<'py>(
     root: PathBuf,
     team: Option<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let (data, _) = collect_bundle(py, name, root, team, false)?;
+    Ok(data)
+}
+
+fn collect_bundle(
+    py: Python<'_>,
+    name: String,
+    root: PathBuf,
+    team: Option<String>,
+    processor: bool,
+) -> PyResult<(Bound<'_, PyDict>, crate::local_dags::BundleRefresh)> {
+    let mut refresh = crate::local_dags::BundleRefresh {
+        name: name.clone(),
+        started: chrono::Utc::now(),
+        files: Default::default(),
+        inventory: Default::default(),
+    };
     let out = BundleResults {
         name,
         root,
@@ -369,7 +400,12 @@ pub(crate) fn _collect_bundle<'py>(
         warnings: PyDict::new(py),
         cycles: PyDict::new(py),
     };
-    let scan = scan_folder(py, &out.root, Some(&out))?;
+    let scan = scan_folder(
+        py,
+        &out.root,
+        Some(&out),
+        processor.then_some(&mut refresh.inventory),
+    )?;
     let data = PyDict::new(py);
     data.set_item("dags", out.dags)?;
     data.set_item("sources", out.sources)?;
@@ -392,9 +428,10 @@ pub(crate) fn _collect_bundle<'py>(
             result => result,
         }
     })?;
-    data.set_item("errors", files.errors)?;
-    data.set_item("parsed", files.parsed)?;
-    Ok(data)
+    data.set_item("errors", &files.errors)?;
+    data.set_item("parsed", &files.parsed)?;
+    refresh.files = files;
+    Ok((data, refresh))
 }
 
 #[pyclass(frozen)]
@@ -473,7 +510,7 @@ pub(super) fn worker_dag<'py>(
         warnings: PyDict::new(py),
         cycles: PyDict::new(py),
     };
-    let scan = scan_folder(py, &file, Some(&out))?;
+    let scan = scan_folder(py, &file, Some(&out), None)?;
     out.dags.get_item(target)?.ok_or_else(|| {
         pyo3::exceptions::PyRuntimeError::new_err(format!(
             "Cannot load {target} from {path}: {:?}",
@@ -486,6 +523,7 @@ fn scan_folder<'py>(
     py: Python<'py>,
     folder: &std::path::Path,
     output: Option<&BundleResults<'py>>,
+    mut inventory: Option<&mut crate::local_dags::Inventory>,
 ) -> PyResult<LocalDags> {
     super::provider_runtime::core_registry(py)?;
     let mut scan = LocalDags::default();
@@ -543,7 +581,22 @@ fn scan_folder<'py>(
         .try_iter()?
     {
         let (importer, item) = pair?.extract::<(Obj<'_>, Obj<'_>)>()?;
-        if item.is_instance(&error)? {
+        let listing_error = item.is_instance(&error)?;
+        let completion = if let Some(files) = inventory.as_deref_mut() {
+            let reference: PathBuf = if listing_error {
+                item.getattr("source_reference")?.extract()?
+            } else {
+                item.call_method1("get_relative_loc", (bundle.getattr("path")?,))?
+                    .extract()?
+            };
+            let Some(file) = files.listed(root, &reference) else {
+                continue;
+            };
+            Some(file)
+        } else {
+            None
+        };
+        if listing_error {
             record(&mut scan, &scoped, &item)?;
             continue;
         }
@@ -563,6 +616,8 @@ fn scan_folder<'py>(
             } else {
                 reject(&mut scan, &path, &err, py)?;
             }
+        } else if let Some(file) = completion {
+            file.complete();
         }
     }
     Ok(scan)

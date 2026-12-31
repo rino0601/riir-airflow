@@ -5,6 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyIterator, PyList, PyModule, PyTuple};
 
 use crate::compat::class::{Binding, ClassNamespace, DefaultValue, Parameter, parameters};
+use crate::compat::timezone::_coerce_datetime;
 
 pub const MODULE_PATH: &str = "airflow.timetables.base";
 
@@ -22,11 +23,24 @@ pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    let typing = py.import("typing")?;
     let serialized_asset = py
         .import("airflow.serialization.definitions.assets")?
         .getattr("SerializedAssetBase")?;
     module.add("SerializedAssetBase", &serialized_asset)?;
+    initialize(module, &serialized_asset)
+}
+
+#[pyfunction]
+pub(crate) fn standalone(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    initialize(module, &module.py().import("builtins")?.getattr("object")?)
+}
+
+fn initialize<'py>(
+    module: &Bound<'py, PyModule>,
+    serialized_asset: &Bound<'py, PyAny>,
+) -> PyResult<()> {
+    let py = module.py();
+    let typing = py.import("typing")?;
     module.add("datetime", py.import("datetime")?)?;
     for name in [
         "Any",
@@ -52,7 +66,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     class.register(&typing.getattr("TypedDict")?)?;
 
     register_run_types(module, &typing.getattr("NamedTuple")?)?;
-    register_null_asset(module, &serialized_asset)?;
+    register_null_asset(module, serialized_asset)?;
     register_timetable(module, &typing)?;
     module.add_function(wrap_pyfunction!(compute_rollup_fingerprint, module)?)
 }
@@ -136,6 +150,7 @@ fn register_null_asset<'py>(
 ) -> PyResult<()> {
     let class = ClassNamespace::new(module, "_NullAsset", "")?;
     class.namespace.set_item("__doc__", module.py().None())?;
+    class.namespace.set_item("requires_batching", false)?;
     class.method(
         "__bool__",
         Binding::Instance,
@@ -439,7 +454,7 @@ fn _localize_partition_datetime<'py>(
     _timetable: &Bound<'py, PyAny>,
     dt: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    _coerce_datetime(dt)
+    _coerce_datetime(dt.clone())
 }
 
 #[pyfunction]
@@ -503,14 +518,6 @@ fn _logical_date(info: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
 }
 
 #[pyfunction]
-fn _coerce_datetime<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    value
-        .py()
-        .import("airflow._shared.timezones.timezone")?
-        .call_method1("coerce_datetime", (value,))
-}
-
-#[pyfunction]
 fn _group_asset_events<'py>(
     timetable: &Bound<'py, PyAny>,
     events: &Bound<'py, PyAny>,
@@ -535,7 +542,7 @@ fn _single_asset_event<'py>(
     event: &Bound<'py, PyAny>,
 ) -> PyResult<(Bound<'py, PyAny>, Bound<'py, PyList>)> {
     Ok((
-        _coerce_datetime(&event.getattr("timestamp")?)?,
+        _coerce_datetime(event.getattr("timestamp")?)?,
         PyList::new(event.py(), [event])?,
     ))
 }
@@ -645,12 +652,12 @@ fn _next_run_info_from_dag_model<'py>(
 ) -> PyResult<Py<PyAny>> {
     let py = timetable.py();
     let dag = py.import("airflow.models.dag")?;
-    let run_after = _coerce_datetime(&dag_model.getattr("next_dagrun_create_after")?)?;
+    let run_after = _coerce_datetime(dag_model.getattr("next_dagrun_create_after")?)?;
     if run_after.is_none() {
         return Ok(py.None());
     }
     let interval = dag.call_method1("get_next_data_interval", (timetable, dag_model))?;
-    let date = _coerce_datetime(&dag_model.getattr("next_dagrun_partition_date")?)?;
+    let date = _coerce_datetime(dag_model.getattr("next_dagrun_partition_date")?)?;
     let key = dag_model.getattr("next_dagrun_partition_key")?;
     Ok(dag_run_info(run_after, interval, date, key)?.unbind())
 }
@@ -661,9 +668,9 @@ fn _run_info_from_dag_run<'py>(
     dag_run: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyAny>> {
     let dag = timetable.py().import("airflow.models.dag")?;
-    let run_after = _coerce_datetime(&dag_run.getattr("run_after")?)?;
+    let run_after = _coerce_datetime(dag_run.getattr("run_after")?)?;
     let interval = dag.call_method1("get_run_data_interval", (timetable, dag_run))?;
-    let date = _coerce_datetime(&dag_run.getattr("partition_date")?)?;
+    let date = _coerce_datetime(dag_run.getattr("partition_date")?)?;
     let key = dag_run.getattr("partition_key")?;
     dag_run_info(run_after, interval, date, key)
 }

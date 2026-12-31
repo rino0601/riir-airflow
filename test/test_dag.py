@@ -389,3 +389,42 @@ assert not Path("constructed").exists()
         check=True,
         timeout=60,
     )
+
+
+def test_custom_timetable_dates(compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-c",
+            """
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pendulum
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow.sdk import DAG
+from airflow.timetables.base import Timetable
+
+class Schedule(Timetable):
+    pass
+
+schedule = Schedule()
+dag = DAG("custom_schedule", schedule=schedule)
+assert dag.timetable is schedule
+assert not schedule.asset_condition and not schedule.asset_condition.requires_batching
+event = SimpleNamespace(timestamp=datetime(2026, 11, 1, 1, 30))
+triggered = datetime(2026, 11, 1, 7, tzinfo=UTC)
+[(when, events)] = schedule.group_asset_events([event], triggered)
+assert events == [event] and isinstance(when, pendulum.DateTime)
+assert when.utcoffset() == timedelta(hours=-5)
+assert when.in_timezone("UTC") == triggered - timedelta(minutes=30)
+assert schedule.localize_partition_datetime(triggered).utcoffset() == timedelta(0)
+""",
+        ],
+        env={**env, "AIRFLOW__CORE__DEFAULT_TIMEZONE": "America/New_York"},
+        check=True,
+        timeout=30,
+    )

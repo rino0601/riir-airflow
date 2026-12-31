@@ -67,12 +67,9 @@ fn trigger_kwarg_keys<'py>(task: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PySe
     }
     let mut raw = args.getattr("trigger_kwargs")?;
     if let Ok(dict) = raw.cast::<PyDict>() {
-        let encoding = py
-            .import("airflow.serialization.enums")?
-            .getattr("Encoding")?;
-        if dict.contains(encoding.getattr("TYPE")?)? {
+        if dict.contains("__type")? {
             raw = dict
-                .get_item(encoding.getattr("VAR")?)?
+                .get_item("__var")?
                 .unwrap_or_else(|| py.None().into_bound(py));
         }
     }
@@ -755,8 +752,7 @@ fn register_trigger_classes(module: &Bound<'_, PyModule>) -> PyResult<()> {
         &[
             abc.getattr("ABC")?,
             crate::compat::templater::class(py)?,
-            py.import("airflow.utils.log.logging_mixin")?
-                .getattr("LoggingMixin")?,
+            crate::compat::logging::sdk_base(py)?,
         ],
         &base,
     )?;

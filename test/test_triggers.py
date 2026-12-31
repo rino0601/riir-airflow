@@ -178,3 +178,46 @@ assert invalid_tag.value.errors()[0]["type"] == "union_tag_invalid"
         check=True,
         timeout=45,
     )
+
+
+def test_start_trigger_templates(compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-I",
+            "-c",
+            """
+from types import SimpleNamespace
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow.triggers.base import BaseTrigger, StartTriggerArgs, TriggerEvent
+
+class Wait(BaseTrigger):
+    def serialize(self):
+        return "example.Wait", {"target": self.target}
+
+    async def run(self):
+        yield TriggerEvent(self.target)
+
+raw = {"target": "{{ when }}", "missing": True}
+for kwargs in (raw, {"__type": "dict", "__var": raw}):
+    task = SimpleNamespace(
+        template_fields=("target", "missing", "other"),
+        template_ext=(),
+        start_trigger_args=StartTriggerArgs("example.Wait", "resume", kwargs),
+    )
+    trigger = Wait()
+    trigger.target = trigger.other = raw["target"]
+    trigger.task_instance = SimpleNamespace(task=task, task_id="wait")
+    assert trigger.log.name == "__main__.Wait"
+    trigger.render_template_fields({"when": "today"})
+    assert trigger.target == "today"
+    assert trigger.other == "{{ when }}"
+""",
+        ],
+        env=env,
+        check=True,
+        timeout=30,
+    )

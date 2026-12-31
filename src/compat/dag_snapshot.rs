@@ -50,7 +50,6 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
             "start_date",
             "end_date",
             "execution_timeout",
-            "max_retry_delay",
             "max_active_tis_per_dag",
             "max_active_tis_per_dagrun",
             "is_setup",
@@ -74,10 +73,7 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let name = name?.extract::<String>()?;
         if matches!(
             name.as_str(),
-            "retry_delay"
-                | "weight_rule"
-                | "trigger_rule"
-                | "params"
+            "params"
                 | "resources"
                 | "executor_config"
                 | "inlets"
@@ -89,17 +85,14 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         }
         let value = task.getattr(&name)?;
         if !value.is_none() {
+            let value = match name.as_str() {
+                "retry_delay" | "max_retry_delay" => value.call_method0("total_seconds")?,
+                "weight_rule" | "trigger_rule" => value.getattr("value").unwrap_or(value),
+                _ => value,
+            };
             data.set_item(name, value)?;
         }
     }
-    for name in ["weight_rule", "trigger_rule"] {
-        let value = task.getattr(name)?;
-        data.set_item(name, value.getattr("value").unwrap_or(value))?;
-    }
-    data.set_item(
-        "retry_delay",
-        task.getattr("retry_delay")?.call_method0("total_seconds")?,
-    )?;
     data.set_item("_needs_expansion", false)?;
     data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
     data.set_item("_operator_name", task.getattr("operator_name")?)?;

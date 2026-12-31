@@ -1,3 +1,4 @@
+mod callback;
 mod cli;
 mod compat;
 mod configuration;

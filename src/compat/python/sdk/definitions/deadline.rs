@@ -428,7 +428,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let dataclass = py.import("dataclasses")?.getattr("dataclass")?;
     let no_bases = PyTuple::empty(py);
 
-    let callback_module = py.import("airflow.sdk.definitions.callback")?;
+    let callback_module = super::callback::module(py)?;
     for name in ["DEADLINE_CALLBACK_TYPES", "AsyncCallback", "SyncCallback"] {
         module.add(name, callback_module.getattr(name)?)?;
     }

@@ -25,10 +25,11 @@ macro_rules! catalog {
         $add!(policies::module, "airflow.policies" => &[], &[]);
         $add!(retry_policy::module, "airflow.sdk.definitions.retry_policy" => &[], &[]);
         $add!(dag::module, "airflow.sdk.definitions.dag" => &[], &[]);
+        $add!(callback::module, "airflow.sdk.definitions.callback" => &[], &[]);
         $add!(deadline::module, "airflow.sdk.definitions.deadline" =>
             &["airflow.sdk.exceptions",
-              "airflow.sdk.definitions.variable"],
-            &["airflow.sdk.definitions.callback"]);
+              "airflow.sdk.definitions.variable",
+              "airflow.sdk.definitions.callback"], &[]);
         $add!(edges::module, "airflow.sdk.definitions.edges" => &["airflow.sdk.definitions.param"], &[]);
         $add!(context::module, "airflow.sdk.definitions.context" => &[], &[]);
         $add!(execution_context::module, "airflow.sdk.execution_time.context" => &[], &[]);

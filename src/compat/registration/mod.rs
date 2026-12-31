@@ -18,6 +18,7 @@ use super::python::sdk::bases::skipmixin;
 use super::python::sdk::bases::timetable;
 use super::python::sdk::bases::xcom;
 use super::python::sdk::definitions::asset;
+use super::python::sdk::definitions::callback;
 use super::python::sdk::definitions::connection;
 use super::python::sdk::definitions::context;
 use super::python::sdk::definitions::deadline;

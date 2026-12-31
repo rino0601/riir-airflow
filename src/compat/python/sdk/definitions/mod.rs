@@ -1,4 +1,5 @@
 pub(crate) mod asset;
+pub(crate) mod callback;
 pub(crate) mod connection;
 pub(crate) mod context;
 pub(crate) mod dag;

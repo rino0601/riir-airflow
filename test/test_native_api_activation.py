@@ -2648,6 +2648,7 @@ once = DAG("once", schedule="@once", **dates)
 fixed = DAG("fixed", schedule="@daily", catchup=True,
             start_date=pendulum.datetime(2024, 1, 1, 10, tz=pendulum.fixed_timezone(19800)))
 random_tick = DAG("random_tick", schedule="R 0 * * *", **dates)
+expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
 """
         + source[source.index("if __name__") :].replace(
             "dag.test(**options)",
@@ -2681,7 +2682,10 @@ random_tick = DAG("random_tick", schedule="R 0 * * *", **dates)
                 d.next_dagrun_data_interval_end FROM dag d JOIN serialized_dag s USING(dag_id)
                 JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
                 ORDER BY d.dag_id""").fetchall()
-            assert len(rows) == 5
+            assert len(rows) == 6
+            assert db.execute(
+                "SELECT next_dagrun, next_dagrun_create_after FROM dag WHERE dag_id='expired'"
+            ).fetchone() == (None, None)
             # The minute is random, but each tick must be in the local midnight hour.
             for index, (data, *metadata) in enumerate(rows):
                 if json.loads(data)["dag"]["dag_id"] == "random_tick":

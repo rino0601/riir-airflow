@@ -125,7 +125,7 @@ impl Schedule {
         !matches!(self.frequency, Frequency::Simple)
     }
 
-    fn boundary(&self, date: Date, forward: bool, inclusive: bool) -> Result<Date> {
+    fn boundary(&self, date: Date, forward: bool, inclusive: bool) -> Option<Date> {
         match &self.frequency {
             Frequency::Cron(cron, zone) => {
                 fn at<T: chrono::TimeZone>(
@@ -133,23 +133,23 @@ impl Schedule {
                     local: DateTime<T>,
                     forward: bool,
                     inclusive: bool,
-                ) -> Result<Date> {
+                ) -> Option<Date> {
                     let value = if forward {
                         cron.find_next_occurrence(&local, inclusive)
                     } else {
                         cron.find_previous_occurrence(&local, inclusive)
                     };
-                    value.map(|d| d.to_utc()).map_err(|_| INVALID)
+                    value.ok().map(|d| d.to_utc())
                 }
                 match zone {
                     Zone::Named(tz) => at(cron, date.with_timezone(tz), forward, inclusive),
                     Zone::Fixed(tz) => at(cron, date.with_timezone(tz), forward, inclusive),
                 }
             }
-            Frequency::Delta(d) if !inclusive => date
-                .checked_add_signed(if forward { *d } else { -*d })
-                .ok_or(INVALID),
-            _ => Ok(date),
+            Frequency::Delta(d) if !inclusive => {
+                date.checked_add_signed(if forward { *d } else { -*d })
+            }
+            _ => Some(date),
         }
     }
 
@@ -158,8 +158,8 @@ impl Schedule {
         let (start, end) = if let Some(offset) = self.lookback {
             (date.checked_sub_signed(offset).ok_or(INVALID)?, date)
         } else {
-            let end = self.boundary(date, false, true)?;
-            (self.boundary(end, false, false)?, end)
+            let end = self.boundary(date, false, true).ok_or(INVALID)?;
+            (self.boundary(end, false, false).ok_or(INVALID)?, end)
         };
         Ok((
             start.format(FORMAT).to_string(),
@@ -204,9 +204,30 @@ impl Schedule {
             .map(|(a, b)| -> Result<_> { Ok((parse(&a)?, parse(&b)?)) })
             .transpose()?;
         let catchup = dag["catchup"].as_bool().ok_or(INVALID)?;
+        // A valid timetable may have no remaining occurrence. Keep the
+        // definition and clear the next-run columns in that case.
+        Ok(self.next_interval(
+            now,
+            earliest,
+            latest,
+            previous,
+            catchup,
+            &dag["timetable"]["__var"]["run_immediately"],
+        ))
+    }
+
+    fn next_interval(
+        &self,
+        now: Date,
+        earliest: Option<Date>,
+        latest: Option<Date>,
+        previous: Option<(Date, Date)>,
+        catchup: bool,
+        immediate: &Value,
+    ) -> Option<(String, String)> {
         let (start, end, check) = match self.name.as_str() {
-            "NullTimetable" => return Ok(None),
-            "OnceTimetable" if previous.is_some() => return Ok(None),
+            "NullTimetable" => return None,
+            "OnceTimetable" if previous.is_some() => return None,
             "OnceTimetable" => {
                 let date = earliest.unwrap_or(now);
                 (date, date, date)
@@ -223,9 +244,8 @@ impl Schedule {
                 } else {
                     let past = self.boundary(now, false, true)?;
                     let future = self.boundary(now, true, true)?;
-                    let immediate = &dag["timetable"]["__var"]["run_immediately"];
                     let buffer = if immediate.is_number() {
-                        seconds(immediate)?
+                        seconds(immediate).ok()?
                     } else {
                         ((future - past) / 10).max(Duration::minutes(5))
                     };
@@ -241,23 +261,20 @@ impl Schedule {
                         end = end.max(self.boundary(date, true, true)?);
                     }
                 }
-                (
-                    end.checked_sub_signed(self.lookback.ok_or(INVALID)?)
-                        .ok_or(INVALID)?,
-                    end,
-                    end,
-                )
+                (end.checked_sub_signed(self.lookback?)?, end, end)
             }
             _ => {
-                let mut start = earliest.map(|d| self.boundary(d, true, true)).transpose()?;
+                let mut start = match earliest {
+                    Some(d) => Some(self.boundary(d, true, true)?),
+                    None => None,
+                };
                 if !catchup {
                     let end = match self.frequency {
                         Frequency::Delta(d) => {
-                            let step = d.num_microseconds().ok_or(INVALID)?;
+                            let step = d.num_microseconds()?;
                             Date::from_timestamp_micros(
                                 now.timestamp_micros().div_euclid(step) * step,
-                            )
-                            .ok_or(INVALID)?
+                            )?
                         }
                         _ => self.boundary(now, false, true)?,
                     };
@@ -269,16 +286,16 @@ impl Schedule {
                         start = Some(self.boundary(old, true, false)?);
                     }
                 }
-                let Some(start) = start else { return Ok(None) };
+                let start = start?;
                 (start, self.boundary(start, true, false)?, start)
             }
         };
         if latest.is_some_and(|date| check > date) {
-            return Ok(None);
+            return None;
         }
-        Ok(Some((
+        Some((
             start.format(FORMAT).to_string(),
             end.format(FORMAT).to_string(),
-        )))
+        ))
     }
 }

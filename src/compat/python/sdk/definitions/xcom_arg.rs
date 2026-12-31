@@ -1,3 +1,4 @@
+use crate::compat::mapped_xcom::lazy_sequence;
 use crate::compat::setup_teardown::SetupTeardownContext;
 use pyo3::exceptions::{
     PyIndexError, PyKeyError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
@@ -373,22 +374,6 @@ fn as_teardown<'py>(
         }
     }
     Ok(slf.clone())
-}
-
-fn lazy_sequence<'py>(
-    slf: &Bound<'py, PyAny>,
-    ti: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let py = slf.py();
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("xcom_arg", slf)?;
-    kwargs.set_item("ti", ti)?;
-    symbol(
-        py,
-        "airflow.sdk.execution_time.lazy_sequence",
-        "LazyXComSequence",
-    )?
-    .call((), Some(&kwargs))
 }
 
 #[pyfunction]

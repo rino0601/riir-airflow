@@ -67,6 +67,9 @@ with DAG("xcom_arg_probe", schedule=None) as dag:
         assert list(payload["concat"]) == [1, 2, 3, "a", "b", 1, 2, 3]
         assert payload["concat"][-1] == 3
         assert list(mapped) == expected_mapped
+        assert mapped == expected_mapped
+        assert mapped[0] == expected_mapped[0]
+        assert mapped[1:] == expected_mapped[1:]
         assert list(payload["options"]) == [[1, 3, "team"], [2, 3, "team"]]
         assert payload["name"] == "probe"
         assert payload["missing_multiple_output"] is None

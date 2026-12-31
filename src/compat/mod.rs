@@ -10,6 +10,7 @@ pub(crate) mod datamodels;
 mod definition_context;
 pub(crate) mod local_dags;
 mod logging;
+mod mapped_xcom;
 pub(crate) mod objects;
 pub(crate) mod process_title;
 mod provider_runtime;

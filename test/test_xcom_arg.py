@@ -1,4 +1,5 @@
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -37,3 +38,33 @@ def test_xcom_arg_task_contract(tmp_path, migrated_db_factory, activate):
     ):
         # One worker executes every mapped slot serially after process startup.
         assert run.wait(timeout=180) == 0, log.read_text()
+
+
+def test_mapped_output_is_lazy_without_airflow(compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-c",
+            """
+from collections.abc import Sequence
+from types import SimpleNamespace
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
+from airflow.sdk import DAG, BaseOperator
+
+class Batch(BaseOperator):
+    is_mapped = True
+
+with DAG("mapped_probe", schedule=None):
+    result = Batch(task_id="echo").output
+values = result.resolve({"ti": SimpleNamespace(run_id="test")})
+assert isinstance(values, Sequence)
+assert "unevaluated" in repr(values)
+""",
+        ],
+        env=env,
+        check=True,
+        timeout=30,
+    )

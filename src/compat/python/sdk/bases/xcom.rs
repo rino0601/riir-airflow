@@ -15,7 +15,7 @@ static XCOM_MODULE: OnceLock<Py<PyModule>> = OnceLock::new();
 const XCOM_VALUE_WRAPPER: &str = "_XComValueWrapper";
 
 // Defer the Airflow import until the module replacements have been installed.
-fn comms_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn comms_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("airflow.sdk.execution_time.comms")?.getattr(name)
 }
 
@@ -38,7 +38,10 @@ fn kwargs<'py>(
     Ok(kwargs)
 }
 
-fn value_wrapper<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn value_wrapper<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     module_attr(py, XCOM_VALUE_WRAPPER)?.call1((value,))
 }
 
@@ -238,7 +241,7 @@ fn discard_result<'py>(args: &Bound<'py, PyTuple>) -> PyResult<AsyncStep<'py>> {
     Ok((args.py().None().into_bound(args.py()), None))
 }
 
-fn supervisor_comms(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+pub(crate) fn supervisor_comms(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     py.import("airflow.sdk.execution_time.task_runner")?
         .getattr("SUPERVISOR_COMMS")
 }
@@ -648,7 +651,7 @@ fn lookup_message<'py>(
     comms_attr(py, "GetXCom")?.call((), Some(&message_fields))
 }
 
-fn expect_result(msg: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
+pub(crate) fn expect_result(msg: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
     if msg.is_instance(&comms_attr(msg.py(), name)?)? {
         Ok(())
     } else {
@@ -768,7 +771,7 @@ fn slice_message<'py>(
     comms_attr(py, "GetXComSequenceSlice")?.call((), Some(&fields))
 }
 
-fn slice_root<'py>(msg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn slice_root<'py>(msg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     expect_result(msg, "XComSequenceSliceResult")?;
     msg.getattr("root")
 }

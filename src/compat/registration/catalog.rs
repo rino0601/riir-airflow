@@ -69,7 +69,7 @@ macro_rules! catalog {
             &[]);
         $add!(triggers::module, "airflow.triggers.base" =>
             &["airflow.utils.state"],
-            &["airflow.utils.log.logging_mixin"]);
+            &[]);
         $add!(connection::module, "airflow.sdk.definitions.connection" => &[], &[]);
         $add!(variable::module, "airflow.sdk.definitions.variable" =>
             &["airflow.sdk.definitions.param"], &[]);

@@ -52,8 +52,6 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
             "execution_timeout",
             "max_active_tis_per_dag",
             "max_active_tis_per_dagrun",
-            "is_setup",
-            "is_teardown",
             "has_retry_policy",
             "has_on_execute_callback",
             "has_on_success_callback",
@@ -156,9 +154,25 @@ fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<
     Ok(Some(root))
 }
 
+#[pyfunction]
+fn serialize_reference(value: Obj<'_>) -> PyResult<Obj<'_>> {
+    let plain = value
+        .py()
+        .import(crate::compat::python::sdk::definitions::xcom_arg::MODULE_PATH)?
+        .getattr("PlainXComArg")?;
+    if value.get_type().is(&plain) {
+        return Ok(value.str()?.into_any());
+    }
+    Err(pyo3::exceptions::PyTypeError::new_err(
+        "Unsupported DAG value",
+    ))
+}
+
 pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
     let py = scan.py();
     let json = py.import("json")?;
+    let options = PyDict::new(py);
+    options.set_item("default", wrap_pyfunction!(serialize_reference, py)?)?;
     let sorted = PyDict::new(py);
     sorted.set_item("sort_keys", true)?;
     let mut snapshots = Vec::new();
@@ -258,7 +272,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         payload.set_item("__version", 3)?;
         payload.set_item("dag", &data)?;
         data.update(fields(&dag, &["fileloc", "bundle_name"])?.as_mapping())?;
-        let encoded = match json.call_method1("dumps", (&payload,)) {
+        let encoded = match json.call_method("dumps", (&payload,), Some(&options)) {
             Ok(value) => value.extract::<String>()?,
             Err(err) if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => return Ok(None),
             Err(err) => return Err(err),

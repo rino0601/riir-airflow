@@ -428,3 +428,60 @@ assert schedule.localize_partition_datetime(triggered).utcoffset() == timedelta(
         check=True,
         timeout=30,
     )
+
+
+@pytest.mark.parametrize(
+    "fail_cleanup,fail_run,state",
+    [(False, True, "success"), (True, False, "success"), (True, True, "failed")],
+)
+def test_lifecycle_worker(
+    tmp_path, compat_runtime, migrated_db_factory, fail_cleanup, fail_run, state
+):
+    from .test_native_api_activation import _install_task_provider
+
+    python, _, env = compat_runtime
+    env = dict(env, AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__EXECUTOR="LocalExecutor")
+    database = migrated_db_factory.prepare(tmp_path, env)
+    _install_task_provider(tmp_path)
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    probe = tmp_path / "lifecycle.py"
+    probe.write_text(f"""
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+from airflow.sdk import DAG, setup, teardown
+
+with DAG("lifecycle", schedule=None) as dag:
+    @setup
+    def prepare():
+        return 42
+
+    @teardown(on_failure_fail_dagrun={fail_run})
+    def cleanup(value):
+        if {fail_cleanup}:
+            raise RuntimeError("cleanup failed")
+        return value + 1
+
+    cleanup(prepare())
+
+if __name__ == "__main__":
+    assert dag.test(use_executor=True).state == "{state}"
+""")
+    (dags / probe.name).write_bytes(probe.read_bytes())
+    with subprocess.Popen([python, probe], cwd=tmp_path, env=env) as parent:
+        assert parent.wait(timeout=60) == 0
+    with closing(sqlite3.connect(database)) as db:
+        cleanup, prepare = db.execute("""
+            SELECT t.task_id, t.state, r.state, x.value, t.pid
+            FROM task_instance t JOIN dag_run r USING(dag_id, run_id)
+            LEFT JOIN xcom_v2 x ON x.task_instance_id=t.id AND x.key='return_value'
+            ORDER BY t.task_id
+        """).fetchall()
+        assert prepare[:4] == ("prepare", "success", state, 42)
+        assert cleanup[:4] == (
+            "cleanup",
+            "failed" if fail_cleanup else "success",
+            state,
+            None if fail_cleanup else 43,
+        )
+        assert all(row[4] and row[4] != parent.pid for row in (prepare, cleanup))

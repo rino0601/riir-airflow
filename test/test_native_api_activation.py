@@ -1811,6 +1811,42 @@ from airflow.sdk import BaseOperator
 from airflow.sdk.bases import operator
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 assert BaseOperator is operator.BaseOperator
+from airflow.sdk import ResumableJobMixin
+
+class ExternalJob(ResumableJobMixin, BaseOperator):
+    def submit_job(self, context):
+        context["submitted"].append("remote-1")
+        return context["submitted"][-1]
+
+    def get_job_status(self, external_id, context):
+        return context["status"]
+
+    def is_job_active(self, status):
+        return status == "active"
+
+    def is_job_succeeded(self, status):
+        return status == "done"
+
+    def poll_until_complete(self, external_id, context):
+        return "polling"
+
+    def get_job_result(self, external_id, context):
+        return external_id
+
+class JobStore(dict):
+    set = dict.__setitem__
+
+job = ExternalJob(task_id="external")
+state = JobStore()
+ctx = dict(task_state_store=state, submitted=[])
+assert job.execute_resumable(ctx) == "remote-1"
+assert state == {"remote_job_id": "remote-1"}
+ctx["status"] = "active"
+assert job.execute_resumable(ctx) == "polling"
+ctx["status"] = "done"
+assert job.execute_resumable(ctx) == "remote-1"
+assert ctx["submitted"] == ["remote-1"]
+
 
 class RenderTask(BaseOperator):
     template_fields = ("message",)

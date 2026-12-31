@@ -29,6 +29,7 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
     let module = match name {
         "BaseHook" => py.import(bases::hook::MODULE_PATH)?,
         "BaseNotifier" => py.import(bases::notifier::MODULE_PATH)?,
+        "ResumableJobMixin" => py.import(bases::resumablejobmixin::MODULE_PATH)?,
         "SkipMixin" => py.import(bases::skipmixin::MODULE_PATH)?,
         "BaseBranchOperator" | "BranchMixIn" => py.import(bases::branch::MODULE_PATH)?,
         "Connection" => py.import(definitions::connection::MODULE_PATH)?,

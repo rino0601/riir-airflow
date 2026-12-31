@@ -2057,6 +2057,29 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
         )
         db.commit()
         for body, state in [
+            (
+                """from airflow.sdk import BaseHook, BaseNotifier, BranchMixIn, SkipMixin
+        from airflow.sdk.lineage import HookLineageCollector
+        assert issubclass(BranchMixIn, SkipMixin)
+        assert BaseHook(logger_name="probe").log.name == "airflow.task.hooks.probe"
+        HookLineageCollector().log.info("collecting")
+        class Report(BaseNotifier):
+            def notify(self, context):
+                self.log.info("reporting")
+                context["pid"] = os.getpid()
+        context = {}
+        Report()(context)
+        return context["pid"]""",
+                "success",
+            ),
+            (
+                """from airflow.sdk import BaseNotifier
+        class Broken(BaseNotifier):
+            def notify(self, context):
+                raise ValueError("delivery failed")
+        Broken()({})""",
+                "failed",
+            ),
             ("return os.getpid()", "success"),
             (
                 """from airflow.sdk import Variable

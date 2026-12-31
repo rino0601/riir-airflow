@@ -213,9 +213,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
     let namespace = PyDict::new(py);
     let templater = crate::compat::templater::class(py)?;
-    let logging_mixin = py
-        .import("airflow.sdk.definitions._internal.logging_mixin")?
-        .getattr("LoggingMixin")?;
+    let logging_mixin = crate::compat::logging::sdk_base(py)?;
     let sequence = py.import("collections.abc")?.getattr("Sequence")?;
     let generic_alias = py.import("types")?.getattr("GenericAlias")?;
 

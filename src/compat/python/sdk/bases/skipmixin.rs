@@ -205,9 +205,7 @@ fn skip_all_except(
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    let logging_mixin = py
-        .import("airflow.sdk.definitions._internal.logging_mixin")?
-        .getattr("LoggingMixin")?;
+    let logging_mixin = crate::compat::logging::sdk_base(py)?;
     let namespace = PyDict::new(py);
     namespace.set_item("__module__", MODULE_PATH)?;
     namespace.set_item("__doc__", "A Mixin to skip Tasks Instances.")?;

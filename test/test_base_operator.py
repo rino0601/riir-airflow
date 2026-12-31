@@ -50,6 +50,7 @@ def test_operator_resources(tmp_path, compat_runtime):
             "-c",
             """
 from copy import deepcopy
+import pickle
 from riir_airflow._bootstrap import activate
 
 activate()
@@ -68,6 +69,7 @@ assert request.to_dict() == {
     "gpus": {"name": "GPU", "units_str": "gpu(s)", "qty": 0},
 }
 assert deepcopy(request) == request
+assert pickle.loads(pickle.dumps(request)) == request
 task.resources = request
 assert task.resources is request
 try:

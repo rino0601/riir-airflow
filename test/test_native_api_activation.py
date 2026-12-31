@@ -1657,7 +1657,9 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert timestamp == "2026-01-01T00:00:00+00:00"
         return {"answer": ti.xcom_pull(task_ids="run") + 1}
 
-    run() >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
+    from datetime import timedelta
+    producer = run.override(max_retry_delay=timedelta(seconds=2.5))()
+    producer >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
 """,
         )
         probe.write_text(pipeline)
@@ -1672,6 +1674,13 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             ("message", '"hello"'),
             ("return_value", '{"answer":43}'),
         ]
+
+        assert db.execute(
+            """SELECT json_extract(task.value, '$.__var.max_retry_delay')
+               FROM serialized_dag s, json_each(s.data, '$.dag.tasks') task
+               WHERE s.id=? AND task.value->>'$.__var.task_id'='run'""",
+            (stored()[1][3],),
+        ).fetchone() == (2.5,)
 
         def metadata(options):
             definition = source.read_text().replace(

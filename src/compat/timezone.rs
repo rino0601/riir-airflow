@@ -1,4 +1,5 @@
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 type Obj<'p> = Bound<'p, PyAny>;
 
@@ -58,7 +59,7 @@ pub(crate) fn _coerce_datetime<'p>(date: Obj<'p>) -> PyResult<Obj<'p>> {
     }
     let py = date.py();
     let aware = if date.getattr("tzinfo")?.is_none() {
-        let kwargs = pyo3::types::PyDict::new(py);
+        let kwargs = PyDict::new(py);
         kwargs.set_item("fold", 1)?;
         default_zone(py)?.call_method1(
             "convert",
@@ -68,4 +69,20 @@ pub(crate) fn _coerce_datetime<'p>(date: Obj<'p>) -> PyResult<Obj<'p>> {
         date
     };
     py.import("pendulum")?.call_method1("instance", (aware,))
+}
+
+pub(crate) fn datetime<'py>(py: Python<'py>, date: Option<&str>) -> PyResult<Obj<'py>> {
+    let Some(date) = date.filter(|date| !date.is_empty()) else {
+        return Ok(py.None().into_bound(py));
+    };
+    let module = py.import("datetime")?;
+    let value = module
+        .getattr("datetime")?
+        .call_method1("fromisoformat", (date,))?;
+    if !value.getattr("tzinfo")?.is_none() {
+        return Ok(value);
+    }
+    let args = PyDict::new(py);
+    args.set_item("tzinfo", module.getattr("timezone")?.getattr("utc")?)?;
+    value.call_method("replace", (), Some(&args))
 }

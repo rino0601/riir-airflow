@@ -1,3 +1,4 @@
+use super::timezone::datetime;
 use crate::{
     executor::error,
     scheduler::{Dates, Run, Schedule, Task},
@@ -82,22 +83,6 @@ struct CacheEntry<'py> {
 
 fn uuid<'py>(py: Python<'py>, id: &str) -> PyResult<Object<'py>> {
     py.import("uuid")?.call_method1("UUID", (id,))
-}
-
-fn datetime<'py>(py: Python<'py>, date: Option<&str>) -> PyResult<Object<'py>> {
-    let Some(date) = date.filter(|date| !date.is_empty()) else {
-        return Ok(py.None().into_bound(py));
-    };
-    let module = py.import("datetime")?;
-    let value = module
-        .getattr("datetime")?
-        .call_method1("fromisoformat", (date,))?;
-    if !value.getattr("tzinfo")?.is_none() {
-        return Ok(value);
-    }
-    let args = PyDict::new(py);
-    args.set_item("tzinfo", module.getattr("timezone")?.getattr("utc")?)?;
-    value.call_method("replace", (), Some(&args))
 }
 
 fn sql_date(obj: &Object<'_>, field: &str) -> PyResult<Option<String>> {

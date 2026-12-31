@@ -1,7 +1,7 @@
 use super::timetables::interval::delta_type;
 use crate::compat::definition_context as scope;
 use crate::compat::python::sdk::definitions::taskgroup as groups;
-use crate::compat::timezone::{register_default, utc_date};
+use crate::compat::timezone::{datetime, register_default, utc_date};
 use crate::dag_test::{self, Backoff, Input, Runtime, Task};
 use pyo3::exceptions::{
     PyAttributeError, PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError,
@@ -1475,7 +1475,6 @@ fn run_view(py: Python<'_>, database: &str, run: i64) -> PyResult<Py<PyAny>> {
         .import("json")?
         .call_method1("loads", (dag_test::inline_run(database, run)?,))?
         .cast_into::<PyDict>()?;
-    let date = attr(py, "riir_airflow._dag_test", "_datetime")?;
     for name in [
         "logical_date",
         "data_interval_start",
@@ -1485,7 +1484,8 @@ fn run_view(py: Python<'_>, database: &str, run: i64) -> PyResult<Py<PyAny>> {
         "run_after",
         "partition_date",
     ] {
-        fields.set_item(name, date.call1((fields.as_any().get_item(name)?,))?)?;
+        let value = fields.as_any().get_item(name)?;
+        fields.set_item(name, datetime(py, value.extract()?)?)?;
     }
     Ok(attr(py, "types", "SimpleNamespace")?
         .call((), Some(&fields))?
@@ -1814,9 +1814,7 @@ impl Runtime for TestRuntime<'_, '_> {
             .import("airflow.sdk.bases.operator")?
             .getattr("MAX_RETRY_DELAY")?
             .extract::<f64>()?;
-        let date = py
-            .import("riir_airflow._dag_test")?
-            .call_method1("_datetime", (logical,))?;
+        let date = datetime(py, logical.as_deref())?;
 
         let max = task.getattr("max_retry_delay")?;
         Ok(Backoff {
@@ -1987,7 +1985,7 @@ pub(crate) fn _create_manual_run(
     };
     let logical = if logical.is_none() {
         None
-    } else if logical.is(&attr(py, "airflow.sdk.types", "NOTSET")?) {
+    } else if logical.is(&attr(py, "airflow.sdk.definitions.param", "NOTSET")?) {
         Some(stamp(&now)?)
     } else {
         Some(stamp(&utc_date(logical, &default)?)?)

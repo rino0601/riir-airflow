@@ -47,12 +47,49 @@ fn policies(dag: &Obj<'_>) -> PyResult<()> {
 struct BundleResults<'py> {
     name: String,
     root: PathBuf,
-    check: Obj<'py>,
     team: Option<String>,
     dags: Bound<'py, PyDict>,
     sources: Bound<'py, PyDict>,
     warnings: Bound<'py, PyDict>,
     cycles: Bound<'py, PyDict>,
+}
+
+fn check_bundle_dag<'py>(dag: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = dag.py();
+    let warnings = py.import("warnings")?;
+    let category = py
+        .import("airflow.sdk.exceptions")?
+        .getattr("TaskGroupCycleDeprecationWarning")?;
+    let options = PyDict::new(py);
+    options.set_item("record", true)?;
+    let capture = warnings.call_method("catch_warnings", (), Some(&options))?;
+    let records = super::python::sdk::importers::within(&capture, |records| {
+        warnings.call_method1("simplefilter", ("always", &category))?;
+        dag.call_method0("check_cycle")?;
+        Ok(records)
+    })?;
+    let mut cycle = py.None().into_bound(py);
+    for record in records.try_iter()? {
+        let record = record?;
+        let message = record.getattr("message")?;
+        let kind = record.getattr("category")?;
+        if kind.cast::<pyo3::types::PyType>()?.is_subclass(&category)? {
+            cycle = message.str()?.into_any();
+        }
+        options.clear();
+        options.set_item("source", record.getattr("source")?)?;
+        warnings.call_method(
+            "warn_explicit",
+            (
+                message,
+                kind,
+                record.getattr("filename")?,
+                record.getattr("lineno")?,
+            ),
+            Some(&options),
+        )?;
+    }
+    Ok(cycle)
 }
 
 fn validate<'py>(
@@ -110,7 +147,7 @@ fn validate<'py>(
             }
         }
     }
-    let cycle = if let Some(out) = output {
+    let cycle = if output.is_some() {
         if let Some(pool) = team.and_then(crate::local_dags::team_pool) {
             for task in dag.getattr("tasks")?.try_iter()? {
                 let task = task?;
@@ -119,7 +156,7 @@ fn validate<'py>(
                 }
             }
         }
-        out.check.call1((dag,))?
+        check_bundle_dag(dag)?
     } else {
         dag.call_method0("check_cycle")?;
         py.None().into_bound(py)
@@ -252,7 +289,6 @@ pub(super) fn collect(py: Python<'_>) -> PyResult<LocalDags> {
 pub(crate) fn _prepare_local_bundle<'py>(
     py: Python<'py>,
     database: &str,
-    check: Obj<'py>,
     target: &str,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     use crate::dag_test::{LOCAL_BUNDLE, default_local_bundle, sync_local_bundle};
@@ -273,7 +309,7 @@ pub(crate) fn _prepare_local_bundle<'py>(
     if !paths.contains(&root)? {
         paths.call_method1("append", (&root,))?;
     }
-    let scan = _collect_bundle(py, LOCAL_BUNDLE.to_owned(), root, check, None, target)?;
+    let scan = _collect_bundle(py, LOCAL_BUNDLE.to_owned(), root, None, target)?;
     if !scan.contains("parsed")? {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
             "No configured bundle contains {target}"
@@ -312,14 +348,12 @@ pub(crate) fn _collect_bundle<'py>(
     py: Python<'py>,
     name: String,
     root: PathBuf,
-    check: Obj<'py>,
     team: Option<String>,
     target: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = BundleResults {
         name,
         root,
-        check,
         team,
         dags: PyDict::new(py),
         sources: PyDict::new(py),
@@ -420,9 +454,6 @@ pub(super) fn worker_dag<'py>(
     let out = BundleResults {
         name,
         root,
-        check: py
-            .import("riir_airflow._dag_test")?
-            .getattr("_check_bundle_dag")?,
         team: None,
         dags: PyDict::new(py),
         sources: PyDict::new(py),

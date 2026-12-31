@@ -4,7 +4,6 @@ import json
 import os
 import re
 import sys
-import warnings
 from contextlib import ExitStack
 from datetime import datetime
 from datetime import timezone as dt_timezone
@@ -13,39 +12,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from airflow.configuration import conf
-from airflow.sdk.exceptions import TaskGroupCycleDeprecationWarning
-from airflow.sdk.types import NOTSET
+from airflow.sdk.definitions.param import NOTSET
 
 from riir_airflow import _lowlevel
 
 
-def _datetime(value: str | None):
-    if not value:
-        return None
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=dt_timezone.utc)
-
-
 def _database_path() -> Path:
     return _lowlevel._sqlite_path(conf.get("database", "sql_alchemy_conn"), "DAG.test")
-
-
-def _check_bundle_dag(dag):
-    with warnings.catch_warnings(record=True) as captured:
-        warnings.simplefilter("always", TaskGroupCycleDeprecationWarning)
-        dag.check_cycle()
-    cycle = None
-    for warning in captured:
-        if issubclass(warning.category, TaskGroupCycleDeprecationWarning):
-            cycle = str(warning.message)
-        warnings.warn_explicit(
-            warning.message,
-            warning.category,
-            warning.filename,
-            warning.lineno,
-            source=warning.source,
-        )
-    return cycle
 
 
 def _sync_bundle(name, version, scan):
@@ -95,9 +68,7 @@ def _sync_configured_bundle(dag, session):
             if conf.getboolean("core", "multi_team")
             else None
         )
-        scan = _lowlevel._collect_bundle(
-            bundle.name, bundle.path, _check_bundle_dag, team, dag.dag_id
-        )
+        scan = _lowlevel._collect_bundle(bundle.name, bundle.path, team, dag.dag_id)
         if dag.dag_id in scan["dags"]:
             _sync_bundle(bundle.name, bundle.version, scan)
             break
@@ -250,9 +221,7 @@ def _run_test(
                 )
             )
         dag.validate()
-        local_scan = _lowlevel._prepare_local_bundle(
-            str(database), _check_bundle_dag, dag.dag_id
-        )
+        local_scan = _lowlevel._prepare_local_bundle(str(database), dag.dag_id)
         separate = bool(
             use_executor
             and "airflow.settings" not in sys.modules

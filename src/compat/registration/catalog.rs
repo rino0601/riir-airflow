@@ -33,10 +33,10 @@ macro_rules! catalog {
         $add!(context::module, "airflow.sdk.definitions.context" => &[], &[]);
         $add!(execution_context::module, "airflow.sdk.execution_time.context" => &[], &[]);
         $add!(hooks::module, "airflow.hooks.base" => &[], &["airflow.utils.deprecation_tools"]);
-        $add!(hook::module, "airflow.sdk.bases.hook" => &[], &["airflow.sdk.definitions._internal.logging_mixin"]);
+        $add!(hook::module, "airflow.sdk.bases.hook" => &[], &[]);
         $add!(notifier::module, "airflow.sdk.bases.notifier" =>
             &[],
-            &["airflow.sdk.definitions._internal.logging_mixin"]);
+            &[]);
         $add!(operatorlink::module, "airflow.sdk.bases.operatorlink" => &[], &[]);
         $add!(state::module, "airflow.utils.state" => &[], &[]);
         $add!(timetable::module, "airflow.sdk.bases.timetable" => &[], &[]);
@@ -94,7 +94,7 @@ macro_rules! catalog {
         $add!(sensor::module, "airflow.sdk.bases.sensor" => &["airflow.sdk.bases.operator"], &[]);
         $add!(skipmixin::module, "airflow.sdk.bases.skipmixin" =>
             &[],
-            &["airflow.sdk.definitions._internal.logging_mixin"]);
+            &[]);
         // TriggerRule comes from the native SDK root only in standalone mode.
         $add!(sdk_exceptions::module, "airflow.sdk.exceptions" =>
             if $standalone { &["airflow.sdk"] } else { &[] },
@@ -103,7 +103,7 @@ macro_rules! catalog {
         $add!(io_path::module, "airflow.sdk.io.path" => &[], &["airflow.sdk.io.store"]);
         $add!(lineage::module, "airflow.sdk.lineage" =>
             &[],
-            &["airflow.sdk.definitions._internal.logging_mixin"]);
+            &[]);
         $add!(lineage::legacy_module, "airflow.lineage" => &[], &["airflow.utils.deprecation_tools"]);
         // Share SDK sentinels and mixins with all consumers through Param initialization.
         $add!(param::module, "airflow.sdk.definitions.param" =>

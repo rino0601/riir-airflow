@@ -638,9 +638,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         true,
     )?;
 
-    let logging_mixin = py
-        .import("airflow.sdk.definitions._internal.logging_mixin")?
-        .getattr("LoggingMixin")?;
+    let logging_mixin = crate::compat::logging::sdk_base(py)?;
     register_collectors(module, &logging_mixin)?;
     let class = "HookLineageReader";
     let reader = namespace(py, "Read lineage from the shared hook collector.")?;

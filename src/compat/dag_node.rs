@@ -39,34 +39,13 @@ pub(super) fn bind(m: &Bound<'_, PyModule>, ns: &Bound<'_, PyDict>) -> PyResult<
     }
     for (name, f) in [
         ("dag_id", wrap_pyfunction!(dag_id, m)?),
-        ("log", wrap_pyfunction!(log, m)?),
+        ("log", wrap_pyfunction!(super::logging::log, m)?),
         ("upstream_list", wrap_pyfunction!(upstream_list, m)?),
         ("downstream_list", wrap_pyfunction!(downstream_list, m)?),
     ] {
         ns.set_item(name, property.call1((f,))?)?;
     }
     Ok(())
-}
-
-#[pyfunction]
-fn log(s: Obj<'_>) -> PyResult<Obj<'_>> {
-    let py = s.py();
-    let getattr = py.import("builtins")?.getattr("getattr")?;
-    let configured = getattr.call1((&s, "_logger_name", py.None()))?;
-    let prefix = getattr.call1((&s, "_log_config_logger_name", py.None()))?;
-    let mut name = if configured.is_none() {
-        s.get_type().fully_qualified_name()?.extract::<String>()?
-    } else {
-        configured.extract::<String>()?
-    };
-    if prefix.is_truthy()? {
-        name = if name.is_empty() {
-            prefix.extract()?
-        } else {
-            format!("{prefix}.{name}")
-        };
-    }
-    py.import("logging")?.call_method1("getLogger", (name,))
 }
 
 #[pyfunction]

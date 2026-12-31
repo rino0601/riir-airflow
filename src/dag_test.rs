@@ -414,17 +414,22 @@ pub(crate) fn queue_inline_task(
     Ok(())
 }
 
-fn workload(db: &Connection, id: &str) -> rusqlite::Result<(String, String, String)> {
+type Workload = (String, String, String);
+
+fn workload(db: &Connection, id: &str) -> rusqlite::Result<Option<Workload>> {
     db.query_row(
         "SELECT json_object('id',t.id,'task_id',t.task_id,'dag_id',t.dag_id,'run_id',t.run_id,
            'try_number',t.try_number,'dag_version_id',t.dag_version_id,'queue',t.queue,
            'pool_slots',t.pool_slots,'priority_weight',coalesce(t.priority_weight,0),
            'map_index',t.region_index,'region_id',CASE WHEN t.region_index>=0 THEN t.region_id END,
            'region_index',CASE WHEN t.region_index>=0 THEN t.region_index END,
-           'context_carrier',json(t.context_carrier)),d.relative_fileloc,d.bundle_name
-         FROM task_instance t JOIN dag d USING(dag_id) WHERE t.id=? AND t.state='queued'",
+           'context_carrier',json(t.context_carrier)),d.relative_fileloc,d.bundle_name,t.state
+         FROM task_instance t JOIN dag d USING(dag_id) WHERE t.id=? AND t.state IN ('queued','skipped')",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| match r.get::<_, String>(3)?.as_str() {
+            "skipped" => Ok(None),
+            _ => Ok(Some((r.get(0)?, r.get(1)?, r.get(2)?))),
+        },
     )
 }
 
@@ -437,7 +442,7 @@ fn finish_worker(db: &Connection, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) fn local_workload(database: &str, id: &str) -> Result<(String, String, String), Error> {
+pub(crate) fn local_workload(database: &str, id: &str) -> Result<Option<Workload>, Error> {
     Ok(workload(&open_database(database)?, id)?)
 }
 
@@ -548,7 +553,9 @@ pub(crate) fn run_tasks<R: Runtime>(
         }
         tx.commit().map_err(Error::Sql)?;
         for id in ready {
-            let (payload, path, bundle) = workload(&db, id).map_err(Error::Sql)?;
+            let Some((payload, path, bundle)) = workload(&db, id).map_err(Error::Sql)? else {
+                continue;
+            };
             runtime.dispatch(payload, path, bundle)?;
             if external {
                 pending.insert(id.clone());
@@ -654,6 +661,7 @@ impl ManualRun {
 
 pub(crate) enum InlineOutcome {
     Success(Vec<(String, String)>),
+    SkipDownstream(Vec<(String, Option<i64>)>),
     Failed,
     Skipped,
 }
@@ -681,12 +689,15 @@ pub(crate) fn run_inline<E: From<Error>>(
     if db.execute("UPDATE task_instance SET state='running',start_date=strftime('%Y-%m-%d %H:%M:%f','now'),
         updated_at=CURRENT_TIMESTAMP,pid=? WHERE id=? AND working_set AND state='queued'",
         params![std::process::id(),id]).map_err(Error::Sql)? != 1 {
+        if db.query_row("SELECT EXISTS(SELECT 1 FROM task_instance WHERE id=? AND working_set AND state='skipped')", [id], |r| r.get::<_, bool>(0)).map_err(Error::Sql)? {
+            return Ok(());
+        }
         return Err(Error::Invalid("inactive inline task").into());
     }
     // User code must run outside the SQLite write transaction.
     let outcome = execute();
     let state = match &outcome {
-        Ok(InlineOutcome::Success(_)) => "success",
+        Ok(InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_)) => "success",
         Ok(InlineOutcome::Skipped) => "skipped",
         _ => "failed",
     };
@@ -697,6 +708,19 @@ pub(crate) fn run_inline<E: From<Error>>(
         duration=max(0,unixepoch('now','subsec')-unixepoch(start_date,'subsec')),updated_at=CURRENT_TIMESTAMP
         WHERE id=? AND working_set AND state='running'",params![state,id]).map_err(Error::Sql)? != 1 {
         return Err(Error::Invalid("inline attempt no longer running").into());
+    }
+    if let Ok(InlineOutcome::SkipDownstream(tasks)) = &outcome {
+        for (task, index) in tasks {
+            tx.execute(
+                "UPDATE task_instance SET state='skipped',start_date=CURRENT_TIMESTAMP,
+                end_date=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                WHERE (dag_id,run_id)=(SELECT dag_id,run_id FROM task_instance WHERE id=?1)
+                AND task_id=?2 AND (?3 IS NULL OR region_index=?3) AND working_set
+                AND (state IS NULL OR state IN ('queued','up_for_retry'))",
+                params![id, task, index],
+            )
+            .map_err(Error::Sql)?;
+        }
     }
     if let Ok(InlineOutcome::Success(values)) = &outcome {
         for (key, value) in values {

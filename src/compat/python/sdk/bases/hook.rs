@@ -128,9 +128,7 @@ fn get_ui_field_behaviour<'py>(cls: &Bound<'py, PyAny>) -> Bound<'py, PyDict> {
 #[pyfunction]
 fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    let logging_mixin = py
-        .import("airflow.sdk.definitions._internal.logging_mixin")?
-        .getattr("LoggingMixin")?;
+    let logging_mixin = crate::compat::logging::sdk_base(py)?;
     module.add(
         "log",
         py.import("logging")?

@@ -33,12 +33,18 @@ def test_schedule_validation(compat_runtime, interval):
                 assert table.delta == delta
                 table.validate()
             for expression in (
+                "0 22-2 * * *", "0 22-2/2 * nov-feb fri-mon", "0 0 25-L * *",
                 "0 20 * * mon-fri", "0 20 * * * 55", "0 20 * * * 55 2030",
                 "0/15 * * * L5", "0 0 * * * 0 2020/5", "R(10-20) * * * *",
             ):
-                CronTriggerTimetable(expression, "UTC").validate()
+                for cls in (CronTriggerTimetable, CronDataIntervalTimetable):
+                    schedule = cls(expression, "UTC")
+                    schedule.validate()
+                    assert schedule.expression == expression
             for table in (
                 CronDataIntervalTimetable("61 * * * *", "UTC"),
+                CronTriggerTimetable("0 24-2 * * *", "UTC"),
+                CronDataIntervalTimetable("0 22-2/0 * * *", "UTC"),
                 CronTriggerTimetable("bad cron", "UTC"),
                 CronTriggerTimetable("0 0 * * * 0 2100", "UTC"),
                 CronTriggerTimetable("0 0 * * 5L", "UTC"),

@@ -10,6 +10,22 @@ pub fn expand(expression: &str) -> &str {
     }
 }
 
+fn endpoint(index: usize, token: &str) -> Option<u16> {
+    if let Ok(n) = token.parse() {
+        return Some(if index == 4 && n == 7 { 0 } else { n });
+    }
+    let names = match index {
+        2 if token.eq_ignore_ascii_case("L") => return Some(31),
+        3 => "jan feb mar apr may jun jul aug sep oct nov dec",
+        4 => "sun mon tue wed thu fri sat",
+        _ => return None,
+    };
+    names
+        .split_whitespace()
+        .position(|name| token.eq_ignore_ascii_case(name))
+        .map(|i| i as u16 + u16::from(index == 3))
+}
+
 // Convert Airflow's start/step shorthand to the bounded range croner expects.
 fn component(index: usize, item: &str) -> Result<String, String> {
     const MAX: [u16; 7] = [59, 23, 31, 12, 6, 59, 2099];
@@ -47,6 +63,32 @@ fn component(index: usize, item: &str) -> Result<String, String> {
         if item.ends_with(['L', 'l']) {
             return Err("expected L before weekday number".into());
         }
+    }
+    if let Some((left, right)) = range.split_once('-')
+        && let (Some(start), Some(end)) = (endpoint(index, left), endpoint(index, right))
+    {
+        let min = [0, 0, 1, 1, 0, 0, 1970][index];
+        let max = MAX[index];
+        if start > max || end > max || start < min || end < min {
+            return Err("cron range out of bounds".into());
+        }
+        if start > end {
+            let stride = if item.contains('/') {
+                step.parse::<usize>()
+                    .ok()
+                    .filter(|v| *v > 0)
+                    .ok_or("invalid cron step")?
+            } else {
+                1
+            };
+            return Ok((start..=max)
+                .chain(min..=end)
+                .step_by(stride)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(","));
+        }
+        return Ok(format!("{start}-{end}{}", &item[range.len()..]));
     }
     if !step.is_empty() && range != "*" && !range.contains('-') {
         return Ok(format!("{range}-{}/{step}", MAX[index]));

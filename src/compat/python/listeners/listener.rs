@@ -4,13 +4,45 @@ use pyo3::types::PyModule;
 
 pub const MODULE_PATH: &str = "airflow.listeners.listener";
 
-const CORE_SPECS: [&str; 5] = [
-    "airflow._shared.listeners.spec.lifecycle",
-    "airflow.listeners.spec.dagrun",
-    "airflow._shared.listeners.spec.taskinstance",
-    "airflow.listeners.spec.asset",
-    "airflow.listeners.spec.importerrors",
-];
+fn core_specs(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
+    let specs = PyModule::new(py, MODULE_PATH)?;
+    let marker = py
+        .import("pluggy")?
+        .getattr("HookspecMarker")?
+        .call1(("airflow",))?;
+    let descriptor = py.import("builtins")?.getattr("staticmethod")?;
+    let dag = &[("dag_run", "DagRun"), ("msg", "str")][..];
+    let task = [
+        ("previous_state", "TaskInstanceState | None"),
+        ("task_instance", "RuntimeTaskInstance | TaskInstance"),
+        ("error", "None | str | BaseException"),
+    ];
+    let import_error = &[("filename", ""), ("stacktrace", "")][..];
+    for (name, args) in [
+        ("on_starting", &[("component", "")][..]),
+        ("before_stopping", &[("component", "")]),
+        ("on_dag_run_running", dag),
+        ("on_dag_run_success", dag),
+        ("on_dag_run_failed", dag),
+        ("on_task_instance_running", &task[..2]),
+        ("on_task_instance_success", &task[..2]),
+        ("on_task_instance_failed", &task),
+        ("on_task_instance_skipped", &task[..2]),
+        ("on_asset_created", &[("asset", "SerializedAsset")]),
+        (
+            "on_asset_alias_created",
+            &[("asset_alias", "SerializedAssetAlias")],
+        ),
+        ("on_asset_changed", &[("asset", "SerializedAsset")]),
+        ("on_asset_event_emitted", &[("asset_event", "AssetEvent")]),
+        ("on_new_dag_import_error", import_error),
+        ("on_existing_dag_import_error", import_error),
+    ] {
+        let spec = crate::compat::hookspec::callable(py, MODULE_PATH, name, args, "None")?;
+        specs.add(name, marker.call1((descriptor.call1((spec,))?,))?)?;
+    }
+    Ok(specs)
+}
 
 /// Manage listener registration and expose the Pluggy hook relay.
 #[pyclass(module = "airflow.listeners.listener", subclass, dict)]
@@ -87,9 +119,7 @@ impl ListenerManager {
 fn get_listener_manager<'py>(module: &Bound<'py, PyModule>) -> PyResult<Bound<'py, PyAny>> {
     let py = module.py();
     let manager = module.getattr("ListenerManager")?.call0()?;
-    for spec in CORE_SPECS {
-        manager.call_method1("add_hookspecs", (py.import(spec)?,))?;
-    }
+    manager.call_method1("add_hookspecs", (core_specs(py)?,))?;
     py.import("airflow.plugins_manager")?
         .call_method1("integrate_listener_plugins", (&manager,))?;
     Ok(manager)

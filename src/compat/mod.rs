@@ -8,6 +8,7 @@ mod dag_node;
 mod dag_snapshot;
 pub(crate) mod datamodels;
 mod definition_context;
+mod hookspec;
 pub(crate) mod local_dags;
 mod logging;
 mod mapped_xcom;

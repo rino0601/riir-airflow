@@ -72,3 +72,44 @@ def test_task_decorator(tmp_path, migrated_db_factory, mode):
             "configured": "skipped",
             "dynamic": "skipped",
         }
+
+
+def test_task_source_without_airflow(tmp_path, compat_runtime):
+    python, _, env = compat_runtime
+    probe = tmp_path / "source.py"
+    probe.write_text(
+        r"""
+from riir_airflow import _bootstrap
+
+_bootstrap.activate()
+from airflow.sdk import task
+from airflow.sdk.bases.decorator import DecoratedOperator, task_decorator_factory
+
+
+class Example(DecoratedOperator):
+    custom_operator_name = "@external"
+
+
+def keep(fn):
+    return fn
+
+
+def external():
+    return task_decorator_factory(decorated_operator_class=Example)
+
+
+@task.run_if(lambda context: True)
+@keep
+@(
+    external(
+    )
+)
+def example():
+    return "@external"
+
+
+op = example().operator
+assert op.get_python_source() == '@keep\ndef example():\n    return "@external"\n'
+"""
+    )
+    subprocess.run([python, "-I", probe], env=env, check=True, timeout=30)

@@ -37,3 +37,37 @@ pub(crate) fn file_path(url: &str) -> Option<PathBuf> {
     }
     Some(PathBuf::from(database.as_ref()))
 }
+
+pub(crate) struct Defaults {
+    pub slots: i64,
+    pub filename: String,
+    pub elasticsearch_id: String,
+    pub legacy_logs: bool,
+}
+
+impl Defaults {
+    pub fn initialize_empty(&self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        if tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? {
+            return Ok(());
+        }
+        tx.execute_batch(include_str!("airflow-3.4.0.sql"))?;
+        tx.execute(
+            "INSERT INTO slot_pool(pool, slots, description, include_deferred)
+             VALUES ('default_pool', ?1, 'Default pool', 0)",
+            [self.slots],
+        )?;
+        let insert = "INSERT INTO log_template(filename, elasticsearch_id, created_at)
+                      VALUES (?1, ?2, strftime('%Y-%m-%d %H:%M:%f000','now'))";
+        if self.legacy_logs {
+            tx.execute(
+                insert,
+                [
+                    "{{ ti.dag_id }}/{{ ti.task_id }}/{{ ts }}/{{ try_number }}.log",
+                    "{dag_id}-{task_id}-{logical_date}-{try_number}",
+                ],
+            )?;
+        }
+        tx.execute(insert, [&self.filename, &self.elasticsearch_id])?;
+        Ok(())
+    }
+}

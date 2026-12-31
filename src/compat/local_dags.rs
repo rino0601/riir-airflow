@@ -279,17 +279,30 @@ pub(crate) fn _prepare_local_bundle<'py>(
             "No configured bundle contains {target}"
         )));
     }
+    let filename = ("logging", "log_filename_template");
+    let log_id = ("elasticsearch", "log_id_template");
+    let template = conf.call_method1("get", filename)?;
+    let elasticsearch = conf.call_method1("get", log_id)?;
+    let defaults = crate::sqlite::Defaults {
+        slots: conf
+            .call_method1("getint", ("core", "default_pool_task_slot_count"))?
+            .extract()?,
+        legacy_logs: template.eq(conf.call_method1("get_default_value", filename)?)?
+            && elasticsearch.eq(conf.call_method1("get_default_value", log_id)?)?,
+        filename: template.extract()?,
+        elasticsearch_id: elasticsearch.extract()?,
+    };
     if let Some(snapshots) = super::dag_snapshot::prepare(&scan, &conf)? {
         let files = crate::local_dags::SyncFiles {
             parsed: scan.as_any().get_item("parsed")?.extract()?,
             errors: scan.as_any().get_item("errors")?.extract()?,
         };
-        sync_local_bundle(database, &snapshots, &files)?;
+        sync_local_bundle(database, &defaults, &snapshots, &files)?;
         if let Some(snapshot) = snapshots.iter().find(|s| s.id == target) {
             scan.set_item("stored", &snapshot.hash)?;
         }
     } else {
-        sync_local_bundle(database, &[], &Default::default())?;
+        sync_local_bundle(database, &defaults, &[], &Default::default())?;
     }
     Ok(Some(scan))
 }

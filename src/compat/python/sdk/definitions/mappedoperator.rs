@@ -17,6 +17,26 @@ fn xcom(py: Python<'_>) -> PyResult<Obj<'_>> {
     sym(py, "airflow.sdk.definitions.xcom_arg", "XComArg")
 }
 
+pub(super) fn is_expand_input(value: &Obj<'_>) -> PyResult<bool> {
+    // Unmapped DAGs do not load the optional SDK mapping implementation.
+    let modules = value.py().import("sys")?.getattr("modules")?;
+    let Some(input) = modules.cast::<PyDict>()?.get_item(INPUT)? else {
+        return Ok(false);
+    };
+    for name in [
+        "MappedArgument",
+        "DictOfListsExpandInput",
+        "ListOfDictsExpandInput",
+    ] {
+        if let Some(class) = input.getattr_opt(name)?
+            && value.is_instance(&class)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 #[pyfunction]
 fn mapped_repr(s: Obj<'_>) -> PyResult<String> {
     Ok(format!(

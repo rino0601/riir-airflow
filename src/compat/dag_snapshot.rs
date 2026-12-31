@@ -167,6 +167,18 @@ fn serialize_reference(value: Obj<'_>) -> PyResult<Obj<'_>> {
     ))
 }
 
+fn timezone<'py>(obj: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let zone = obj.getattr("timezone")?;
+    if zone.is_instance(&obj.py().import("pendulum")?.getattr("FixedTimezone")?)? {
+        let offset = zone.getattr("offset")?;
+        if offset.eq(0)? {
+            return Ok(pyo3::types::PyString::new(obj.py(), "UTC").into_any());
+        }
+        return Ok(offset);
+    }
+    Ok(zone.str()?.into_any())
+}
+
 fn timetable<'py>(dag: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
     use super::python::sdk::definitions::timetables::{interval, trigger};
     let py = dag.py();
@@ -199,7 +211,7 @@ fn timetable<'py>(dag: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         }
         if cron {
             args.set_item("expression", tt.getattr("expression")?)?;
-            args.set_item("timezone", tt.getattr("timezone")?.str()?)?;
+            args.set_item("timezone", timezone(&tt)?)?;
             if trigger {
                 let value = tt.getattr("run_immediately")?;
                 args.set_item(
@@ -306,7 +318,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         if !display.eq(&key)? {
             data.set_item("dag_display_name", display)?;
         }
-        data.set_item("timezone", dag.getattr("timezone")?.str()?)?;
+        data.set_item("timezone", timezone(&dag)?)?;
         data.set_item("task_group", root)?;
         data.set_item(
             "tasks",

@@ -2620,6 +2620,7 @@ def test_configured_local_bundles(tmp_path, compat_runtime, migrated_db_factory,
         ]
 
 
+@pytest.mark.differential
 @pytest.mark.parametrize("interval", [False, True])
 def test_scheduled_bundle(tmp_path, compat_runtime, migrated_db_factory, interval):
     import os
@@ -2644,6 +2645,9 @@ dag = DAG("scheduled", schedule="@daily", **dates)
 with DAG("delta", schedule=timedelta(hours=2), **dates) as sibling:
     BaseOperator(task_id="first") >> BaseOperator(task_id="second")
 once = DAG("once", schedule="@once", **dates)
+fixed = DAG("fixed", schedule="@daily", catchup=True,
+            start_date=pendulum.datetime(2024, 1, 1, 10, tz=pendulum.fixed_timezone(19800)))
+random_tick = DAG("random_tick", schedule="R 0 * * *", **dates)
 """
         + source[source.index("if __name__") :].replace(
             "dag.test(**options)",
@@ -2677,7 +2681,20 @@ once = DAG("once", schedule="@once", **dates)
                 d.next_dagrun_data_interval_end FROM dag d JOIN serialized_dag s USING(dag_id)
                 JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
                 ORDER BY d.dag_id""").fetchall()
-            assert len(rows) == 3
+            assert len(rows) == 5
+            # The minute is random, but each tick must be in the local midnight hour.
+            for index, (data, *metadata) in enumerate(rows):
+                if json.loads(data)["dag"]["dag_id"] == "random_tick":
+                    start, end = metadata[-2:]
+                    assert start.startswith("2024-01-01 15:")
+                    if interval and native:
+                        assert end.startswith("2024-01-02 15:")
+                    elif interval:
+                        # Stock croniter can redraw the minute on the same day.
+                        assert end > start and end[11:14] == "15:"
+                    else:
+                        assert start == end
+                    rows[index] = (data, *metadata[:-4])
             runs = db.execute(
                 "SELECT logical_date,data_interval_start,data_interval_end FROM dag_run"
             ).fetchall()

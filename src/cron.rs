@@ -27,10 +27,10 @@ fn endpoint(index: usize, token: &str) -> Option<u16> {
 }
 
 // Convert Airflow's start/step shorthand to the bounded range croner expects.
-fn component(index: usize, item: &str) -> Result<String, String> {
+fn component(index: usize, item: &str, draw: bool) -> Result<String, String> {
     const MAX: [u16; 7] = [59, 23, 31, 12, 6, 59, 2099];
     let (range, step) = item.split_once('/').unwrap_or((item, ""));
-    // Validation needs the possible values, not a random draw.
+    // Validate the entire range. For execution choose one value or step origin.
     if range.eq_ignore_ascii_case("R") || range.starts_with("R(") || range.starts_with("r(") {
         let values = if range.len() == 1 {
             "*"
@@ -42,6 +42,30 @@ fn component(index: usize, item: &str) -> Result<String, String> {
             }
             bounds
         };
+        if draw {
+            let (low, high) = if let Some((low, high)) = values.split_once('-') {
+                (
+                    low.parse::<u16>().map_err(|_| "invalid lower bound")?,
+                    high.parse::<u16>().map_err(|_| "invalid upper bound")?,
+                )
+            } else {
+                ([0, 0, 1, 1, 0, 0, 1970][index], MAX[index])
+            };
+            if step.is_empty() {
+                return Ok(fastrand::u16(low..=high).to_string());
+            }
+            let stride = step
+                .parse::<u16>()
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or("invalid random step")?;
+            let start = fastrand::u16(low..=high.min(low.saturating_add(stride - 1)));
+            return Ok((start..=high)
+                .step_by(stride.into())
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join(","));
+        }
         return Ok(format!("{values}{}", &item[range.len()..]));
     }
     if index == 6
@@ -97,10 +121,14 @@ fn component(index: usize, item: &str) -> Result<String, String> {
 }
 
 pub fn validate(expression: &str) -> Result<(), String> {
-    compile(expression).map(|_| ())
+    normalize(expression, false).map(|_| ())
 }
 
 pub fn compile(expression: &str) -> Result<croner::Cron, String> {
+    normalize(expression, true)
+}
+
+fn normalize(expression: &str, draw: bool) -> Result<croner::Cron, String> {
     let fields: Vec<_> = expression.split_whitespace().collect();
     if matches!(fields.len(), 5..=7) {
         let day = fields[4];
@@ -112,7 +140,7 @@ pub fn compile(expression: &str) -> Result<croner::Cron, String> {
         for (index, field) in fields.iter().enumerate() {
             let items = field
                 .split(',')
-                .map(|item| component(index, item))
+                .map(|item| component(index, item, draw))
                 .collect::<Result<Vec<_>, _>>()?;
             normalized.push(items.join(","));
         }

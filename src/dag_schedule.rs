@@ -21,8 +21,13 @@ fn seconds(v: &Value) -> Result<Duration> {
     ))
 }
 
+enum Zone {
+    Named(Tz),
+    Fixed(chrono::FixedOffset),
+}
+
 enum Frequency {
-    Cron(Box<croner::Cron>, Tz),
+    Cron(Box<croner::Cron>, Zone),
     Delta(Duration),
     Simple,
 }
@@ -64,11 +69,16 @@ impl Schedule {
             ),
             "CronTriggerTimetable" | "CronDataIntervalTimetable" => {
                 let expression = args["expression"].as_str().ok_or(INVALID)?;
-                let zone = args["timezone"]
-                    .as_str()
-                    .ok_or(INVALID)?
-                    .parse()
-                    .map_err(|_| INVALID)?;
+                let zone = match &args["timezone"] {
+                    Value::String(name) => Zone::Named(name.parse().map_err(|_| INVALID)?),
+                    value => Zone::Fixed(
+                        value
+                            .as_i64()
+                            .and_then(|n| i32::try_from(n).ok())
+                            .and_then(chrono::FixedOffset::east_opt)
+                            .ok_or(INVALID)?,
+                    ),
+                };
                 let cron = crate::cron::compile(expression).map_err(Error::Unsupported)?;
                 let options = cronspeak::Options::new().time_format(cronspeak::TimeFormat::H24);
                 (
@@ -118,13 +128,23 @@ impl Schedule {
     fn boundary(&self, date: Date, forward: bool, inclusive: bool) -> Result<Date> {
         match &self.frequency {
             Frequency::Cron(cron, zone) => {
-                let local = date.with_timezone(zone);
-                let value = if forward {
-                    cron.find_next_occurrence(&local, inclusive)
-                } else {
-                    cron.find_previous_occurrence(&local, inclusive)
-                };
-                value.map(|d| d.to_utc()).map_err(|_| INVALID)
+                fn at<T: chrono::TimeZone>(
+                    cron: &croner::Cron,
+                    local: DateTime<T>,
+                    forward: bool,
+                    inclusive: bool,
+                ) -> Result<Date> {
+                    let value = if forward {
+                        cron.find_next_occurrence(&local, inclusive)
+                    } else {
+                        cron.find_previous_occurrence(&local, inclusive)
+                    };
+                    value.map(|d| d.to_utc()).map_err(|_| INVALID)
+                }
+                match zone {
+                    Zone::Named(tz) => at(cron, date.with_timezone(tz), forward, inclusive),
+                    Zone::Fixed(tz) => at(cron, date.with_timezone(tz), forward, inclusive),
+                }
             }
             Frequency::Delta(d) if !inclusive => date
                 .checked_add_signed(if forward { *d } else { -*d })

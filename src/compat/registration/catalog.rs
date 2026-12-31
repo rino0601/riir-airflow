@@ -55,7 +55,7 @@ macro_rules! catalog {
             &[]);
         $add!(core_timetable::module, "airflow.timetables.base" =>
             &[],
-            &["airflow.serialization.definitions.assets"]);
+            if $standalone { &[] } else { &["airflow.serialization.definitions.assets"] });
         $add!(wait_policy::module, "airflow.sdk.definitions.partition_mappers.wait_policy" => &[], &[]);
         $add!(window::module, "airflow.sdk.definitions.partition_mappers.window" => &[], &[]);
         $add!(partition_mapper::module, "airflow.sdk.definitions.partition_mappers.base" =>

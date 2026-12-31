@@ -64,6 +64,13 @@ pub(crate) fn airflow_module_replacements(
             // Provider distributions alone can contribute a namespace package.
             standalone = spec.is_none() || spec.getattr("loader")?.is_none();
             if standalone {
+                modules
+                    .get_item(core_timetable::MODULE_PATH)?
+                    .ok_or_else(|| PyImportError::new_err("Missing timetable module"))?
+                    .setattr(
+                        "_riir_exec_module",
+                        wrap_pyfunction!(core_timetable::standalone, py)?,
+                    )?;
                 let params = modules
                     .get_item(param::MODULE_PATH)?
                     .ok_or_else(|| PyImportError::new_err("Missing parameter module"))?;

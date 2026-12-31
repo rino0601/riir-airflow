@@ -1737,13 +1737,9 @@ _bootstrap.activate()
 assert importers is import_module("airflow.sdk.importers")
 assert importers.python_importer is import_module("airflow.sdk.importers.python_importer")
 assert importer_type is python_importer.PythonDagImporter is importers.PythonDagImporter
-for missing in ("airflow.sdk.bases.branch",):
-    try:
-        import_module(missing)
-    except ModuleNotFoundError as error:
-        assert error.name.startswith("airflow.sdk.definitions._internal")
-    else:
-        raise AssertionError(missing)
+from airflow.sdk import BaseBranchOperator, BranchMixIn, SkipMixin
+assert issubclass(BaseBranchOperator, BranchMixIn)
+assert issubclass(BranchMixIn, SkipMixin)
 for name in (
     "airflow._shared",
     "airflow.sdk._shared",
@@ -2133,6 +2129,35 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
         ).fetchone()
         assert encrypted and description == "probe"
         assert Fernet(key).decrypt(value.encode()) == b'{\n  "count": 3\n}'
+        code = script.replace(
+            "    run()",
+            """    from airflow.sdk import BaseBranchOperator
+
+    class Pick(BaseBranchOperator):
+        def choose_branch(self, context):
+            return "run"
+
+    @task
+    def excluded():
+        raise AssertionError("excluded task ran")
+
+    branch = Pick(task_id="pick")
+    branch >> run()
+    branch >> excluded()""",
+        )
+        probe.write_text(code)
+        (folder / probe.name).write_text(code)
+        subprocess.run([python, probe], env=env, cwd=tmp_path, check=True, timeout=60)
+        assert db.execute("""
+            SELECT t.task_id, t.state, x.value
+            FROM task_instance t JOIN dag_run r USING(dag_id, run_id)
+            LEFT JOIN xcom_v2 x ON x.task_instance_id=t.id AND x.key='skipmixin_key'
+            WHERE r.id=(SELECT max(id) FROM dag_run) ORDER BY t.task_id
+        """).fetchall() == [
+            ("excluded", "skipped", None),
+            ("pick", "success", '{"followed":["run"]}'),
+            ("run", "success", None),
+        ]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 

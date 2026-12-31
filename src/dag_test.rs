@@ -654,6 +654,7 @@ impl ManualRun {
 
 pub(crate) enum InlineOutcome {
     Success(Vec<(String, String)>),
+    SkipDownstream(Vec<(String, Option<i64>)>),
     Failed,
     Skipped,
 }
@@ -686,7 +687,7 @@ pub(crate) fn run_inline<E: From<Error>>(
     // User code must run outside the SQLite write transaction.
     let outcome = execute();
     let state = match &outcome {
-        Ok(InlineOutcome::Success(_)) => "success",
+        Ok(InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_)) => "success",
         Ok(InlineOutcome::Skipped) => "skipped",
         _ => "failed",
     };
@@ -697,6 +698,15 @@ pub(crate) fn run_inline<E: From<Error>>(
         duration=max(0,unixepoch('now','subsec')-unixepoch(start_date,'subsec')),updated_at=CURRENT_TIMESTAMP
         WHERE id=? AND working_set AND state='running'",params![state,id]).map_err(Error::Sql)? != 1 {
         return Err(Error::Invalid("inline attempt no longer running").into());
+    }
+    if let Ok(InlineOutcome::SkipDownstream(tasks)) = &outcome {
+        for (task, index) in tasks {
+            tx.execute("UPDATE task_instance SET state='skipped',start_date=CURRENT_TIMESTAMP,
+                end_date=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                WHERE (dag_id,run_id)=(SELECT dag_id,run_id FROM task_instance WHERE id=?1)
+                AND task_id=?2 AND (?3 IS NULL OR region_index=?3) AND working_set AND state IS NULL",
+                params![id, task, index]).map_err(Error::Sql)?;
+        }
     }
     if let Ok(InlineOutcome::Success(values)) = &outcome {
         for (key, value) in values {

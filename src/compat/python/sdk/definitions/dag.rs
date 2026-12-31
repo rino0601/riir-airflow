@@ -1701,6 +1701,30 @@ fn execute_inline(
         Err(e)
             if e.is_instance(
                 py,
+                &attr(py, "airflow.sdk.exceptions", "DownstreamTasksSkipped")?,
+            ) =>
+        {
+            let targets = e.value(py).getattr("tasks")?;
+            let targets = if targets.is_instance_of::<PyList>() {
+                targets
+            } else {
+                PyList::new(py, [targets])?.into_any()
+            };
+            let mut tasks = Vec::new();
+            for item in targets.try_iter()? {
+                let item = item?;
+                tasks.push(if item.is_instance_of::<PyString>() {
+                    (item.extract()?, None)
+                } else {
+                    let (name, index) = item.extract::<(String, i64)>()?;
+                    (name, Some(index))
+                });
+            }
+            Ok(InlineOutcome::SkipDownstream(tasks))
+        }
+        Err(e)
+            if e.is_instance(
+                py,
                 &attr(py, "airflow.sdk.exceptions", "AirflowSkipException")?,
             ) =>
         {

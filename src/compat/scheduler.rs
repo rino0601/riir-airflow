@@ -1,7 +1,7 @@
 use super::timezone::datetime;
 use crate::{
     executor::error,
-    scheduler::{Dates, Run, Schedule, Task},
+    scheduler::{Dates, DependencyGraph, Run, Schedule, Task},
 };
 use pyo3::{
     exceptions::PyValueError,
@@ -32,6 +32,7 @@ pub(crate) struct Inputs<'py> {
     conf: Object<'py>,
     jwt: pyo3::sync::PyOnceLock<Object<'py>>,
     cache: RefCell<HashMap<String, CacheEntry<'py>>>,
+    installed: bool,
     capacity: usize,
     ttl: u64,
     revalidate: u64,
@@ -74,8 +75,14 @@ pub(crate) fn with_inputs(
 }
 
 type Object<'py> = Bound<'py, PyAny>;
+#[derive(Clone)]
+pub(crate) enum LoadedDag<'py> {
+    Manual(DependencyGraph),
+    Installed(Dag<'py>),
+}
+
 struct CacheEntry<'py> {
-    dag: Object<'py>,
+    dag: LoadedDag<'py>,
     hash: String,
     checked: Instant,
     used: Instant,
@@ -141,17 +148,58 @@ impl<'py> Inputs<'py> {
                 .call_method0(entries)?
                 .is_truthy()
         };
-        if flag(
-            &py.import("airflow.listeners.listener")?
-                .call_method0("get_listener_manager")?,
-            "has_listeners",
-        )? || configured("coordinators", "items")?
+        let settings = py
+            .import("sys")?
+            .getattr("modules")?
+            .cast_into::<PyDict>()?
+            .get_item("airflow.settings")?;
+        let custom_hooks = if let Some(settings) = &settings {
+            flag(
+                &py.import("airflow.listeners.listener")?
+                    .call_method0("get_listener_manager")?,
+                "has_listeners",
+            )? || !optional_flag(&settings.getattr("task_instance_mutation_hook")?, "is_noop")?
+        } else {
+            // Without core's listener manager we cannot certify plugin hooks.
+            let folder: PathBuf = conf
+                .call_method1("get", ("core", "plugins_folder"))?
+                .extract()?;
+            let filter = PyDict::new(py);
+            filter.set_item("group", "airflow.plugins")?;
+            let home: PathBuf = py
+                .import("airflow.configuration")?
+                .getattr("AIRFLOW_HOME")?
+                .extract()?;
+            let local = "airflow_local_settings";
+            !py.import("importlib.util")?
+                .call_method1("find_spec", (local,))?
+                .is_none()
+                || !py
+                    .import("importlib.machinery")?
+                    .getattr("PathFinder")?
+                    .call_method1(
+                        "find_spec",
+                        (
+                            local,
+                            vec![home.join("config").to_string_lossy().into_owned()],
+                        ),
+                    )?
+                    .is_none()
+                || (folder.try_exists()? && folder.read_dir()?.next().is_some())
+                || py
+                    .import("importlib.metadata")?
+                    .call_method("entry_points", (), Some(&filter))?
+                    .is_truthy()?
+                || super::provider_runtime::core_registry(py)?
+                    .is_some_and(|r| !r.plugins.is_empty())
+                || super::python::policies::collection_hooks(py)?
+                    .getattr("task_instance_mutation_hook")?
+                    .call_method0("get_hookimpls")?
+                    .is_truthy()?
+        };
+        if custom_hooks
+            || configured("coordinators", "items")?
             || configured("queue_to_coordinator", "values")?
-            || !optional_flag(
-                &py.import("airflow.settings")?
-                    .getattr("task_instance_mutation_hook")?,
-                "is_noop",
-            )?
         {
             return Err(PyValueError::new_err(
                 "native scheduling requires standard task and run hooks",
@@ -160,15 +208,12 @@ impl<'py> Inputs<'py> {
         Ok(Self {
             database,
             shutdown,
-            run_limit: py
-                .import("airflow.models.dagrun")?
-                .getattr("DagRun")?
-                .getattr("DEFAULT_DAGRUNS_TO_EXAMINE")?
+            installed: settings.is_some(),
+            run_limit: conf
+                .call_method1("getint", ("scheduler", "max_dagruns_per_loop_to_schedule"))?
                 .extract()?,
-            create_limit: py
-                .import("airflow.models.dag")?
-                .getattr("DagModel")?
-                .getattr("NUM_DAGS_PER_DAGRUN_QUERY")?
+            create_limit: conf
+                .call_method1("getint", ("scheduler", "max_dagruns_to_create_per_loop"))?
                 .extract()?,
             create_runs: boolean("scheduler", "use_job_schedule", true)?,
             health_threshold: conf
@@ -189,7 +234,7 @@ impl<'py> Inputs<'py> {
         })
     }
 
-    pub fn load_dag(&self, db: &Connection, version: &str) -> PyResult<Option<Dag<'py>>> {
+    pub fn load_dag(&self, db: &Connection, version: &str) -> PyResult<Option<LoadedDag<'py>>> {
         let mut cache = self.cache.borrow_mut();
         let now = Instant::now();
         if let Some(entry) = cache.get_mut(version) {
@@ -213,7 +258,7 @@ impl<'py> Inputs<'py> {
                         entry.checked = now;
                     }
                     entry.used = now;
-                    return Dag::new(entry.dag.clone()).map(Some);
+                    return Ok(Some(entry.dag.clone()));
                 }
             }
             cache.remove(version);
@@ -236,35 +281,44 @@ impl<'py> Inputs<'py> {
             return Ok(None);
         };
         let py = self.python();
-        let json = py.import("json")?;
-        let mut value = if let Some(bytes) = compressed {
-            let raw = py
-                .import("zlib")?
-                .call_method1("decompress", (PyBytes::new(py, &bytes),))?;
-            json.call_method1("loads", (raw,))?
+        let raw: Vec<u8> = if let Some(bytes) = compressed {
+            py.import("zlib")?
+                .call_method1("decompress", (PyBytes::new(py, &bytes),))?
+                .extract()?
         } else {
-            json.call_method1("loads", (data,))?
+            data.ok_or_else(|| PyValueError::new_err("missing serialized DAG"))?
+                .into_bytes()
         };
-        if value.is_instance_of::<pyo3::types::PyString>() {
-            value = json.call_method1("loads", (value,))?;
-        }
-        // Use Airflow's in-memory deserializer with operator links disabled.
-        // The serialized row and its hash already came from the scheduler transaction.
-        let args = PyDict::new(py);
-        args.set_item("data", value)?;
-        let lazy = py
-            .import("airflow.serialization.serialized_objects")?
-            .getattr("LazyDeserializedDAG")?
-            .call((), Some(&args))?;
-        args.clear();
-        args.set_item("_dag_hash", &hash)?;
-        let model = py
-            .import("airflow.models.serialized_dag")?
-            .getattr("SerializedDagModel")?
-            .call((lazy,), Some(&args))?;
-        model.setattr("load_op_links", false)?;
-        model.setattr("dag_version_id", uuid(py, version)?)?;
-        let dag = model.getattr("dag")?;
+        let dag = if let Some(graph) = DependencyGraph::from_snapshot(&raw) {
+            LoadedDag::Manual(graph)
+        } else if self.installed {
+            let json = py.import("json")?;
+            let mut value = json.call_method1("loads", (PyBytes::new(py, &raw),))?;
+            if value.is_instance_of::<pyo3::types::PyString>() {
+                value = json.call_method1("loads", (value,))?;
+            }
+            // Use Airflow's in-memory deserializer with operator links disabled.
+            // The serialized row and its hash already came from the scheduler transaction.
+            let args = PyDict::new(py);
+            args.set_item("data", value)?;
+            let lazy = py
+                .import("airflow.serialization.serialized_objects")?
+                .getattr("LazyDeserializedDAG")?
+                .call((), Some(&args))?;
+            args.clear();
+            args.set_item("_dag_hash", &hash)?;
+            let model = py
+                .import("airflow.models.serialized_dag")?
+                .getattr("SerializedDagModel")?
+                .call((lazy,), Some(&args))?;
+            model.setattr("load_op_links", false)?;
+            model.setattr("dag_version_id", uuid(py, version)?)?;
+            LoadedDag::Installed(Dag::new(model.getattr("dag")?)?)
+        } else {
+            return Err(PyValueError::new_err(
+                "unsupported serialized DAG for native scheduling",
+            ));
+        };
         if self.ttl > 0 {
             cache.retain(|_, entry| entry.checked.elapsed().as_secs() < self.ttl);
         }
@@ -286,7 +340,7 @@ impl<'py> Inputs<'py> {
                 used: now,
             },
         );
-        Dag::new(dag).map(Some)
+        Ok(Some(dag))
     }
 
     pub fn logical_date(&self, date: Option<&str>) -> PyResult<LogicalDate<'py>> {
@@ -308,6 +362,7 @@ impl LogicalDate<'_> {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Dag<'py> {
     value: Object<'py>,
     pub dynamic: bool,

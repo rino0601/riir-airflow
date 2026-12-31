@@ -35,9 +35,9 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         "Connection" => py.import(definitions::connection::MODULE_PATH)?,
         "Variable" => py.import(definitions::variable::MODULE_PATH)?,
         "conf" => py.import("airflow.sdk.configuration")?,
-        "AsyncCallback" | "SyncCallback" => py.import(definitions::callback::MODULE_PATH)?,
+        "AsyncCallback" | "SyncCallback" => definitions::callback::module(py)?,
         "DeadlineAlert" | "DeadlineReference" | "BaseDeadlineReference" | "deadline_reference" => {
-            py.import(definitions::deadline::MODULE_PATH)?
+            definitions::deadline::module(py)?
         }
         "DAG" | "dag" => py.import("airflow.sdk.definitions.dag")?,
         "Param" | "ParamsDict" => py.import(definitions::param::MODULE_PATH)?,

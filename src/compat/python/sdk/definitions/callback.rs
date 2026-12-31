@@ -3,7 +3,6 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyString, PyTuple, PyType};
 
-pub const MODULE_PATH: &str = "airflow.sdk.definitions.callback";
 static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 type Object<'py> = Bound<'py, PyAny>;
 
@@ -171,7 +170,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let method = py.import("functools")?.getattr("partialmethod")?;
     let cm = py.import("builtins")?.getattr("classmethod")?;
     let ns = PyDict::new(py);
-    ns.set_item("__module__", MODULE_PATH)?;
+    ns.set_item("__module__", m.name()?)?;
     ns.set_item("__slots__", PyTuple::empty(py))?;
     m.add(
         "_SerializedCallbackPath",
@@ -201,7 +200,7 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ("SyncCallback", "executor", wrap_pyfunction!(init_sync, m)?),
     ] {
         let ns = PyDict::new(py);
-        ns.set_item("__module__", MODULE_PATH)?;
+        ns.set_item("__module__", m.name()?)?;
         ns.set_item("_fields", ("path", "kwargs", field))?;
         ns.set_item("__init__", method.call1((init,))?)?;
         if field == "queue" {
@@ -217,10 +216,11 @@ fn _riir_exec_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
         (m.getattr("AsyncCallback")?, m.getattr("SyncCallback")?),
     )
 }
+
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(MODULE
         .get_or_try_init(py, || {
-            let module = PyModule::new(py, MODULE_PATH)?;
+            let module = PyModule::new(py, "airflow.sdk.definitions.callback")?;
             module.add_function(wrap_pyfunction!(_riir_exec_module, &module)?)?;
             Ok::<_, PyErr>(module.unbind())
         })?

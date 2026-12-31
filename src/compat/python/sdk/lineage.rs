@@ -694,31 +694,29 @@ pub const LEGACY_PATH: &str = "airflow.lineage";
 const HOOK_PATH: &str = "airflow.lineage.hook";
 static LEGACY_MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
 
+#[pyfunction(name = "__getattr__", pass_module)]
+fn legacy_attr<'py>(module: &Bound<'py, PyModule>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let py = module.py();
+    if module.name()? == LEGACY_PATH {
+        if name != "hook" {
+            return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned()));
+        }
+        crate::compat::objects::warn_redirect(py, LEGACY_PATH, name, MODULE_PATH)?;
+        return Ok(py.import(MODULE_PATH)?.into_any());
+    }
+    if name.starts_with("__") && name.ends_with("__") {
+        return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned()));
+    }
+    crate::compat::objects::warn_redirect(py, HOOK_PATH, name, &format!("{MODULE_PATH}.{name}"))?;
+    py.import(MODULE_PATH)?.getattr(name)
+}
+
 #[pyfunction(name = "_riir_exec_module")]
 fn legacy_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = module.py();
-    let resolve = py
-        .import("airflow.utils.deprecation_tools")?
-        .getattr("getattr_with_deprecation")?;
-    let partial = py.import("functools")?.getattr("partial")?;
-    let overrides = PyDict::new(py);
-
-    let package_redirects = PyDict::new(py);
-    package_redirects.set_item("hook", MODULE_PATH)?;
-    module.setattr(
-        "__getattr__",
-        partial.call1((&resolve, package_redirects, LEGACY_PATH, &overrides, ""))?,
-    )?;
-
-    // Keep the virtual submodule off the package namespace: attribute access
-    // to airflow.lineage.hook redirects to the SDK module with a warning.
+    module.add_function(wrap_pyfunction!(legacy_attr, module)?)?;
     let hook = PyModule::new(py, HOOK_PATH)?;
-    let hook_redirects = PyDict::new(py);
-    hook_redirects.set_item("*", MODULE_PATH)?;
-    hook.setattr(
-        "__getattr__",
-        partial.call1((&resolve, hook_redirects, HOOK_PATH, &overrides, ""))?,
-    )?;
+    hook.add_function(wrap_pyfunction!(legacy_attr, &hook)?)?;
     py.import("sys")?
         .getattr("modules")?
         .call_method1("setdefault", (HOOK_PATH, hook))?;

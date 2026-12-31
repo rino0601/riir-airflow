@@ -68,3 +68,16 @@ fn import_string<'py>(dotted: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>>
 pub(crate) fn _trigger_class<'py>(message: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     loader(message.py())?.call_method1("import_string", (message.getattr("classpath")?,))
 }
+
+pub(super) fn warn_redirect(
+    py: Python<'_>,
+    module: &str,
+    name: &str,
+    target: &str,
+) -> PyResult<()> {
+    let warning = py.import("airflow")?.getattr("DeprecatedImportWarning")?;
+    let message = format!("{module}.{name} is deprecated. Use {target} instead.");
+    py.import("warnings")?
+        .call_method1("warn", (message, warning, 1))?;
+    Ok(())
+}

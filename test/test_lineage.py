@@ -226,3 +226,39 @@ def test_hook_lineage(tmp_path, mode, reader_enabled):
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_hook_redirects_without_airflow(compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-I",
+            "-c",
+            """
+import warnings
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow import DeprecatedImportWarning
+from airflow.hooks import base
+from airflow import lineage
+from airflow.sdk import BaseHook, lineage as sdk
+
+with warnings.catch_warnings(record=True) as caught:
+    warnings.simplefilter("always")
+    from airflow.hooks.base import BaseHook as LegacyHook
+    assert lineage.hook is sdk
+    from airflow.lineage.hook import HookLineage
+    assert not hasattr(base, "unknown")
+    assert not hasattr(lineage, "unknown")
+
+assert [w.category for w in caught] == [DeprecatedImportWarning] * 3
+assert LegacyHook is BaseHook and HookLineage is sdk.HookLineage
+assert LegacyHook(logger_name="probe").log.name == "airflow.task.hooks.probe"
+""",
+        ],
+        env=env,
+        check=True,
+        timeout=30,
+    )

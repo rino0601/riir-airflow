@@ -2088,6 +2088,22 @@ assert TaskInstanceState.SUCCESS == "success"
 if sys.argv[2] == "True":
     from airflow.providers.example import python_task
     assert airflow.sdk.task.python is python_task
+    from airflow.sdk import setup, teardown
+    with DAG("lifecycle", schedule=None) as lifecycle:
+        @setup
+        def prepare():
+            return 42
+
+        @teardown(on_failure_fail_dagrun=True)
+        def cleanup(value):
+            pass
+
+        cleanup(prepare())
+    assert lifecycle.get_task("prepare").is_setup
+    end = lifecycle.get_task("cleanup")
+    assert end.is_teardown and end.on_failure_fail_dagrun
+    assert end.trigger_rule == "all_done_setup_success"
+    assert end.upstream_task_ids == {"prepare"}
     os.environ["DAG_TEST_NATIVE"] = "True"
     os.environ["AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"] = "0"
     probe = importers.FilesystemDagDefinition(bundle.path / "bundle_test_probe.py")
@@ -2106,6 +2122,13 @@ else:
         pass
     else:
         raise AssertionError("unexpected Python task provider")
+    for decorate in (airflow.sdk.setup, airflow.sdk.teardown):
+        try:
+            decorate(lambda: None)
+        except ModuleNotFoundError:
+            pass
+        else:
+            raise AssertionError("missing Python task provider accepted")
 """,
             str(tmp_path),
             str(provider),

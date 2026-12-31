@@ -1,4 +1,4 @@
-//! Convert the SDK's manual DAG and flat operator fields to Airflow serialization v3.
+//! Convert the SDK's manual DAG and operator fields to Airflow serialization v3.
 use crate::dag_store::Snapshot;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PySet};
@@ -122,6 +122,40 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
     Ok(Some(wrapper))
 }
 
+fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let children = PyDict::new(group.py());
+    for (id, child) in group.getattr("children")?.cast::<PyDict>()?.iter() {
+        if tasks.contains(&id)? && tasks.get_item(&id)?.is(&child) {
+            children.set_item(&id, ("operator", &id))?;
+        } else if child.get_type().is(&group.get_type()) {
+            let Some(nested) = task_group(&child, tasks)? else {
+                return Ok(None);
+            };
+            children.set_item(id, ("taskgroup", nested))?;
+        } else {
+            return Ok(None);
+        }
+    }
+    let root = fields(
+        group,
+        &[
+            "_group_id",
+            "group_display_name",
+            "prefix_group_id",
+            "tooltip",
+            "doc_md",
+            "ui_color",
+            "ui_fgcolor",
+            "upstream_group_ids",
+            "downstream_group_ids",
+            "upstream_task_ids",
+            "downstream_task_ids",
+        ],
+    )?;
+    root.set_item("children", children)?;
+    Ok(Some(root))
+}
+
 pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
     let py = scan.py();
     let json = py.import("json")?;
@@ -162,37 +196,19 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         }
         let source: String = source.getattr("source_code")?.extract()?;
         let mut tasks = Vec::new();
-        let children = PyDict::new(py);
-        let group = dag.getattr("task_group")?;
+        let Some(root) = task_group(&dag.getattr("task_group")?, &dag.getattr("task_dict")?)?
+        else {
+            return Ok(None);
+        };
         for task in dag.getattr("tasks")?.try_iter()? {
             let task = task?;
-            if !task.getattr("task_group")?.is(&group) {
-                return Ok(None);
-            }
             let Some(op) = operator(&task)? else {
                 return Ok(None);
             };
             let id = task.getattr("task_id")?.extract::<String>()?;
-            children.set_item(&id, ("operator", &id))?;
             tasks.push((id, op));
         }
         tasks.sort_by(|a, b| a.0.cmp(&b.0));
-        let root = fields(
-            &group,
-            &[
-                "_group_id",
-                "group_display_name",
-                "prefix_group_id",
-                "tooltip",
-                "ui_color",
-                "ui_fgcolor",
-                "upstream_group_ids",
-                "downstream_group_ids",
-                "upstream_task_ids",
-                "downstream_task_ids",
-            ],
-        )?;
-        root.set_item("children", children)?;
         let data = fields(
             &dag,
             &[

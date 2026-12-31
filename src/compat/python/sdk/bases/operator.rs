@@ -1,4 +1,5 @@
 use crate::compat::definition_context as scope;
+use crate::compat::operator_resources::Resources;
 use crate::compat::setup_teardown::SetupTeardownContext;
 use crate::compat::timezone::{register_default, utc_date};
 use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
@@ -199,13 +200,12 @@ fn coerce_timedelta<'p>(value: Obj<'p>, key: Option<Obj<'p>>) -> PyResult<Obj<'p
 }
 #[pyfunction]
 fn coerce_resources(resources: Obj<'_>) -> PyResult<Obj<'_>> {
-    if resources.is_none() {
+    if resources.is_none() || resources.is_instance_of::<Resources>() {
         return Ok(resources);
     }
     resources
         .py()
-        .import("airflow.sdk.definitions.operator_resources")?
-        .getattr("Resources")?
+        .get_type::<Resources>()
         .call((), Some(resources.cast()?))
 }
 
@@ -438,7 +438,7 @@ fn declare_methods(m: &Bound<'_, PyModule>, ns: &Dict<'_>) -> PyResult<()> {
     for (key, func) in [
         ("_convert_retry_delay", wrap_pyfunction!(delay, m)?),
         ("_convert_max_retry_delay", wrap_pyfunction!(delay, m)?),
-        ("_convert_resources", wrap_pyfunction!(resources, m)?),
+        ("_convert_resources", wrap_pyfunction!(coerce_resources, m)?),
         ("_convert_retries", wrap_pyfunction!(parse_retries, m)?),
     ] {
         ns.set_item(key, b.call_method1("staticmethod", (func,))?)?;
@@ -452,21 +452,6 @@ fn delay(value: Obj<'_>) -> PyResult<Obj<'_>> {
         Ok(value)
     } else {
         coerce_timedelta(value, None)
-    }
-}
-#[pyfunction]
-fn resources(value: Obj<'_>) -> PyResult<Obj<'_>> {
-    if value.is_none()
-        || value.is_instance(
-            &value
-                .py()
-                .import("airflow.sdk.definitions.operator_resources")?
-                .getattr("Resources")?,
-        )?
-    {
-        Ok(value)
-    } else {
-        coerce_resources(value)
     }
 }
 #[pyfunction]

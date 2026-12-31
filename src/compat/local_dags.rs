@@ -313,6 +313,13 @@ pub(crate) fn _prepare_local_bundle<'py>(
         filename: template.extract()?,
         elasticsearch_id: elasticsearch.extract()?,
     };
+    let threshold = target
+        .is_none()
+        .then(|| {
+            conf.call_method1("getint", ("dag_processor", "stale_dag_threshold"))?
+                .extract::<i32>()
+        })
+        .transpose()?;
     let bundles = crate::dag_test::sync_local_bundles(database, &defaults, bundles, target)?;
     let default = dags_folder(py)?;
     let paths = py.import("sys")?.getattr("path")?;
@@ -325,7 +332,7 @@ pub(crate) fn _prepare_local_bundle<'py>(
             collect_bundle(py, bundle.name.clone(), root, None, target.is_none())?;
         scan.set_item("bundle", &bundle.name)?;
         if let Some(snapshots) = super::dag_snapshot::prepare(&scan, &conf)? {
-            crate::dag_test::store_local_scan(database, &snapshots, &refresh, target.is_none())?;
+            crate::dag_test::store_local_scan(database, &snapshots, &refresh, threshold)?;
             if let Some(target) = target
                 && let Some(snapshot) = snapshots.iter().find(|s| s.id == target)
             {

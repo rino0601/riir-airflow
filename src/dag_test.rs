@@ -388,12 +388,31 @@ pub(crate) fn store_local_scan(
     database: &str,
     snapshots: &[crate::dag_store::Snapshot],
     scan: &crate::local_dags::BundleRefresh,
-    processor: bool,
+    threshold: Option<i32>,
 ) -> Result<(), Error> {
     let mut db = open_database(database)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    crate::dag_store::store_scan(&tx, snapshots, &scan.files)?;
-    if processor {
+    if let Some(threshold) = threshold {
+        let mut query = tx.prepare(
+            "SELECT dag_id, relative_fileloc, last_parsed_time FROM dag
+             WHERE bundle_name=? AND is_stale=0",
+        )?;
+        let mut rows = query.query([&scan.name])?;
+        let mut stale = Vec::new();
+        while let Some(row) = rows.next()? {
+            let location: Option<String> = row.get(1)?;
+            let parsed: Option<String> = row.get(2)?;
+            if location.is_none_or(|path| {
+                scan.inventory
+                    .stale(path.as_ref(), parsed.as_deref(), threshold)
+            }) {
+                stale.push(row.get::<_, String>(0)?);
+            }
+        }
+        let mut deactivate = tx.prepare("UPDATE dag SET is_stale=1 WHERE dag_id=?")?;
+        for id in stale {
+            deactivate.execute([id])?;
+        }
         tx.execute(
             "UPDATE dag_bundle SET last_refreshed=? WHERE name=?",
             params![
@@ -402,6 +421,8 @@ pub(crate) fn store_local_scan(
             ],
         )?;
     }
+    // Fresh snapshots reactivate their own IDs, including moves between files.
+    crate::dag_store::store_scan(&tx, snapshots, &scan.files)?;
     tx.commit()?;
     Ok(())
 }

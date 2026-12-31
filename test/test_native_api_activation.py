@@ -2811,3 +2811,128 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
                 ("second", "second", "same.py", False),
             ]
             assert db.execute("SELECT count(*) FROM dag_run").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("stock", [True, False], ids=["airflow", "compat"])
+def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, stock):
+    import sqlite3
+    from contextlib import closing
+
+    python, _, env = compat_runtime
+    bundles = []
+    for name in ("a", "b"):
+        root = tmp_path / name
+        root.mkdir()
+        bundles.append(
+            dict(
+                name=name,
+                classpath="airflow.dag_processing.bundles.local.LocalDagBundle",
+                kwargs={"path": str(root)},
+            )
+        )
+        (root / "same.py").write_text(
+            f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n'
+        )
+    source = tmp_path / "a/dynamic.py"
+    keep = 'from airflow.sdk import DAG\nkeep = DAG("keep", schedule=None)\n'
+    source.write_text(keep + 'removed = DAG("removed", schedule=None)\n')
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__SCHEDULER__PARSING_CLEANUP_INTERVAL="0",
+        AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+
+    def refresh(threshold, selected=False):
+        settings = dict(env, AIRFLOW__DAG_PROCESSOR__STALE_DAG_THRESHOLD=str(threshold))
+        if stock:
+            command = [
+                sys.executable,
+                "-m",
+                "airflow",
+                "dag-processor",
+                "--num-runs",
+                "1",
+            ]
+            if selected:
+                command.extend(["-B", "a"])
+        else:
+            command = [python, "-m", "riir_airflow._dag_processor"]
+            if selected:
+                settings["AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"] = json.dumps(
+                    bundles[:1]
+                )
+        subprocess.run(command, env=settings, cwd=tmp_path, check=True, timeout=90)
+
+    with closing(sqlite3.connect(database)) as db:
+
+        def history():
+            return db.execute("""SELECT d.dag_id,v.id,s.id,r.run_id,r.state FROM dag d
+                JOIN dag_version v USING(dag_id) JOIN serialized_dag s ON s.dag_version_id=v.id
+                LEFT JOIN dag_run r ON r.created_dag_version_id=v.id
+                WHERE d.dag_id IN ('a','b','removed') ORDER BY d.dag_id""").fetchall()
+
+        refresh(0)
+        subprocess.run(
+            [sys.executable, "-m", "airflow", "dags", "trigger", "a"],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            timeout=90,
+        )
+        before = history()
+        assert [row[0] for row in before] == ["a", "b", "removed"]
+        assert before[0][-2] and before[0][-1] == "queued"
+        for name in ("a", "b"):
+            (tmp_path / name / "same.py").unlink()
+        source.write_text(keep)
+        for threshold in (86400, 0):
+            refresh(threshold, selected=True)
+            assert db.execute(
+                "SELECT dag_id,is_stale,has_import_errors FROM dag ORDER BY dag_id"
+            ).fetchall() == [
+                ("a", 1, 0),
+                ("b", 0, 0),
+                ("keep", 0, 0),
+                ("removed", threshold == 0, 0),
+            ]
+            assert history() == before
+
+
+def test_processor_unreadable_archive(tmp_path, compat_runtime):
+    import sqlite3
+    from contextlib import closing
+    from zipfile import ZipFile
+
+    python, _, env = compat_runtime
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__DAG_PROCESSOR__STALE_DAG_THRESHOLD="0",
+    )
+    archive = tmp_path / "dags/bundle.zip"
+    archive.parent.mkdir()
+    for members in (("one", "two"), None, ("two",)):
+        if members is None:
+            archive.write_bytes(b"unreadable")
+        else:
+            with ZipFile(archive, "w") as bundle:
+                for name in members:
+                    bundle.writestr(
+                        f"{name}.py",
+                        f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n',
+                    )
+        subprocess.run(
+            [python, "-m", "riir_airflow._dag_processor"],
+            cwd=tmp_path,
+            env=env,
+            check=True,
+            timeout=90,
+        )
+        with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
+            assert db.execute(
+                "SELECT dag_id,is_stale,has_import_errors FROM dag ORDER BY dag_id"
+            ).fetchall() == [("one", members == ("two",), 0), ("two", 0, 0)]

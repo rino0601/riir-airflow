@@ -257,7 +257,7 @@ def test_manual_snapshot_dependencies(tmp_path, compat_runtime, migrated_db_fact
     probe.write_text("""
 from riir_airflow import _bootstrap
 _bootstrap.activate()
-from airflow.sdk import DAG, task
+from airflow.sdk import DAG, TaskGroup, task
 
 with DAG("manual", schedule=None) as dag:
     @task
@@ -268,7 +268,15 @@ with DAG("manual", schedule=None) as dag:
     def last():
         return 2
 
-    first() >> last()
+    start = first()
+    with TaskGroup("outer") as outer:
+        with TaskGroup("inner") as inner:
+            last.override(task_id="left")()
+            last.override(task_id="right")()
+        inner >> last.override(task_id="join")()
+    with TaskGroup("finish", prefix_group_id=False) as finish:
+        last()
+    start >> outer >> finish
 
 if __name__ == "__main__":
     assert dag.test().state == "success"
@@ -293,7 +301,7 @@ if __name__ == "__main__":
         query = """SELECT t.task_id,t.state,r.state FROM task_instance t
                    JOIN dag_run r USING(dag_id,run_id) ORDER BY t.task_id"""
         subprocess.run(
-            [sys.executable, "-m", "airflow", "scheduler", "--num-runs", "3"],
+            [sys.executable, "-m", "airflow", "scheduler", "--num-runs", "5"],
             env=dict(
                 env,
                 AIRFLOW_HOME=str(stock),
@@ -309,6 +317,9 @@ if __name__ == "__main__":
         assert expected == [
             ("first", "failed", "failed"),
             ("last", "upstream_failed", "failed"),
+            ("outer.inner.left", "upstream_failed", "failed"),
+            ("outer.inner.right", "upstream_failed", "failed"),
+            ("outer.join", "upstream_failed", "failed"),
         ]
         log = tmp_path / "scheduler.log"
         with (

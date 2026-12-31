@@ -2637,7 +2637,18 @@ def test_scheduled_bundle(tmp_path, compat_runtime, migrated_db_factory, interva
         + """
 from datetime import timedelta
 import pendulum
-from airflow.sdk import DAG, BaseOperator
+from airflow.sdk import DAG, BaseOperator, TaskGroup
+
+with DAG("grouped", schedule=None) as grouped:
+    start = BaseOperator(task_id="start")
+    with TaskGroup("outer", tooltip="group") as outer:
+        with TaskGroup("inner") as inner:
+            BaseOperator(task_id="left")
+            BaseOperator(task_id="right")
+        inner >> BaseOperator(task_id="join")
+    with TaskGroup("last", prefix_group_id=False) as last:
+        BaseOperator(task_id="end")
+    start >> outer >> last
 
 dates = dict(start_date=pendulum.datetime(2024, 1, 1, 9, 15, tz="Asia/Seoul"),
              end_date=pendulum.datetime(2025, 1, 1), catchup=True)
@@ -2682,7 +2693,7 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                 d.next_dagrun_data_interval_end FROM dag d JOIN serialized_dag s USING(dag_id)
                 JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
                 ORDER BY d.dag_id""").fetchall()
-            assert len(rows) == 6
+            assert len(rows) == 7
             assert db.execute(
                 "SELECT next_dagrun, next_dagrun_create_after FROM dag WHERE dag_id='expired'"
             ).fetchone() == (None, None)

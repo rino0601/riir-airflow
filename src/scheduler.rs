@@ -1347,7 +1347,8 @@ impl DependencyGraph {
         let mut upstreams = HashMap::new();
         let mut leaves = HashSet::new();
         let mut edges = Vec::new();
-        for wrapper in dag["tasks"].as_array()? {
+        // Group join IDs describe UI edges. Operators already carry the expanded dependencies.
+        for wrapper in crate::dag_store::grouped_tasks(dag)? {
             let task = &wrapper["__var"];
             if wrapper["__type"] != "operator"
                 || task
@@ -1389,9 +1390,10 @@ impl DependencyGraph {
                 return None;
             }
             let id = task["task_id"].as_str()?.to_owned();
-            if id.is_empty() || upstreams.insert(id.clone(), Vec::new()).is_some() {
+            if id.is_empty() {
                 return None;
             }
+            upstreams.insert(id.clone(), Vec::new());
             let children: Vec<String> = task
                 .get("downstream_task_ids")
                 .map(|v| serde_json::from_value(v.clone()))

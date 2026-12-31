@@ -288,10 +288,8 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             let Some(op) = operator(&task)? else {
                 return Ok(None);
             };
-            let id = task.getattr("task_id")?.extract::<String>()?;
-            tasks.push((id, op));
+            tasks.push(op);
         }
-        tasks.sort_by(|a, b| a.0.cmp(&b.0));
         let data = fields(
             &dag,
             &[
@@ -320,10 +318,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         }
         data.set_item("timezone", timezone(&dag)?)?;
         data.set_item("task_group", root)?;
-        data.set_item(
-            "tasks",
-            tasks.into_iter().map(|(_, op)| op).collect::<Vec<_>>(),
-        )?;
+        data.set_item("tasks", tasks)?;
         data.set_item(
             "_processor_dags_folder",
             conf.call_method1("get", ("core", "dags_folder"))?,

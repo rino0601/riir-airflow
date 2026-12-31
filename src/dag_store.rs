@@ -149,6 +149,39 @@ impl Snapshot {
     }
 }
 
+pub(crate) fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
+    use std::collections::HashMap;
+
+    let mut operators = HashMap::new();
+    for wrapper in dag["tasks"].as_array()? {
+        let id = wrapper["__var"]["task_id"].as_str()?;
+        if operators.insert(id, wrapper).is_some() {
+            return None;
+        }
+    }
+    let mut tasks = Vec::with_capacity(operators.len());
+    let mut groups = vec![&dag["task_group"]];
+    while let Some(group) = groups.pop() {
+        if group["is_mapped"] == true
+            || !group["expand_input"].is_null()
+            || !group["loop"].is_null()
+        {
+            return None;
+        }
+        for (key, child) in group["children"].as_object()? {
+            let [kind, value] = child.as_array()?.as_slice() else {
+                return None;
+            };
+            match kind.as_str()? {
+                "operator" if value == key => tasks.push(operators.remove(key.as_str())?),
+                "taskgroup" => groups.push(value),
+                _ => return None,
+            }
+        }
+    }
+    operators.is_empty().then_some(tasks)
+}
+
 // Airflow v3 omits constructor defaults and dates inherited from the DAG.
 // Only strip equal values. Overrides must survive serialization and hashing.
 pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
@@ -156,6 +189,7 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
     let mut payload: Value = serde_json::from_str(encoded)
         .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
     let dag = &mut payload["dag"];
+    grouped_tasks(dag).ok_or(crate::dag_test::Error::Invalid("Invalid DAG task group"))?;
     for name in ["fail_fast", "render_template_as_native_obj"] {
         if dag[name] == false {
             dag.as_object_mut()
@@ -210,6 +244,13 @@ pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error>
     let mut payload: Value = serde_json::from_str(encoded)
         .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
     if let Some(dag) = payload["dag"].as_object_mut() {
+        if let Some(tasks) = dag.get_mut("tasks").and_then(Value::as_array_mut) {
+            tasks.sort_by(|a, b| {
+                a["__var"]["task_id"]
+                    .as_str()
+                    .cmp(&b["__var"]["task_id"].as_str())
+            });
+        }
         dag.remove("fileloc");
         dag.remove("bundle_name");
     }

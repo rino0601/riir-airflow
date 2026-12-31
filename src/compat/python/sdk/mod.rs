@@ -27,6 +27,13 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyfunction]
 fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
     let module = match name {
+        "CronDataIntervalTimetable" | "DeltaDataIntervalTimetable" => {
+            py.import(definitions::timetables::interval::MODULE_PATH)?
+        }
+        "CronTriggerTimetable"
+        | "DeltaTriggerTimetable"
+        | "MultipleCronTriggerTimetable"
+        | "CronPartitionTimetable" => py.import(definitions::timetables::trigger::MODULE_PATH)?,
         "BaseHook" => py.import(bases::hook::MODULE_PATH)?,
         "BaseNotifier" => py.import(bases::notifier::MODULE_PATH)?,
         "ResumableJobMixin" => py.import(bases::resumablejobmixin::MODULE_PATH)?,

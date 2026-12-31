@@ -2,6 +2,7 @@ mod callback;
 mod cli;
 mod compat;
 mod configuration;
+mod cron;
 mod dag_discovery;
 mod dag_graph;
 mod dag_store;

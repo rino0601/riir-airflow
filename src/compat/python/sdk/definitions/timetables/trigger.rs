@@ -31,17 +31,10 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let base = py
         .import(crate::compat::python::sdk::bases::timetable::MODULE_PATH)?
         .getattr("BaseTimetable")?;
-    let cron_mixin = py
-        .import("airflow.sdk.definitions.timetables._cron")?
-        .getattr("CronMixin")?;
-    let delta_mixin = py
-        .import("airflow.sdk.definitions.timetables._delta")?
-        .getattr("DeltaMixin")?;
     let type_ctor = py.get_type::<PyType>();
 
     // DeltaTriggerTimetable
-    let ns = PyDict::new(py);
-    ns.set_item("__module__", MODULE_PATH)?;
+    let ns = super::schedule_fields(module, false)?;
     ns.set_item(
         "__doc__",
         "Trigger runs at a fixed delta, with an independent data interval.",
@@ -50,13 +43,12 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     kw.set_item("kw_only", true)?;
     kw.set_item("default", default_timedelta.clone())?;
     ns.set_item("interval", field.call((), Some(&kw))?)?;
-    let delta_cls = type_ctor.call1(("DeltaTriggerTimetable", (delta_mixin, base.clone()), ns))?;
+    let delta_cls = type_ctor.call1(("DeltaTriggerTimetable", (&base,), ns))?;
     let delta_cls = define.call1((delta_cls,))?;
     module.add("DeltaTriggerTimetable", &delta_cls)?;
 
     // CronTriggerTimetable
-    let ns = PyDict::new(py);
-    ns.set_item("__module__", MODULE_PATH)?;
+    let ns = super::schedule_fields(module, true)?;
     ns.set_item(
         "__doc__",
         "Trigger runs on a cron schedule, with an independent data interval.\n\n    Without a start time or prior runs, run_immediately selects the first run.\n    False waits for the next cron time and True uses the most recent cron time.\n    A timedelta allows the most recent cron time within that lookback window.\n    None uses 10 percent of the time between adjacent cron times.\n    ",
@@ -69,7 +61,7 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     kw.set_item("kw_only", true)?;
     kw.set_item("default", false)?;
     ns.set_item("run_immediately", field.call((), Some(&kw))?)?;
-    let cron_cls = type_ctor.call1(("CronTriggerTimetable", (cron_mixin, base.clone()), ns))?;
+    let cron_cls = type_ctor.call1(("CronTriggerTimetable", (&base,), ns))?;
     let cron_cls = define.call1((cron_cls,))?;
     module.add("CronTriggerTimetable", &cron_cls)?;
 

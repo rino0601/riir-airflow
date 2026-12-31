@@ -1672,6 +1672,39 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             ("message", '"hello"'),
             ("return_value", '{"answer":43}'),
         ]
+
+        def metadata(options):
+            definition = source.read_text().replace(
+                '"bundle_target", schedule=None',
+                f'"bundle_target", schedule=None{options}',
+            )
+            probe.write_text(definition)
+            (folder / probe.name).write_text(definition)
+            parse()
+            assert instances()[-1][2] == instances()[-1][6] == "success"
+            return stored()[1]
+
+        links = ', owner_links={"airflow": "https://example.org"}, dag_display_name="Reports"'
+        tagged = metadata(', tags=["daily", "ops", "daily"]' + links)
+        assert metadata(', tags=["ops", "daily"]' + links)[:-1] == tagged[:-1]
+        assert db.execute("SELECT name FROM dag_tag ORDER BY name").fetchall() == [
+            ("daily",),
+            ("ops",),
+        ]
+        assert db.execute(
+            "SELECT owner, link FROM dag_owner_attributes"
+        ).fetchall() == [("airflow", "https://example.org")]
+        display = "SELECT dag_display_name FROM dag WHERE dag_id='bundle_target'"
+        assert db.execute(display).fetchone() == ("Reports",)
+        assert metadata("")[2] == tagged[2] + 1
+        assert db.execute(display).fetchone() == (None,)
+        assert not db.execute("SELECT 1 FROM dag_tag").fetchall()
+        assert not db.execute("SELECT 1 FROM dag_owner_attributes").fetchall()
+        assert db.execute(
+            """SELECT json_extract(data,'$.dag.tags'), json_extract(data,'$.dag.owner_links.airflow'),
+                      json_extract(data,'$.dag.dag_display_name') FROM serialized_dag WHERE id=?""",
+            (tagged[3],),
+        ).fetchone() == ('["daily","ops"]', "https://example.org", "Reports")
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

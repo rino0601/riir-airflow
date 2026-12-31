@@ -153,8 +153,6 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                     "dagrun_timeout",
                     "on_success_callback",
                     "on_failure_callback",
-                    "tags",
-                    "owner_links",
                     "access_control",
                     "edge_info",
                 ],
@@ -162,9 +160,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         {
             return Ok(None);
         }
-        if !dag.getattr("dag_display_name")?.eq(&key)?
-            || !scan.as_any().get_item("cycles")?.get_item(&key)?.is_none()
-        {
+        if !scan.as_any().get_item("cycles")?.get_item(&key)?.is_none() {
             return Ok(None);
         }
         let source = sources.get_item(&key)?;
@@ -221,6 +217,15 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 "edge_info",
             ],
         )?;
+        for name in ["tags", "owner_links"] {
+            if dag.getattr(name)?.is_truthy()? {
+                data.update(fields(&dag, &[name])?.as_mapping())?;
+            }
+        }
+        let display = dag.getattr("dag_display_name")?;
+        if !display.eq(&key)? {
+            data.set_item("dag_display_name", display)?;
+        }
         data.set_item("timezone", dag.getattr("timezone")?.str()?)?;
         data.set_item("task_group", root)?;
         data.set_item(

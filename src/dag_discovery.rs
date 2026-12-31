@@ -13,6 +13,25 @@ pub(crate) fn might_contain_dag(bytes: &[u8]) -> bool {
     contains(b"airflow") && (contains(b"dag") || contains(b"asset"))
 }
 
+pub(crate) fn parse_context(source: &str, line: usize) -> String {
+    let start = line.saturating_sub(6);
+    source
+        .lines()
+        .enumerate()
+        .skip(start)
+        .take(line.saturating_add(5) - start)
+        .map(|(index, text)| {
+            let number = index + 1;
+            if number == line {
+                format!(">{number:3} | {text}")
+            } else {
+                format!("{number:4} | {text}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(crate) enum Error {
     Read(io::Error),
     Loop(PathBuf),

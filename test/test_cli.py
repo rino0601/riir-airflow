@@ -163,14 +163,24 @@ def test_compat_local_dag_collection(tmp_path, compat_runtime):
     broken.write_text(
         "from airflow.sdk import DAG\nraise ValueError('bad definition')\n"
     )
+    invalid = folder / "invalid.py"
+    invalid.write_text(
+        "from pathlib import Path\n"
+        "from airflow.sdk import DAG\n"
+        "from airflow.exceptions import AirflowFileParseException, FileSyntaxError\n"
+        "raise AirflowFileParseException('Invalid DAG', Path(__file__), "
+        "[FileSyntaxError(4, 'unexpected token'), FileSyntaxError(None, 'missing value')])\n"
+    )
     result = run("list", "--output", "json")
     assert result.returncode == 1, result.stderr
     assert json.loads(result.stdout) == [{"dag_id": "local", "fileloc": str(source)}]
     errors = run("list-import-errors", "--output", "json")
     assert errors.returncode == 1, errors.stderr
-    (error,) = json.loads(errors.stdout)
-    assert error["filepath"] == str(broken)
-    assert "bad definition" in error["error"]
+    reported = {row["filepath"]: row["error"] for row in json.loads(errors.stdout)}
+    assert set(reported) == {str(broken), str(invalid)}
+    assert "bad definition" in reported[str(broken)]
+    for detail in ("Invalid DAG", "unexpected token", "missing value"):
+        assert detail in reported[str(invalid)]
 
     if metric_path:
         elapsed, user, system, rss = timing.read_text().split()

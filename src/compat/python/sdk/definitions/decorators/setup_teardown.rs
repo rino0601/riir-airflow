@@ -18,9 +18,13 @@ pub(crate) fn error(py: Python<'_>, message: &str) -> PyResult<PyErr> {
 fn task(func: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = func.py();
     if func.is_instance_of::<PyFunction>() {
-        return py
-            .import("airflow.providers.standard.decorators.python")?
-            .call_method1("python_task", (func,));
+        let decorator =
+            crate::compat::provider_runtime::decorator(py, "python")?.ok_or_else(|| {
+                pyo3::exceptions::PyModuleNotFoundError::new_err(
+                    "No provider registered the Python task decorator",
+                )
+            })?;
+        return decorator.call1((func,));
     }
     if func.is_instance(
         &py.import(super::task_group::MODULE_PATH)?

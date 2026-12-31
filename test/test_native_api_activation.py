@@ -1655,10 +1655,12 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert ti.xcom_pull(key="message") == "hello"
         assert day == "2026-01-01" and tomorrow == "2026-01-02"
         assert timestamp == "2026-01-01T00:00:00+00:00"
-        return {"answer": ti.xcom_pull(task_ids="run") + 1}
+        return {"answer": ti.xcom_pull(task_ids="outer.inner.run") + 1}
 
     from datetime import timedelta
-    producer = run.override(max_retry_delay=timedelta(seconds=2.5))()
+    from airflow.sdk import TaskGroup
+    with TaskGroup("outer"), TaskGroup("inner", doc_md="source"):
+        producer = run.override(max_retry_delay=timedelta(seconds=2.5))()
     producer >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
 """,
         )
@@ -1678,9 +1680,20 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert db.execute(
             """SELECT json_extract(task.value, '$.__var.max_retry_delay')
                FROM serialized_dag s, json_each(s.data, '$.dag.tasks') task
-               WHERE s.id=? AND task.value->>'$.__var.task_id'='run'""",
+               WHERE s.id=? AND task.value->>'$.__var.task_id'='outer.inner.run'""",
             (stored()[1][3],),
         ).fetchone() == (2.5,)
+
+        root = json.loads(
+            db.execute(
+                "SELECT data FROM serialized_dag WHERE id=?", (stored()[1][3],)
+            ).fetchone()[0]
+        )["dag"]["task_group"]
+        kind, outer = root["children"]["outer"]
+        assert kind == "taskgroup"
+        kind, inner = outer["children"]["outer.inner"]
+        assert kind == "taskgroup" and inner["doc_md"] == "source"
+        assert inner["children"] == {"outer.inner.run": ["operator", "outer.inner.run"]}
 
         def metadata(options):
             definition = source.read_text().replace(

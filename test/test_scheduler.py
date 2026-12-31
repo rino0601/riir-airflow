@@ -330,3 +330,22 @@ if __name__ == "__main__":
             finally:
                 scheduler.terminate()
                 assert scheduler.wait(timeout=15) == 0, log.read_text()
+
+
+@pytest.mark.parametrize("directory", [".", "config"])
+def test_scheduler_rejects_local_settings(tmp_path, compat_runtime, directory):
+    python, _, env = compat_runtime
+    folder = tmp_path / directory
+    folder.mkdir(exist_ok=True)
+    (folder / "airflow_local_settings.py").write_text(
+        "def task_instance_mutation_hook(task_instance):\n    task_instance.queue = 'custom'\n"
+    )
+    result = subprocess.run(
+        [python, "-m", "riir_airflow", "scheduler"],
+        cwd=tmp_path,
+        env=dict(env, AIRFLOW_HOME=str(tmp_path)),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode and "ValueError" in result.stderr, result.stderr

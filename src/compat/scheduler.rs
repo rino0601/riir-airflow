@@ -166,7 +166,26 @@ impl<'py> Inputs<'py> {
                 .extract()?;
             let filter = PyDict::new(py);
             filter.set_item("group", "airflow.plugins")?;
-            (folder.try_exists()? && folder.read_dir()?.next().is_some())
+            let home: PathBuf = py
+                .import("airflow.configuration")?
+                .getattr("AIRFLOW_HOME")?
+                .extract()?;
+            let local = "airflow_local_settings";
+            !py.import("importlib.util")?
+                .call_method1("find_spec", (local,))?
+                .is_none()
+                || !py
+                    .import("importlib.machinery")?
+                    .getattr("PathFinder")?
+                    .call_method1(
+                        "find_spec",
+                        (
+                            local,
+                            vec![home.join("config").to_string_lossy().into_owned()],
+                        ),
+                    )?
+                    .is_none()
+                || (folder.try_exists()? && folder.read_dir()?.next().is_some())
                 || py
                     .import("importlib.metadata")?
                     .call_method("entry_points", (), Some(&filter))?

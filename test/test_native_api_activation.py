@@ -2304,3 +2304,70 @@ assert result == ["***", "visible"]
         check=True,
         timeout=30,
     )
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_local_test_initializes_sqlite(
+    tmp_path, compat_runtime, migrated_db_factory, custom
+):
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    python, _, env = compat_runtime
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        DAG_TEST_NATIVE="True",
+    )
+    if custom:
+        env.update(
+            AIRFLOW__CORE__DEFAULT_POOL_TASK_SLOT_COUNT="7",
+            AIRFLOW__LOGGING__LOG_FILENAME_TEMPLATE="custom.log",
+        )
+    reference = migrated_db_factory.template_for(env)
+    _install_task_provider(tmp_path)
+    source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
+    probe = tmp_path / source.name
+    probe.write_bytes(source.read_bytes())
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    (folder / probe.name).write_bytes(probe.read_bytes())
+    database = tmp_path / "airflow.db"
+    if custom:
+        database.touch()
+    result = subprocess.run(
+        [python, probe],
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+
+    def schema(connection):
+        return [
+            (kind, name, table, " ".join(sql.split()) if sql else None)
+            for kind, name, table, sql in connection.execute(
+                "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name"
+            )
+        ]
+
+    with (
+        closing(sqlite3.connect(database)) as db,
+        closing(sqlite3.connect(reference)) as stock,
+    ):
+        assert schema(db) == schema(stock)
+        for query in (
+            "SELECT * FROM alembic_version",
+            "SELECT * FROM slot_pool",
+            "SELECT id, filename, elasticsearch_id FROM log_template ORDER BY id",
+        ):
+            assert db.execute(query).fetchall() == stock.execute(query).fetchall()
+        assert db.execute("SELECT state FROM dag_run").fetchall() == [("success",)]
+        assert db.execute(
+            "SELECT value FROM xcom_v2 WHERE key='return_value'"
+        ).fetchall() == [(42,)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

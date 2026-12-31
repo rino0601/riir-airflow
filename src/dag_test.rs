@@ -327,7 +327,11 @@ fn remaining_delay<R: Runtime>(
 }
 
 fn open_database(database: &str) -> Result<Connection, Error> {
-    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    connect(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
+}
+
+fn connect(database: &str, flags: OpenFlags) -> Result<Connection, Error> {
+    let db = Connection::open_with_flags(database, flags)?;
     // Airflow retains pooled Python SQLite connections across DAG.test calls.
     // Let their SQLite runtime own the final WAL checkpoint and unlink.
     db.set_db_config(
@@ -353,11 +357,16 @@ pub(crate) fn default_local_bundle(config: &str) -> bool {
 // Only called when this is the complete bundle configuration, with no examples.
 pub(crate) fn sync_local_bundle(
     database: &str,
+    defaults: &crate::sqlite::Defaults,
     snapshots: &[crate::dag_store::Snapshot],
     files: &crate::local_dags::SyncFiles,
 ) -> Result<(), Error> {
-    let mut db = open_database(database)?;
+    let mut db = connect(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+    )?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    defaults.initialize_empty(&tx)?;
     tx.execute(
         "INSERT INTO dag_bundle(name, active, template_params) VALUES (?1, 1, '{}')
          ON CONFLICT(name) DO UPDATE SET active=1, signed_url_template=NULL, template_params='{}'",

@@ -19,10 +19,6 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     let abc = py.import("abc")?;
     let functools = py.import("functools")?;
     let method = functools.getattr("partialmethod")?;
-    module.add(
-        "stats",
-        py.import("airflow.sdk._shared.observability.metrics.stats")?,
-    )?;
     let ns = PyDict::new(py);
     ns.set_item("__module__", MODULE_PATH)?;
     ns.set_item("external_id_key", "remote_job_id")?;
@@ -120,7 +116,6 @@ fn execute_resumable<'p>(task: Obj<'p>, context: Obj<'p>) -> PyResult<Obj<'p>> {
 
 fn resume_decision<'p>(task: &Obj<'p>, context: &Obj<'p>) -> PyResult<Decision<'p>> {
     let py = task.py();
-    let module = py.import(MODULE_PATH)?;
     let ti = context.call_method1("get", ("ti",))?;
     let tags = PyDict::new(py);
     if !ti.is_none() {
@@ -128,13 +123,11 @@ fn resume_decision<'p>(task: &Obj<'p>, context: &Obj<'p>) -> PyResult<Decision<'
     }
     let operator = task.get_type().name()?;
     tags.set_item("operator", &operator)?;
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("tags", tags)?;
     let count = |event: &str| {
-        module.getattr("stats")?.call_method(
-            "incr",
-            (format!("resumable_job.{event}"),),
-            Some(&kwargs),
+        crate::compat::python::sdk::execution_time::context::increment(
+            py,
+            &format!("resumable_job.{event}"),
+            tags.as_any(),
         )
     };
     let key = task.getattr("external_id_key")?;

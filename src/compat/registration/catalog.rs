@@ -86,7 +86,7 @@ macro_rules! catalog {
             &[]);
         $add!(resumablejobmixin::module, "airflow.sdk.bases.resumablejobmixin" =>
             &[],
-            &["airflow.sdk._shared.observability.metrics.stats"]);
+            &[]);
         $add!(branch::module, "airflow.sdk.bases.branch" =>
             &["airflow.sdk.bases.operator",
               "airflow.sdk.bases.skipmixin"],

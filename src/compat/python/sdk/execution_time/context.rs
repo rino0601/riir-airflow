@@ -1305,6 +1305,26 @@ impl OperationCall for Call {
 }
 
 type Step = Operation<Call>;
+pub(crate) fn increment(py: Python<'_>, event: &str, tags: &Bound<'_, PyAny>) -> PyResult<()> {
+    // An initialized SDK metrics backend exposes stats on its package.
+    let metrics = match py.import("airflow.sdk._shared.observability.metrics") {
+        Ok(metrics) => metrics,
+        Err(err)
+            if err.is_instance_of::<pyo3::exceptions::PyModuleNotFoundError>(py)
+                && err.value(py).getattr("name")?.eq("airflow.sdk._shared")? =>
+        {
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    if metrics.hasattr("stats")? {
+        let params = fields(py, [("tags", tags.clone())])?;
+        metrics
+            .getattr("stats")?
+            .call_method("incr", (event,), Some(&params))?;
+    }
+    Ok(())
+}
 
 struct Store {
     scope: Scope,
@@ -1321,13 +1341,11 @@ impl Store {
     }
 
     fn incr(&self, py: Python<'_>, event: &str) -> PyResult<()> {
-        let params = fields(py, [("tags", self.stats_tags.bind(py).clone())])?;
-        object(py, "airflow.sdk._shared.observability.metrics", "stats")?.call_method(
-            "incr",
-            (format!("{}.{event}", self.scope.stats()),),
-            Some(&params),
-        )?;
-        Ok(())
+        increment(
+            py,
+            &format!("{}.{event}", self.scope.stats()),
+            self.stats_tags.bind(py),
+        )
     }
 
     fn message<'py>(

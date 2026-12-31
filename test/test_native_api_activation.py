@@ -1626,12 +1626,12 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         parse()
         assert db.execute(
             "SELECT has_import_errors, is_stale FROM dag WHERE dag_id='other'"
-        ).fetchone() == (1, 0)
+        ).fetchone() == (1, 1)
         broken.write_text("from airflow.sdk import DAG\n")
         parse()
         assert db.execute(
-            "SELECT has_import_errors FROM dag WHERE dag_id='other'"
-        ).fetchone() == (0,)
+            "SELECT has_import_errors, is_stale FROM dag WHERE dag_id='other'"
+        ).fetchone() == (1, 1)
         assert not db.execute("SELECT 1 FROM import_error").fetchall()
         failing = updated.replace(
             "return 42", 'raise ValueError("task failed")'
@@ -2618,6 +2618,46 @@ def test_configured_local_bundles(tmp_path, compat_runtime, migrated_db_factory,
                 ("bundle_target", 2, "renamed"),
             ]
         ]
+
+        # Drive rescans from a healthy file while the original file fails and recovers.
+        driver = source.read_text().replace("bundle_", "driver_")
+        (selected.parent / "driver.py").write_text(driver)
+        probe.write_text(probe.read_text().replace("bundle_", "driver_"))
+
+        def history():
+            return db.execute(
+                """SELECT v.id, s.id, s.data, r.run_id, r.state, t.id, t.state
+                   FROM dag_version v JOIN serialized_dag s ON s.dag_version_id=v.id
+                   JOIN dag_run r ON r.created_dag_version_id=v.id
+                   JOIN task_instance t ON t.dag_version_id=v.id AND t.run_id=r.run_id
+                   WHERE v.dag_id='bundle_target' ORDER BY r.id"""
+            ).fetchall()
+
+        original = history()
+        assert original
+
+        def rescan(content, sibling, target):
+            selected.write_text(content)
+            subprocess.run(
+                [python, probe], env=env, cwd=tmp_path, check=True, timeout=90
+            )
+            assert db.execute(
+                "SELECT dag_id, is_stale, has_import_errors FROM dag ORDER BY dag_id"
+            ).fetchall() == [
+                ("bundle_sibling", sibling, sibling),
+                ("bundle_target", target, target),
+                ("driver_sibling", 0, 0),
+                ("driver_target", 0, 0),
+            ]
+            assert history() == original
+
+        rescan('from airflow.sdk import DAG\nraise ValueError("broken")\n', 1, 1)
+        rescan(
+            'from airflow.sdk import DAG\nsibling = DAG("bundle_sibling", schedule=None)\n',
+            0,
+            1,
+        )
+        rescan(source.read_text(), 0, 0)
 
 
 @pytest.mark.differential

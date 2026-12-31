@@ -36,11 +36,13 @@ pub(crate) fn store_scan(
                  VALUES(CURRENT_TIMESTAMP,?1,?2,?2,?3)",
                 [bundle, path, trace],
             )?;
+            // Only a new snapshot of each DAG clears these flags on recovery.
+            tx.execute(
+                "UPDATE dag SET has_import_errors=1, is_stale=1
+                 WHERE bundle_name=?1 AND relative_fileloc=?2",
+                [bundle, path],
+            )?;
         }
-        tx.execute(
-            "UPDATE dag SET has_import_errors=?3 WHERE bundle_name=?1 AND relative_fileloc=?2",
-            params![bundle, path, files.errors.contains_key(file)],
-        )?;
     }
     Ok(())
 }

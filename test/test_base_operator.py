@@ -39,3 +39,52 @@ def test_base_operator(tmp_path, mode):
         check=True,
         timeout=60,
     )
+
+
+def test_operator_resources(tmp_path, compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-I",
+            "-c",
+            """
+from copy import deepcopy
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow.sdk import DAG, BaseOperator
+
+with DAG("capacity", schedule=None) as dag:
+    BaseOperator(task_id="plain")
+    BaseOperator(task_id="batch", resources={"cpus": 0.5, "ram": None, "disk": 0})
+assert dag.get_task("plain").resources is None
+task = dag.get_task("batch")
+request = task.resources
+assert request.to_dict() == {
+    "cpus": {"name": "CPU", "units_str": "core(s)", "qty": 0.5},
+    "ram": {"name": "RAM", "units_str": "MB", "qty": 2048},
+    "disk": {"name": "Disk", "units_str": "MB", "qty": 0},
+    "gpus": {"name": "GPU", "units_str": "gpu(s)", "qty": 0},
+}
+assert deepcopy(request) == request
+task.resources = request
+assert task.resources is request
+try:
+    task.resources = {"gpus": -1}
+except ValueError:
+    assert task.resources is request
+else:
+    raise AssertionError("negative GPU request accepted")
+task.resources = {}
+assert task.resources.cpus.qty == 1
+""",
+        ],
+        env={
+            **env,
+            "AIRFLOW_HOME": str(tmp_path),
+            "AIRFLOW__OPERATORS__DEFAULT_RAM": "2048",
+        },
+        check=True,
+        timeout=60,
+    )

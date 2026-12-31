@@ -66,7 +66,8 @@ fn chain<'py>(items: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 #[pyfunction(name = "iter_xcom_references")]
 fn iter_xcom_references<'py>(arg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = arg.py();
-    if arg.is_instance(&local(py, "ResolveMixin")?)? {
+    if arg.is_instance(&local(py, "ResolveMixin")?)? || super::mappedoperator::is_expand_input(arg)?
+    {
         return Ok(arg.call_method0("iter_references")?.try_iter()?.into_any());
     }
     let children = if arg.is_instance_of::<PyTuple>()
@@ -829,7 +830,6 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module.add(name, mixins.getattr(name)?)?;
     }
 
-    // Keep Airflow's mixin identities for templating and dependency operations.
     // Delay imports of operators and decorators until methods need them.
     macro_rules! methods {
         ($ns:expr, $($name:literal => $func:ident),* $(,)?) => {

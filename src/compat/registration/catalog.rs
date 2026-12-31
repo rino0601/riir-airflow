@@ -109,8 +109,7 @@ macro_rules! catalog {
         // Share SDK sentinels and mixins with all consumers through Param initialization.
         $add!(param::module, "airflow.sdk.definitions.param" =>
             &[],
-            if $standalone { &[] } else { &["airflow.sdk.definitions._internal.types",
-              "airflow.sdk.definitions._internal.mixins"] });
+            if $standalone { &[] } else { &["airflow.sdk.definitions._internal.types"] });
         $add!(base_auth_manager::module, "airflow.api_fastapi.auth.managers.base_auth_manager" =>
             &[],
             &["airflow.api_fastapi.auth.managers.models.base_user",

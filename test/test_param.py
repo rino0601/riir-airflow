@@ -139,7 +139,23 @@ def test_parameter_contract(tmp_path, mode):
                     DagParam(dag, "missing").resolve({})
                 assert DagParam.deserialize(reference.serialize(), {dag.dag_id: dag}).resolve({}) == "default"
 
+                from airflow.sdk import XComArg, task_group
+
+                with DAG("mapped_references", schedule=None):
+                    @task_group
+                    def consume(item):
+                        assert list(XComArg.iter_xcom_references(item)) == [
+                            (source.operator, "return_value")
+                        ]
+
+                    source = run([1, 2])
+                    consume.expand(item=source)
+
                 from airflow.serialization.serialized_objects import DagSerialization
+
+                required = DAG("required", schedule=None, params={"name": Param(type="string")})
+                restored = DagSerialization.from_dict(DagSerialization.to_dict(required))
+                assert restored.params.dump() == {"name": None}
 
                 restored_dag = DagSerialization.from_dict(DagSerialization.to_dict(dag))
                 assert restored_dag.params["count"] == 2
@@ -166,3 +182,32 @@ def test_parameter_contract(tmp_path, mode):
         timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_task_references_without_sdk_mixins(tmp_path, isolated_airflow):
+    isolated_airflow("sdk/definitions/_internal/mixins.py")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            dedent("""
+                from riir_airflow._bootstrap import activate
+
+                activate()
+                from airflow.sdk import DAG, Param, BaseOperator
+
+                with DAG("references", schedule=None) as dag:
+                    value = dag.param("count", 3)
+                    first = BaseOperator(task_id="first")
+                    first.output >> BaseOperator(task_id="second")
+
+                assert value.resolve({}) == 3
+                assert not Param().has_value
+                assert Param(False).resolve() is False
+                assert dag.get_task("second").upstream_task_ids == {"first"}
+            """),
+        ],
+        cwd=tmp_path,
+        check=True,
+        timeout=60,
+    )

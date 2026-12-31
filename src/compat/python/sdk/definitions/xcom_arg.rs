@@ -1,4 +1,4 @@
-use super::super::bases::xcom;
+use crate::compat::mapped_xcom::lazy_sequence;
 use crate::compat::setup_teardown::SetupTeardownContext;
 use pyo3::exceptions::{
     PyIndexError, PyKeyError, PyNotImplementedError, PyOverflowError, PyTypeError, PyValueError,
@@ -374,69 +374,6 @@ fn as_teardown<'py>(
         }
     }
     Ok(slf.clone())
-}
-
-fn lazy_sequence<'py>(
-    slf: &Bound<'py, PyAny>,
-    ti: &Bound<'py, PyAny>,
-) -> PyResult<Bound<'py, PyAny>> {
-    local(slf.py(), "LazyXComSequence")?.call1((slf, ti, slf.py().None()))
-}
-
-#[pyfunction]
-fn lazy_repr(slf: &Bound<'_, PyAny>) -> PyResult<String> {
-    let length = slf.getattr("length")?.extract::<Option<usize>>()?;
-    Ok(match length {
-        None => "LazyXComSequence(<unevaluated length>)".into(),
-        Some(n) => format!(
-            "LazyXComSequence([{n} item{}])",
-            if n == 1 { "" } else { "s" }
-        ),
-    })
-}
-
-#[pyfunction]
-fn lazy_len<'py>(slf: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let cached = slf.getattr("length")?;
-    if !cached.is_none() {
-        return Ok(cached);
-    }
-    let length = xcom::mapped_value(slf, None)?;
-    slf.setattr("length", &length)?;
-    Ok(length)
-}
-
-#[pyfunction]
-fn lazy_item<'py>(slf: &Bound<'py, PyAny>, key: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    xcom::mapped_value(slf, Some(key))
-}
-
-#[pyfunction]
-fn lazy_equal(slf: &Bound<'_, PyAny>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let py = slf.py();
-    if !other.is_instance(&sequence(py)?)? {
-        return Ok(py.NotImplemented());
-    }
-    let mut right = other.try_iter()?;
-    for left in slf.try_iter()? {
-        let left = left?;
-        if !matches!(right.next().transpose()?, Some(value) if left.eq(&value)?) {
-            return Ok(false.into_pyobject(py)?.to_owned().into_any().unbind());
-        }
-    }
-    Ok(right
-        .next()
-        .transpose()?
-        .is_none()
-        .into_pyobject(py)?
-        .to_owned()
-        .into_any()
-        .unbind())
-}
-
-#[pyfunction]
-fn lazy_hash(slf: &Bound<'_, PyAny>) -> PyResult<isize> {
-    slf.py().get_type::<PyTuple>().call1((slf,))?.hash()
 }
 
 #[pyfunction]
@@ -1039,15 +976,6 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(serialize_xcom_arg, module)?)?;
 
     let sequence = sequence(py)?;
-    let lazy = namespace(py)?;
-    methods!(lazy, "__getitem__" => lazy_item, "__len__" => lazy_len, "__repr__" => lazy_repr, "__eq__" => lazy_equal, "__hash__" => lazy_hash);
-    data_class(
-        module,
-        "LazyXComSequence",
-        &sequence,
-        &lazy,
-        &[("arg", field()?), ("ti", field()?), ("length", field()?)],
-    )?;
     let map_result = namespace(py)?;
     methods!(map_result, "__getitem__" => map_item, "__len__" => map_len);
     data_class(

@@ -15,7 +15,7 @@ static XCOM_MODULE: OnceLock<Py<PyModule>> = OnceLock::new();
 const XCOM_VALUE_WRAPPER: &str = "_XComValueWrapper";
 
 // Defer the Airflow import until the module replacements have been installed.
-fn comms_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn comms_attr<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("airflow.sdk.execution_time.comms")?.getattr(name)
 }
 
@@ -38,7 +38,10 @@ fn kwargs<'py>(
     Ok(kwargs)
 }
 
-fn value_wrapper<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn value_wrapper<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
     module_attr(py, XCOM_VALUE_WRAPPER)?.call1((value,))
 }
 
@@ -238,7 +241,7 @@ fn discard_result<'py>(args: &Bound<'py, PyTuple>) -> PyResult<AsyncStep<'py>> {
     Ok((args.py().None().into_bound(args.py()), None))
 }
 
-fn supervisor_comms(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+pub(crate) fn supervisor_comms(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     py.import("airflow.sdk.execution_time.task_runner")?
         .getattr("SUPERVISOR_COMMS")
 }
@@ -648,7 +651,7 @@ fn lookup_message<'py>(
     comms_attr(py, "GetXCom")?.call((), Some(&message_fields))
 }
 
-fn expect_result(msg: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
+pub(crate) fn expect_result(msg: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
     if msg.is_instance(&comms_attr(msg.py(), name)?)? {
         Ok(())
     } else {
@@ -752,68 +755,6 @@ fn base_xcom_aget_one<'py>(
     )
 }
 
-pub(crate) fn mapped_value<'py>(
-    sequence: &Bound<'py, PyAny>,
-    index: Option<&Bound<'py, PyAny>>,
-) -> PyResult<Bound<'py, PyAny>> {
-    let py = sequence.py();
-    let arg = sequence.getattr("arg")?;
-    let task = arg.getattr("operator")?;
-    let fields = PyDict::new(py);
-    fields.set_item("key", arg.getattr("key")?)?;
-    fields.set_item("dag_id", task.getattr("dag_id")?)?;
-    fields.set_item("task_id", task.getattr("task_id")?)?;
-    fields.set_item("run_id", sequence.getattr("ti")?.getattr("run_id")?)?;
-    let request = match index {
-        None => "GetXComCount",
-        Some(slice) if slice.is_instance_of::<pyo3::types::PySlice>() => {
-            let operator = py.import("operator")?;
-            for name in ["step", "start", "stop"] {
-                let mut value = slice.getattr(name)?;
-                if !value.is_none() {
-                    value = operator.call_method1("index", (value,))?;
-                    if name == "step" && value.eq(0)? {
-                        return Err(PyValueError::new_err("slice step cannot be zero"));
-                    }
-                }
-                fields.set_item(name, value)?;
-            }
-            "GetXComSequenceSlice"
-        }
-        Some(key) => {
-            fields.set_item(
-                "offset",
-                py.import("operator")?.call_method1("index", (key,))?,
-            )?;
-            "GetXComSequenceItem"
-        }
-    };
-    let message = comms_attr(py, request)?.call((), Some(&fields))?;
-    let reply = supervisor_comms(py)?.call_method1("send", (message,))?;
-    if index.is_none() {
-        if reply.is_instance(&comms_attr(py, "ErrorResponse")?)? {
-            return Err(pyo3::exceptions::PyRuntimeError::new_err(reply.unbind()));
-        }
-        expect_result(&reply, "XComCountResponse")?;
-        return reply.getattr("len");
-    }
-    let backend = py
-        .import(super::super::execution_time::xcom::MODULE_PATH)?
-        .getattr("XCom")?;
-    if let Some(key) = index
-        && !key.is_instance_of::<pyo3::types::PySlice>()
-    {
-        if reply.is_instance(&comms_attr(py, "ErrorResponse")?)? {
-            return Err(pyo3::exceptions::PyIndexError::new_err(
-                key.clone().unbind(),
-            ));
-        }
-        expect_result(&reply, "XComSequenceIndexResult")?;
-        return backend.call_method1("_load", (value_wrapper(py, &reply.getattr("root")?)?,));
-    }
-    backend.call_method1("_load_many", (slice_root(&reply)?,))
-}
-
 fn slice_message<'py>(
     py: Python<'py>,
     key: &Bound<'py, PyAny>,
@@ -830,7 +771,7 @@ fn slice_message<'py>(
     comms_attr(py, "GetXComSequenceSlice")?.call((), Some(&fields))
 }
 
-fn slice_root<'py>(msg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn slice_root<'py>(msg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     expect_result(msg, "XComSequenceSliceResult")?;
     msg.getattr("root")
 }

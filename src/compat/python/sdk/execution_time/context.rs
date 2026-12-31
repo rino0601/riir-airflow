@@ -355,7 +355,11 @@ fn context_to_airflow_vars<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = context.py();
     let result = PyDict::new(py);
-    let extra = object(py, "airflow.settings", "get_airflow_context_vars")?.call1((context,))?;
+    let extra = crate::compat::python::policies::collection_hooks(py)?.call_method(
+        "get_airflow_context_vars",
+        (),
+        Some(&fields(py, [("context", context.clone())])?),
+    )?;
     for entry in extra.call_method0("items")?.try_iter()? {
         let (key, value): (Bound<'_, PyAny>, Bound<'_, PyAny>) = entry?.extract()?;
         let key = key

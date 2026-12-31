@@ -6,8 +6,8 @@ from importlib.metadata import distribution
 import pytest
 
 
-@pytest.mark.parametrize("activate", [False, True], ids=["upstream", "riir"])
-def test_cluster_policy_registration_and_application(tmp_path, activate):
+@pytest.fixture
+def policy_plugin(tmp_path):
     (tmp_path / "policy_probe.py").write_text(
         """
 from airflow.policies import hookimpl
@@ -26,6 +26,8 @@ def task_instance_mutation_hook(task_instance):
 
 @hookimpl
 def get_airflow_context_vars(context):
+    if isinstance(context, dict):
+        return context.get("extra")
     if context.value:
         return {"PLUGIN_CONTEXT": context.value}
 
@@ -41,6 +43,37 @@ def get_dagbag_import_timeout(dag_file_path):
     (metadata / "entry_points.txt").write_text(
         "[airflow.policy]\npolicy-probe = policy_probe\n"
     )
+
+
+def test_task_context_policy(policy_plugin, tmp_path, compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-c",
+            """
+from types import SimpleNamespace
+from riir_airflow._bootstrap import activate
+activate()
+from airflow.sdk.execution_time.context import context_to_airflow_vars
+
+context = {"task_instance": SimpleNamespace(task_id="load")}
+assert context_to_airflow_vars(context) == {"airflow.ctx.task_id": "load"}
+context["extra"] = {"region": "east", "task_id": "ignored"}
+assert context_to_airflow_vars(context, in_env_var_format=True) == {
+    "AIRFLOW_CTX_TASK_ID": "load", "AIRFLOW_CTX_REGION": "east",
+}
+""",
+        ],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize("activate", [False, True], ids=["upstream", "riir"])
+def test_cluster_policy_registration_and_application(tmp_path, activate, policy_plugin):
     (tmp_path / "airflow_local_settings.py").write_text(
         """
 from airflow.exceptions import AirflowClusterPolicyViolation

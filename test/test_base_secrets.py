@@ -97,3 +97,51 @@ assert isinstance(WorkerBackend().get_connection("service"), SDKConnection)
         timeout=60,
         check=True,
     )
+
+
+def test_custom_backend_without_airflow(compat_runtime):
+    python, _, env = compat_runtime
+    subprocess.run(
+        [
+            python,
+            "-I",
+            "-c",
+            """
+from riir_airflow._bootstrap import activate
+
+activate()
+from airflow.secrets.base_secrets import BaseSecretsBackend
+from airflow.sdk import Connection
+from airflow.sdk.configuration import initialize_secrets_backends
+
+class Legacy(BaseSecretsBackend):
+    def get_conn_value(self, conn_id):
+        if conn_id == "service":
+            return " http://legacy.example "
+
+class Scoped(BaseSecretsBackend):
+    def get_conn_value(self, conn_id, **kwargs):
+        team = kwargs["team_name"]
+        if team == "denied":
+            raise TypeError("denied")
+        return '{"conn_type":"http","host":"' + team + '.example"}'
+
+legacy = Legacy()
+assert legacy.get_connection("missing") is None
+assert legacy.get_connection("service", team_name="red").host == "legacy.example"
+backend, = initialize_secrets_backends(default_backends=["__main__.Scoped"])
+conn = backend.get_connection("service", team_name="red")
+assert isinstance(conn, Connection)
+assert (conn.conn_id, conn.host) == ("service", "red.example")
+try:
+    backend.get_connection("service", team_name="denied")
+except TypeError as exc:
+    assert exc.args == ("denied",)
+else:
+    raise AssertionError("backend failure swallowed")
+""",
+        ],
+        env=env,
+        check=True,
+        timeout=60,
+    )

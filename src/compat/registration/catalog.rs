@@ -20,7 +20,7 @@ macro_rules! catalog {
             &["airflow.executors.workloads",
               "airflow.executors.executor_loader",
               "airflow.utils.log.logging_mixin"]);
-        $add!(base_secrets::module, "airflow.secrets.base_secrets" => &[], &["airflow._shared.secrets_backend.base"]);
+        $add!(base_secrets::module, "airflow.secrets.base_secrets" => &[], &[]);
         $add!(plugins_manager::module, "airflow.plugins_manager" => &[], &[]);
         $add!(policies::module, "airflow.policies" => &[], &[]);
         $add!(retry_policy::module, "airflow.sdk.definitions.retry_policy" => &[], &[]);

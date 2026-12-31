@@ -63,6 +63,21 @@ pub(crate) struct FileParse {
 }
 
 impl Inventory {
+    pub(crate) fn stale(&self, location: &Path, parsed: Option<&str>, threshold: i32) -> bool {
+        let Some(file) = location.ancestors().find_map(|path| self.0.get(path)) else {
+            return true;
+        };
+        if !file.definitions.contains(location) {
+            return true;
+        }
+        let Some((finished, parsed)) = file.finished.zip(parsed) else {
+            return false;
+        };
+        chrono::NaiveDateTime::parse_from_str(parsed, "%Y-%m-%d %H:%M:%S%.f").is_ok_and(|time| {
+            finished.naive_utc() - time > chrono::TimeDelta::seconds(threshold.into())
+        })
+    }
+
     // Archive members share one physical file but have distinct DAG locations.
     pub(crate) fn listed(&mut self, root: &Path, source: &Path) -> Option<&mut FileParse> {
         let location = root.join(source);

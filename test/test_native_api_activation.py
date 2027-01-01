@@ -1432,6 +1432,7 @@ print(json.dumps({
 
 
 def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
+    import pickle
     import sqlite3
     from contextlib import closing
     from pathlib import Path
@@ -1630,13 +1631,27 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
     from datetime import timedelta
     from airflow.sdk import Label, TaskGroup
     with TaskGroup("outer"), TaskGroup("inner", doc_md="source"):
-        producer = run.override(max_retry_delay=timedelta(seconds=2.5))()
+        producer = run.override(resources={"cpus": 2}, max_retry_delay=timedelta(seconds=2.5))()
+    consume = consume.override(executor_config={"requested": producer.operator.resources})
     producer >> Label("approved") >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
 """,
         )
         probe.write_text(pipeline)
-        (folder / probe.name).write_text(pipeline)
+        (folder / probe.name).write_text(
+            pipeline.replace(
+                "run.override(",
+                "run.override(executor_config={'tags': {'a', 'b'}, 'cpu': 2}, ",
+            )
+        )
         parse()
+        [(config,)] = db.execute(
+            "SELECT executor_config FROM task_instance WHERE task_id='outer.inner.run'"
+        ).fetchall()
+        assert pickle.loads(config) == {"tags": {"a", "b"}, "cpu": 2}
+        [(consumer,)] = db.execute(
+            "SELECT executor_config FROM task_instance WHERE task_id='consume'"
+        ).fetchall()
+        assert pickle.loads(consumer)["requested"]["cpus"]["qty"] == 2
         assert db.execute(
             """SELECT x.key, x.value FROM xcom_v2 x
                JOIN task_instance t ON t.id=x.task_instance_id

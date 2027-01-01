@@ -2209,21 +2209,25 @@ pub(crate) fn _create_manual_run(
         conf,
         user: py.import("getpass")?.call_method0("getuser")?.extract()?,
     }
-    .create(database, |name, settings, logical| {
-        let class = crate::compat::dag_snapshot::registered_timetable(py, name)?;
-        let args = py
-            .import("json")?
-            .call_method1("loads", (settings.to_string(),))?;
-        let tt = class.call_method1("deserialize", (args,))?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item(
-            "run_after",
-            py.import("pendulum")?.call_method1("parse", (logical,))?,
-        )?;
-        let interval = tt.call_method("infer_manual_data_interval", (), Some(&kwargs))?;
-        Ok((
-            stamp(&utc_date(interval.getattr("start")?, &default)?)?,
-            stamp(&utc_date(interval.getattr("end")?, &default)?)?,
-        ))
-    })
+    .create(
+        database,
+        |value| crate::compat::dag_snapshot::executor_config(py, value),
+        |name, settings, logical| {
+            let class = crate::compat::dag_snapshot::registered_timetable(py, name)?;
+            let args = py
+                .import("json")?
+                .call_method1("loads", (settings.to_string(),))?;
+            let tt = class.call_method1("deserialize", (args,))?;
+            let kwargs = PyDict::new(py);
+            kwargs.set_item(
+                "run_after",
+                py.import("pendulum")?.call_method1("parse", (logical,))?,
+            )?;
+            let interval = tt.call_method("infer_manual_data_interval", (), Some(&kwargs))?;
+            Ok((
+                stamp(&utc_date(interval.getattr("start")?, &default)?)?,
+                stamp(&utc_date(interval.getattr("end")?, &default)?)?,
+            ))
+        },
+    )
 }

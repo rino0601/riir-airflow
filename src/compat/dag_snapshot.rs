@@ -73,8 +73,124 @@ fn serialized_asset<'py>(
     Ok(Some(wrapper))
 }
 
+fn qualified(value: &Obj<'_>) -> PyResult<String> {
+    let class = value.get_type();
+    Ok(format!(
+        "{}.{}",
+        class.getattr("__module__")?,
+        class.getattr("__qualname__")?
+    ))
+}
+
+// Deadline intervals and callback arguments use SDK serde, not v3 field tags.
+fn deadline_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = value.py();
+    if value.is_none()
+        || value.is_instance_of::<pyo3::types::PyInt>()
+        || value.is_instance_of::<pyo3::types::PyFloat>()
+        || value.is_instance_of::<pyo3::types::PyString>()
+    {
+        return Ok(value);
+    }
+    if let Ok(dict) = value.cast::<PyDict>() {
+        let result = PyDict::new(py);
+        for (key, item) in dict.iter() {
+            result.set_item(key.str()?, deadline_value(item)?)?;
+        }
+        return Ok(result.into_any());
+    }
+    if value.is_instance_of::<PyList>() {
+        let items = PyList::empty(py);
+        for v in value.try_iter()? {
+            items.append(deadline_value(v?)?)?;
+        }
+        return Ok(items.into_any());
+    }
+    let class = qualified(&value)?;
+    let (version, content) = match class.as_str() {
+        "datetime.timedelta" => (2, value.call_method0("total_seconds")?),
+        "datetime.date" | "pendulum.date.Date" => (2, value.call_method0("isoformat")?),
+        "datetime.datetime" | "pendulum.datetime.DateTime" => {
+            let data = PyDict::new(py);
+            data.set_item("timestamp", value.call_method0("timestamp")?)?;
+            let zone = value.getattr("tzinfo")?;
+            if zone.is_none() {
+                data.set_item("tz", py.None())?;
+            } else {
+                let tz = PyList::empty(py);
+                tz.append(encode_zone(zone.clone())?)?;
+                tz.append(qualified(&zone)?)?;
+                tz.append(1)?;
+                tz.append(true)?;
+                data.set_item("tz", tz)?;
+            }
+            (2, data.into_any())
+        }
+        "builtins.set" | "builtins.tuple" | "builtins.frozenset" => {
+            (1, py.import("builtins")?.call_method1("list", (&value,))?)
+        }
+        "uuid.UUID" => (1, value.str()?.into_any()),
+        _ => {
+            let data = if value.hasattr("serialize")? {
+                value.call_method0("serialize")?
+            } else if py
+                .import("dataclasses")?
+                .call_method1("is_dataclass", (&value,))?
+                .is_truthy()?
+            {
+                py.import("dataclasses")?
+                    .call_method1("asdict", (&value,))?
+            } else if py
+                .import("attrs")?
+                .call_method1("has", (value.get_type(),))?
+                .is_truthy()?
+            {
+                py.import("attrs")?.call_method1("asdict", (&value,))?
+            } else {
+                return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                    "Unsupported deadline value {class}"
+                )));
+            };
+            (
+                value
+                    .getattr("__version__")
+                    .map_or(Ok(0), |v| v.extract::<i32>())?,
+                data,
+            )
+        }
+    };
+    let encoded = PyDict::new(py);
+    encoded.set_item("__classname__", class)?;
+    encoded.set_item("__version__", version)?;
+    encoded.set_item("__data__", deadline_value(content)?)?;
+    Ok(encoded.into_any())
+}
+
+fn deadline<'py>(alert: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let py = alert.py();
+    let data = PyDict::new(py);
+    data.set_item("name", alert.getattr("name")?)?;
+    let reference = alert.getattr("reference")?;
+    let definition = reference.call_method0("serialize_reference")?;
+    if !reference
+        .get_type()
+        .getattr("__module__")?
+        .eq("airflow.sdk.definitions.deadline")?
+    {
+        definition.set_item("__class_path", qualified(&reference)?)?;
+    }
+    data.set_item("reference", definition)?;
+    for name in ["interval", "callback"] {
+        data.set_item(name, deadline_value(alert.getattr(name)?)?)?;
+    }
+    Ok(data)
+}
+
 fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = value.py();
+    if value.is_instance_of::<pyo3::types::PyFloat>() && !value.extract::<f64>()?.is_finite() {
+        return Ok(value.str()?.into_any());
+    }
     if value.is_none()
         || value.is_instance_of::<pyo3::types::PyInt>()
         || value.is_instance_of::<pyo3::types::PyString>()
@@ -85,9 +201,19 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let (kind, content) = if let Ok(dict) = value.cast::<PyDict>() {
         let values = PyDict::new(py);
         for (key, item) in dict.iter() {
-            values.set_item(key, serialized_value(item)?)?;
+            values.set_item(key.str()?, serialized_value(item)?)?;
         }
         ("dict", values.into_any())
+    } else if value.is_instance_of::<PySet>() {
+        let items = PyList::empty(py);
+        for item in value.try_iter()? {
+            items.append(serialized_value(item?)?)?;
+        }
+        let sorted = match py.import("builtins")?.call_method1("sorted", (&items,)) {
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => items.into_any(),
+            other => other?,
+        };
+        ("set", sorted)
     } else if value.is_instance_of::<PyList>() || value.is_instance_of::<pyo3::types::PyTuple>() {
         let items = PyList::empty(py);
         for item in value.try_iter()? {
@@ -112,15 +238,110 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
             py.import(xcom_arg::MODULE_PATH)?
                 .call_method1("serialize_xcom_arg", (&value,))?,
         )
+    } else if value.is_instance(
+        &py.import("airflow.sdk.definitions.param")?
+            .getattr("Param")?,
+    )? {
+        ("param", encoded_param(&value)?.into_any())
+    } else if value.is_instance_of::<crate::compat::operator_resources::Resources>() {
+        return value.call_method0("to_dict");
+    } else if value.is_instance(&py.import("builtins")?.getattr("KeyError")?)?
+        || value.is_instance(&py.import("builtins")?.getattr("AttributeError")?)?
+    {
+        let error = PyDict::new(py);
+        error.set_item("exc_cls_name", value.get_type().name()?)?;
+        error.set_item("args", PyList::new(py, [value.getattr("args")?])?)?;
+        error.set_item("kwargs", PyDict::new(py))?;
+        ("base_exc_ser", serialized_value(error.into_any())?)
+    } else if value.hasattr("serialize")?
+        && value.is_instance(
+            &py.import("airflow.exceptions")?
+                .getattr("AirflowException")?,
+        )?
+    {
+        let args = value.call_method0("serialize")?;
+        let error = PyDict::new(py);
+        for (i, k) in ["exc_cls_name", "args", "kwargs"].iter().enumerate() {
+            error.set_item(*k, args.get_item(i)?)?;
+        }
+        ("airflow_exc_ser", serialized_value(error.into_any())?)
+    } else if value.get_type().name()?.eq("V1Pod")
+        && let Some(client) = py
+            .import("sys")?
+            .getattr("modules")?
+            .cast::<PyDict>()?
+            .get_item("kubernetes.client")?
+        && value.is_instance(&client.getattr("V1Pod")?)?
+    {
+        (
+            "k8s.V1Pod",
+            client
+                .getattr("ApiClient")?
+                .call0()?
+                .call_method1("sanitize_for_serialization", (&value,))?,
+        )
+    } else if value.is_callable() {
+        return hook_source(&value);
+    } else if value.is_instance(
+        &py.import("airflow.sdk.definitions.deadline")?
+            .getattr("DeadlineAlert")?,
+    )? {
+        ("deadline_alert", deadline(&value)?.into_any())
+    } else if value.is_instance(
+        &py.import("dateutil.relativedelta")?
+            .getattr("relativedelta")?,
+    )? {
+        let attrs = PyDict::new(py);
+        for (k, v) in value.getattr("__dict__")?.cast::<PyDict>()?.iter() {
+            let name = k.extract::<&str>()?;
+            if name.starts_with('_') || !v.is_truthy()? {
+                continue;
+            }
+            if name == "weekday" {
+                let day = PyList::new(py, [v.getattr("weekday")?])?;
+                if active(&v, &["n"])? {
+                    day.append(v.getattr("n")?)?;
+                }
+                attrs.set_item(k, day)?;
+            } else {
+                attrs.set_item(k, v)?;
+            }
+        }
+        ("relativedelta", attrs.into_any())
+    } else if value.is_instance(&py.import("pendulum")?.getattr("Timezone")?)?
+        || value.is_instance(&py.import("pendulum")?.getattr("FixedTimezone")?)?
+    {
+        ("timezone", encode_zone(value)?)
     } else if let Some(asset) = serialized_asset(&value, None)? {
         return Ok(asset.into_any());
     } else {
-        return Ok(value);
+        return Ok(value.str()?.into_any());
     };
     let wrapper = PyDict::new(py);
     wrapper.set_item("__type", kind)?;
     wrapper.set_item("__var", content)?;
     Ok(wrapper.into_any())
+}
+
+fn encoded_param<'py>(param: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let py = param.py();
+    let entry = PyDict::new(py);
+    entry.set_item(
+        "__class",
+        format!(
+            "{}.{}",
+            param.getattr("__module__")?,
+            param.get_type().name()?
+        ),
+    )?;
+    for name in ["value", "description", "schema", "source"] {
+        let value = param.getattr(name)?;
+        entry.set_item(
+            if name == "value" { "default" } else { name },
+            serialized_value(value)?,
+        )?;
+    }
+    Ok(entry)
 }
 
 fn params<'py>(owner: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
@@ -130,22 +351,7 @@ fn params<'py>(owner: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
     for key in params.try_iter()? {
         let key = key?;
         let param = params.call_method1("get_param", (&key,))?;
-        let entry = PyDict::new(py);
-        entry.set_item(
-            "__class",
-            format!(
-                "{}.{}",
-                param.getattr("__module__")?,
-                param.get_type().name()?
-            ),
-        )?;
-        for name in ["value", "description", "schema", "source"] {
-            let value = param.getattr(name)?;
-            entry.set_item(
-                if name == "value" { "default" } else { name },
-                serialized_value(value)?,
-            )?;
-        }
+        let entry = encoded_param(&param)?;
         result.append((key, entry))?;
     }
     Ok(result)
@@ -218,26 +424,61 @@ fn operator<'py>(
     task: &Obj<'py>,
     products: &mut Vec<(String, String)>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    if active(
-        task,
-        &[
-            "executor_config",
-            "max_active_tis_per_dag",
-            "max_active_tis_per_dagrun",
-            "start_trigger_args",
-        ],
-    )? {
-        return Ok(None);
-    }
     let mapped = active(task, &["_is_mapped"])?;
     let py = task.py();
     let data = PyDict::new(py);
+    if active(task, &["operator_extra_links"])? {
+        let links = PyDict::new(py);
+        let mut extra = task.getattr("operator_extra_links")?;
+        if extra.is_instance(&py.import("builtins")?.getattr("property")?)? {
+            extra = extra.call_method1("__get__", (task,))?;
+        }
+        for link in extra.try_iter()? {
+            let link = link?;
+            links.set_item(link.getattr("name")?, link.getattr("xcom_key")?)?;
+        }
+        data.set_item("_operator_extra_links", links)?;
+    }
+    for (name, key) in [
+        ("inherits_from_empty_operator", "_is_empty"),
+        ("inherits_from_skipmixin", "_can_skip_downstream"),
+        ("is_stub", "is_stub"),
+    ] {
+        if active(task, &[name])? {
+            data.set_item(key, true)?;
+        }
+    }
+    if !mapped && active(task, &["executor_config"])? {
+        data.set_item(
+            "executor_config",
+            serialized_value(task.getattr("executor_config")?)?,
+        )?;
+    }
+    if active(task, &["start_trigger_args"])? {
+        let args = task.getattr("start_trigger_args")?;
+        let trigger = fields(&args, &["trigger_cls", "next_method"])?;
+        trigger.set_item("__type", "START_TRIGGER_ARGS")?;
+        for key in ["trigger_kwargs", "next_kwargs"] {
+            trigger.set_item(key, serialized_value(args.getattr(key)?)?)?;
+        }
+        let timeout = args.getattr("timeout")?;
+        trigger.set_item(
+            "timeout",
+            if timeout.is_truthy()? {
+                timeout.call_method0("total_seconds")?
+            } else {
+                py.None().into_bound(py)
+            },
+        )?;
+        data.set_item("start_trigger_args", trigger)?;
+    }
     for name in task.call_method0("get_serialized_fields")?.try_iter()? {
         let name = name?.extract::<String>()?;
         if matches!(
             name.as_str(),
             "params"
                 | "executor_config"
+                | "start_trigger_args"
                 | "inlets"
                 | "outlets"
                 | "downstream_task_ids"
@@ -255,6 +496,12 @@ fn operator<'py>(
                 "start_date" | "end_date" => value.call_method0("timestamp")?,
                 "execution_timeout" | "retry_delay" | "max_retry_delay" => {
                     value.call_method0("total_seconds")?
+                }
+                "weight_rule"
+                    if !value.is_instance_of::<pyo3::types::PyString>()
+                        && !value.hasattr("value")? =>
+                {
+                    pyo3::types::PyString::new(py, &qualified(&value)?).into_any()
                 }
                 "weight_rule" | "trigger_rule" => value.getattr("value").unwrap_or(value),
                 _ => value,
@@ -426,11 +673,14 @@ fn template_field(value: Obj<'_>) -> PyResult<Obj<'_>> {
 }
 
 fn timezone<'py>(obj: &Obj<'py>) -> PyResult<Obj<'py>> {
-    let zone = obj.getattr("timezone")?;
-    if zone.is_instance(&obj.py().import("pendulum")?.getattr("FixedTimezone")?)? {
+    encode_zone(obj.getattr("timezone")?)
+}
+
+fn encode_zone(zone: Obj<'_>) -> PyResult<Obj<'_>> {
+    if zone.is_instance(&zone.py().import("pendulum")?.getattr("FixedTimezone")?)? {
         let offset = zone.getattr("offset")?;
         if offset.eq(0)? {
-            return Ok(pyo3::types::PyString::new(obj.py(), "UTC").into_any());
+            return Ok(pyo3::types::PyString::new(zone.py(), "UTC").into_any());
         }
         return Ok(offset);
     }
@@ -613,24 +863,13 @@ fn timetable<'py>(
 pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
     let py = scan.py();
     let json = py.import("json")?;
-    let sorted = PyDict::new(py);
-    sorted.set_item("sort_keys", true)?;
+
     let mut snapshots = Vec::new();
     let dags = scan.as_any().get_item("dags")?;
     let sources = scan.as_any().get_item("sources")?;
     // Keep the complete scan on one persistence path for unsupported SDK types.
     for (key, dag) in dags.cast::<PyDict>()?.iter() {
-        if !sources.contains(&key)?
-            || active(
-                &dag,
-                &[
-                    "deadline",
-                    "allowed_run_types",
-                    "dagrun_timeout",
-                    "access_control",
-                ],
-            )?
-        {
+        if !sources.contains(&key)? {
             return Ok(None);
         }
         let mut warnings = Vec::new();
@@ -772,9 +1011,30 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             edges.push(edge);
         }
         data.set_item("dag_dependencies", edges)?;
-        for name in ["deadline", "allowed_run_types"] {
-            data.set_item(name, py.None())?;
+        let timeout = dag.getattr("dagrun_timeout")?;
+        if !timeout.is_none() {
+            data.set_item("dagrun_timeout", timeout.call_method0("total_seconds")?)?;
         }
+        let access = dag.getattr("access_control")?;
+        if !access.is_none() {
+            data.set_item("access_control", serialized_value(access)?)?;
+        }
+        let runs = dag.getattr("allowed_run_types")?;
+        data.set_item(
+            "allowed_run_types",
+            if runs.is_truthy()? {
+                py.import("builtins")?.call_method1("sorted", (runs,))?
+            } else {
+                py.None().into_bound(py)
+            },
+        )?;
+        let alerts = PyList::empty(py);
+        if active(&dag, &["deadline"])? {
+            for alert in dag.getattr("deadline")?.try_iter()? {
+                alerts.append(deadline(&alert?)?)?;
+            }
+        }
+        data.set_item("deadline", (!alerts.is_empty()).then_some(alerts))?;
         let payload = PyDict::new(py);
         payload.set_item("__version", 3)?;
         payload.set_item("dag", &data)?;
@@ -792,18 +1052,13 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 .extract()?,
         };
         let encoded = crate::dag_store::compact(&encoded)?;
-        let canonical = crate::dag_store::canonical(&encoded)?;
-        let normalized = json.call_method1("loads", (canonical,))?;
-        let text = json
-            .call_method("dumps", (normalized,), Some(&sorted))?
-            .extract::<String>()?;
         snapshots.push(Snapshot {
             id: key.extract()?,
             bundle: dag.getattr("bundle_name")?.extract()?,
             owner: dag.getattr("owner")?.extract()?,
             paused,
             custom,
-            hash: digest(py, &text)?,
+            hash: String::new(),
             language,
             warnings,
             source_hash: digest(py, &source)?,
@@ -812,4 +1067,162 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         });
     }
     Ok(Some(snapshots))
+}
+
+pub(super) fn dag_hash(
+    py: Python<'_>,
+    canonical: String,
+) -> Result<String, crate::dag_test::Error> {
+    let hash = || -> PyResult<String> {
+        let json = py.import("json")?;
+        let sorted = PyDict::new(py);
+        sorted.set_item("sort_keys", true)?;
+        let normalized = json.call_method1("loads", (canonical,))?;
+        digest(
+            py,
+            &json
+                .call_method("dumps", (normalized,), Some(&sorted))?
+                .extract::<String>()?,
+        )
+    };
+    hash().map_err(|err| crate::dag_test::Error::Unsupported(err.to_string()))
+}
+
+// Unwrap only v3 value nodes. Keys in a user dictionary are never type tags.
+fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = value.py();
+    if value.is_instance_of::<PyList>() {
+        let list = PyList::empty(py);
+        for item in value.try_iter()? {
+            list.append(restored_value(item?)?)?;
+        }
+        return Ok(list.into_any());
+    }
+    if !value.is_instance_of::<PyDict>() {
+        return Ok(value);
+    }
+    // Resources.to_dict() is already a plain record in the v3 wire format.
+    if !value.contains("__type")? && !value.contains("__var")? {
+        return Ok(value);
+    }
+    let kind = value.get_item("__type")?.extract::<String>()?;
+    let inner = value.get_item("__var")?;
+    match kind.as_str() {
+        "dict" => {
+            let result = PyDict::new(py);
+            for (k, v) in inner.cast::<PyDict>()?.iter() {
+                result.set_item(k, restored_value(v)?)?;
+            }
+            Ok(result.into_any())
+        }
+        "tuple" | "set" => py
+            .import("builtins")?
+            .call_method1(kind.as_str(), (restored_value(inner)?,)),
+        "timedelta" => py.import("datetime")?.call_method1("timedelta", (0, inner)),
+        "datetime" => py
+            .import("pendulum")?
+            .call_method1("from_timestamp", (inner,)),
+        "timezone" => py.import("pendulum")?.call_method1("timezone", (inner,)),
+        "relativedelta" => {
+            let args = inner.cast::<PyDict>()?.copy()?;
+            let module = py.import("dateutil.relativedelta")?;
+            if let Some(day) = args.get_item("weekday")? {
+                let weekday = module.getattr("weekday")?.call1(pyo3::types::PyTuple::new(
+                    py,
+                    day.try_iter()?.collect::<PyResult<Vec<_>>>()?,
+                )?)?;
+                args.set_item("weekday", weekday)?;
+            }
+            module.getattr("relativedelta")?.call((), Some(&args))
+        }
+        "arg_not_set" => py
+            .import("airflow.sdk.definitions.param")?
+            .getattr("NOTSET"),
+        "param" => {
+            let kwargs = PyDict::new(py);
+            for field in ["description", "schema", "source"] {
+                kwargs.set_item(field, restored_value(inner.get_item(field)?)?)?;
+            }
+            py.import("airflow.sdk.definitions.param")?
+                .getattr("Param")?
+                .call(
+                    (restored_value(inner.get_item("default")?)?,),
+                    Some(&kwargs),
+                )
+        }
+        "k8s.V1Pod" => {
+            // A provider that supplies a pod also supplies its client.
+            let client = py
+                .import("sys")?
+                .getattr("modules")?
+                .get_item("kubernetes.client")?;
+            let api = client
+                .getattr("ApiClient")?
+                .call1((client.getattr("Configuration")?.call0()?,))?;
+            let response = py.import("types")?.getattr("SimpleNamespace")?.call0()?;
+            response.setattr("data", py.import("json")?.call_method1("dumps", (inner,))?)?;
+            api.call_method1("deserialize", (response, "V1Pod"))
+        }
+        "airflow_exc_ser" => {
+            let exc = restored_value(inner)?;
+            let name = exc.get_item("exc_cls_name")?.extract::<String>()?;
+            let invalid =
+                || pyo3::exceptions::PyValueError::new_err("Unknown stored Airflow exception");
+            let (path, symbol) = name.rsplit_once('.').ok_or_else(invalid)?;
+            let modules = py.import("sys")?.getattr("modules")?;
+            let module = modules
+                .cast::<PyDict>()?
+                .get_item(path)?
+                .ok_or_else(invalid)?;
+            let class = module
+                .cast::<PyModule>()?
+                .dict()
+                .get_item(symbol)?
+                .ok_or_else(invalid)?;
+            let base = py
+                .import("airflow.exceptions")?
+                .getattr("AirflowException")?;
+            if !class.cast::<pyo3::types::PyType>()?.is_subclass(&base)? {
+                return Err(invalid());
+            }
+            class.call(
+                exc.get_item("args")?.cast::<pyo3::types::PyTuple>()?,
+                Some(exc.get_item("kwargs")?.cast::<PyDict>()?),
+            )
+        }
+        "asset_ref" => py
+            .import("airflow.sdk.definitions.asset")?
+            .getattr("Asset")?
+            .call_method("ref", (), Some(inner.cast::<PyDict>()?)),
+        "asset" => py
+            .import("airflow.sdk.definitions.asset")?
+            .getattr("Asset")?
+            .call((), Some(inner.cast::<PyDict>()?)),
+        "base_exc_ser" => {
+            let exc = restored_value(inner)?;
+            let class = match exc.get_item("exc_cls_name")?.extract::<String>()?.as_str() {
+                "KeyError" => py.get_type::<pyo3::exceptions::PyKeyError>(),
+                "AttributeError" => py.get_type::<pyo3::exceptions::PyAttributeError>(),
+                _ => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(
+                        "Unsupported stored exception",
+                    ));
+                }
+            };
+            class.call1((exc.get_item("args")?.get_item(0)?,))
+        }
+        _ => Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "Unsupported executor configuration value {kind}"
+        ))),
+    }
+}
+
+pub(crate) fn executor_config(py: Python<'_>, encoded: &serde_json::Value) -> PyResult<Vec<u8>> {
+    let raw = py
+        .import("json")?
+        .call_method1("loads", (encoded.to_string(),))?;
+    let config = restored_value(raw)?;
+    py.import("pickle")?
+        .call_method1("dumps", (config, 5))?
+        .extract()
 }

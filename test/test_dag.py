@@ -41,10 +41,20 @@ def test_manual_run_options(tmp_path, migrated_db_factory, mode, filename):
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
         DAG_TEST_NATIVE=str(mode == "riir"),
     )
-    migrated_db_factory.prepare(tmp_path, env)
+    database = migrated_db_factory.prepare(tmp_path, env)
     subprocess.run(
         [sys.executable, str(probe)], env=env, cwd=tmp_path, check=True, timeout=90
     )
+    if filename == "dag_test_probe.py":
+        with closing(sqlite3.connect(database)) as db:
+            assert db.execute(
+                """SELECT try_number,state,working_set,archived_reason
+                   FROM task_instance WHERE dag_id='manual_options' AND task_id='retry_once'
+                   ORDER BY try_number"""
+            ).fetchall() == [
+                (1, "up_for_retry", None, "retry"),
+                (2, "success", 1, None),
+            ]
 
 
 def test_execution_enums(tmp_path):

@@ -4,7 +4,7 @@ use pyo3::sync::PyOnceLock;
 use pyo3::types::{IntoPyDict, PyByteArray, PyBytes, PyDict, PyList, PyString};
 
 pub const MODULE_PATH: &str = "airflow.sdk.definitions.mappedoperator";
-const INPUT: &str = "airflow.sdk.definitions._internal.expandinput";
+
 const OPERATOR: &str = "airflow.sdk.bases.operator";
 const DUPLICATE: &str = "unmappable or already specified";
 const IDENTITY: [&str; 5] = ["task_id", "dag", "task_group", "start_date", "end_date"];
@@ -28,6 +28,36 @@ struct MappingInput {
 
 #[pymethods]
 impl MappingInput {
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let name = if self.kind == "list-of-dicts" {
+            "ListOfDictsExpandInput"
+        } else {
+            "DictOfListsExpandInput"
+        };
+        Ok(format!("{name}(value={})", self.value.bind(py).repr()?))
+    }
+
+    fn iter_references<'p>(&self, py: Python<'p>) -> PyResult<Obj<'p>> {
+        let input = self.value.bind(py);
+        let class = xcom(py)?;
+        if input.is_instance(&class)? {
+            return input.call_method0("iter_references");
+        }
+        let items = if self.kind == "dict-of-lists" {
+            input.call_method0("values")?
+        } else {
+            input.clone()
+        };
+        let refs = PyList::empty(py);
+        for item in items.try_iter()? {
+            let item = item?;
+            if item.is_instance(&class)? {
+                refs.call_method1("extend", (item.call_method0("iter_references")?,))?;
+            }
+        }
+        Ok(refs.try_iter()?.into_any())
+    }
+
     fn resolve<'p>(&self, context: Obj<'p>) -> PyResult<(Obj<'p>, Obj<'p>)> {
         let py = context.py();
         let index = context
@@ -82,14 +112,6 @@ impl MappingInput {
 
 pub(crate) fn mapping_input(value: Obj<'_>, kwargs: bool) -> PyResult<Obj<'_>> {
     let py = value.py();
-    if crate::compat::python::api_fastapi::installed(py)? {
-        let class = if kwargs {
-            "ListOfDictsExpandInput"
-        } else {
-            "DictOfListsExpandInput"
-        };
-        return sym(py, INPUT, class)?.call1((value,));
-    }
     let kind = if kwargs {
         "list-of-dicts"
     } else {
@@ -105,15 +127,31 @@ pub(crate) fn mapping_input(value: Obj<'_>, kwargs: bool) -> PyResult<Obj<'_>> {
     .into_any())
 }
 
-pub(super) fn is_expand_input(value: &Obj<'_>) -> PyResult<bool> {
-    matches_input(
-        value,
-        &[
-            "MappedArgument",
-            "DictOfListsExpandInput",
-            "ListOfDictsExpandInput",
-        ],
-    )
+#[pyclass(frozen)]
+pub(crate) struct MappedArgument {
+    #[pyo3(get)]
+    pub input: Py<PyAny>,
+    #[pyo3(get)]
+    pub key: String,
+}
+
+#[pymethods]
+impl MappedArgument {
+    fn iter_references<'p>(&self, py: Python<'p>) -> PyResult<Obj<'p>> {
+        self.input.bind(py).call_method0("iter_references")
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        Ok(format!(
+            "MappedArgument(_input={}, _key={})",
+            self.input.bind(py).repr()?,
+            PyString::new(py, &self.key).repr()?
+        ))
+    }
+}
+
+pub(super) fn is_expand_input(value: &Obj<'_>) -> bool {
+    value.is_instance_of::<MappingInput>() || value.is_instance_of::<MappedArgument>()
 }
 
 pub(crate) fn is_mappable(value: &Obj<'_>) -> PyResult<bool> {
@@ -122,23 +160,7 @@ pub(crate) fn is_mappable(value: &Obj<'_>) -> PyResult<bool> {
         && (value.is_instance(&sym(py, "collections.abc", "Mapping")?)?
             || value.is_instance(&sym(py, "collections.abc", "Sequence")?)?
             || value.is_instance(&xcom(py)?)?
-            || matches_input(value, &["MappedArgument"])?))
-}
-
-fn matches_input(value: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
-    // Unmapped DAGs do not load the optional SDK mapping implementation.
-    let modules = value.py().import("sys")?.getattr("modules")?;
-    let Some(input) = modules.cast::<PyDict>()?.get_item(INPUT)? else {
-        return Ok(false);
-    };
-    for &name in names {
-        if let Some(class) = input.getattr_opt(name)?
-            && value.is_instance(&class)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+            || value.is_instance_of::<MappedArgument>()))
 }
 
 #[pyfunction]

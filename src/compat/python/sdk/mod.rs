@@ -59,6 +59,7 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
             py.import(definitions::decorators::MODULE_PATH)?
         }
         "get_current_context" => py.import("airflow.sdk.definitions.context")?,
+        "LoopDecision" => py.import("airflow.sdk.definitions.loop")?,
         "TaskGroup" => py.import(definitions::taskgroup::MODULE_PATH)?,
         "Label" | "EdgeModifier" => py.import(definitions::edges::MODULE_PATH)?,
         "AssetAlias" | "AssetRef" | "AssetAll" | "AssetAny" | "AssetWatcher" => {

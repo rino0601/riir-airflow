@@ -575,9 +575,9 @@ fn serialize(s: Obj<'_>) -> PyResult<(Obj<'_>, Obj<'_>)> {
     let py = s.py();
     Ok((
         crate::compat::datamodels::class(py, "DagAttributeTypes")?.getattr("TASK_GROUP")?,
-        py.import("airflow.serialization.serialized_objects")?
-            .getattr("TaskGroupSerialization")?
-            .call_method1("serialize_task_group", (s,))?,
+        crate::compat::dag_snapshot::task_group(&s, &s.getattr("dag")?.getattr("task_dict")?)?
+            .ok_or_else(|| PyValueError::new_err("Invalid group child"))?
+            .into_any(),
     ))
 }
 
@@ -877,20 +877,9 @@ fn cycles(s: Obj<'_>, group_dict: Obj<'_>) -> PyResult<Vec<Vec<String>>> {
         .collect()
 }
 
-// A loop can only have been created after its defining module was loaded.
-// Ordinary TaskFlow DAGs should never initialize the loop gate operator.
 pub(crate) fn loop_id(mut group: Obj<'_>) -> PyResult<Option<String>> {
-    let py = group.py();
-    let modules = py.import("sys")?.getattr("modules")?;
-    let Some(module) = modules
-        .cast::<PyDict>()?
-        .get_item("airflow.sdk.definitions._internal.loop")?
-    else {
-        return Ok(None);
-    };
-    let class = module.getattr("LoopTaskGroup")?;
     while !group.is_none() {
-        if group.is_instance(&class)? {
+        if group.hasattr("max_iterations")? && group.hasattr("has_until")? {
             return group.getattr("group_id")?.extract();
         }
         group = group.getattr("parent_group")?;

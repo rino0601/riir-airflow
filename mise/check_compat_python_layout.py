@@ -31,7 +31,9 @@ def violations():
                 yield f"{path}: missing parent package {parent / 'mod.rs'}"
         tokens = rust_tokens(path.read_text())
         for i, token in enumerate(tokens):
-            if token == "mod" and tokens[i + 2 : i + 3] != [";"]:
+            # Rust raw identifiers such as r#loop occupy three tokens.
+            end = i + (4 if tokens[i + 1 : i + 3] == ["r", "#"] else 2)
+            if token == "mod" and tokens[end : end + 1] != [";"]:
                 yield f"{path}: inline modules must use their Airflow source files"
             if (
                 token == "path"

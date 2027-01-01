@@ -220,6 +220,13 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         ("datetime", value.call_method0("timestamp")?)
     } else if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
         ("timedelta", value.call_method0("total_seconds")?)
+    } else if let Ok(arg) =
+        value.extract::<PyRef<super::python::sdk::definitions::mappedoperator::MappedArgument>>()
+    {
+        let data = PyDict::new(py);
+        data.set_item("input", expansion(arg.input.bind(py).clone())?)?;
+        data.set_item("key", &arg.key)?;
+        ("mapped_argument", data.into_any())
     } else if value.is_instance(&py.import(xcom_arg::MODULE_PATH)?.getattr("XComArg")?)? {
         (
             "xcomref",
@@ -562,7 +569,15 @@ fn operator<'py>(
             "_needs_expansion",
             task.call_method0("get_needs_expansion")?,
         )?;
-        data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
+        let group = task.getattr("task_group")?;
+        if let Some(gate) = group.getattr_opt("gate_task_id")?
+            && gate.eq(task.getattr("task_id")?)?
+        {
+            // The v3 wire identifier is independent of the SDK adapter's module.
+            data.set_item("_task_module", "airflow.sdk.definitions._internal.loop")?;
+        } else {
+            data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
+        }
         data.set_item("_operator_name", task.getattr("operator_name")?)?;
         for field in task.getattr("template_fields")?.try_iter()? {
             let name = field?.extract::<String>()?;
@@ -579,7 +594,10 @@ fn operator<'py>(
     Ok(Some(wrapper))
 }
 
-fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+pub(super) fn task_group<'py>(
+    group: &Obj<'py>,
+    tasks: &Obj<'py>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
     let children = PyDict::new(group.py());
     for (id, child) in group.getattr("children")?.cast::<PyDict>()?.iter() {
         if tasks.contains(&id)? && tasks.get_item(&id)?.is(&child) {
@@ -612,6 +630,20 @@ fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<
     if taskgroup::is_mapped(group)? {
         root.set_item("is_mapped", true)?;
         root.set_item("expand_input", expansion(group.getattr("_expand_input")?)?)?;
+    }
+    if group.hasattr("gate_task_id")? {
+        root.set_item(
+            "loop",
+            fields(
+                group,
+                &[
+                    "max_iterations",
+                    "has_until",
+                    "terminal_task_id",
+                    "gate_task_id",
+                ],
+            )?,
+        )?;
     }
     root.set_item("children", children)?;
     Ok(Some(root))

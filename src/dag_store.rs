@@ -601,42 +601,11 @@ pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
         edges.push((id.to_owned(), children));
         if task["_is_mapped"] == true {
             let input = &task[task["_expand_input_attr"].as_str()?];
-            let value = input.get("value")?;
-            match input["type"].as_str()? {
-                "dict-of-lists" if value["__type"] == "dict" && value["__var"].is_object() => (),
-                "list-of-dicts"
-                    if value.is_array()
-                        || value["__type"] == "xcomref"
-                        || value["__type"] == "tuple" =>
-                {
-                    ()
-                }
-                _ => return None,
-            }
-            let mut pending = vec![value];
-            while let Some(item) = pending.pop() {
-                match item {
-                    Value::Array(items) => pending.extend(items),
-                    Value::Object(_) if item["__type"] == "dict" => {
-                        pending.extend(item["__var"].as_object()?.values())
-                    }
-                    Value::Object(_) if item["__type"] == "tuple" => {
-                        pending.extend(item["__var"].as_array()?)
-                    }
-                    Value::Object(_) if item["__type"] == "xcomref" => {
-                        let mut args = vec![&item["__var"]];
-                        while let Some(arg) = args.pop() {
-                            match arg["type"].as_str() {
-                                Some("map") => args.push(&arg["arg"]),
-                                Some("zip" | "concat") => args.extend(arg["args"].as_array()?),
-                                None => references.push((id, arg["task_id"].as_str()?)),
-                                _ => return None,
-                            }
-                        }
-                    }
-                    _ => (),
-                }
-            }
+            references.extend(
+                mapping_references(input)?
+                    .into_iter()
+                    .map(|parent| (id, parent)),
+            );
         }
     }
     if crate::dag_graph::faulty_task(&edges).is_some() {
@@ -659,6 +628,46 @@ pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
     })
 }
 
+fn mapping_references(input: &serde_json::Value) -> Option<Vec<&str>> {
+    use serde_json::Value;
+    let mut references = Vec::new();
+    let value = input.get("value")?;
+    match input["type"].as_str()? {
+        "dict-of-lists" if value["__type"] == "dict" && value["__var"].is_object() => (),
+        "list-of-dicts"
+            if value.is_array() || value["__type"] == "xcomref" || value["__type"] == "tuple" =>
+        {
+            ()
+        }
+        _ => return None,
+    }
+    let mut pending = vec![value];
+    while let Some(item) = pending.pop() {
+        match item {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(_) if item["__type"] == "dict" => {
+                pending.extend(item["__var"].as_object()?.values())
+            }
+            Value::Object(_) if item["__type"] == "tuple" => {
+                pending.extend(item["__var"].as_array()?)
+            }
+            Value::Object(_) if item["__type"] == "xcomref" => {
+                let mut args = vec![&item["__var"]];
+                while let Some(arg) = args.pop() {
+                    match arg["type"].as_str() {
+                        Some("map") => args.push(&arg["arg"]),
+                        Some("zip" | "concat") => args.extend(arg["args"].as_array()?),
+                        None => references.push(arg["task_id"].as_str()?),
+                        _ => return None,
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    Some(references)
+}
+
 fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
     use std::collections::HashMap;
 
@@ -671,11 +680,42 @@ fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
     }
     let mut tasks = Vec::with_capacity(operators.len());
     let mut groups = vec![&dag["task_group"]];
+    let mut boundaries = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    let mut group_refs = Vec::new();
     while let Some(group) = groups.pop() {
         if (group["is_mapped"] == true) != group["expand_input"].is_object()
-            || !group["loop"].is_null()
+            || (group["is_mapped"] == true && group.get("loop").is_some())
         {
             return None;
+        }
+        if let Some(input) = group.get("expand_input") {
+            boundaries.extend(mapping_references(input)?);
+        }
+        for side in ["upstream_task_ids", "downstream_task_ids"] {
+            for task in group[side].as_array()? {
+                boundaries.push(task.as_str()?);
+            }
+        }
+        for side in ["upstream_group_ids", "downstream_group_ids"] {
+            for id in group[side].as_array()? {
+                group_refs.push(id.as_str()?);
+            }
+        }
+        if let Some(spec) = group.get("loop") {
+            spec["has_until"].as_bool()?;
+            let gate = spec["gate_task_id"].as_str()?;
+            let terminal = spec["terminal_task_id"].as_str()?;
+            if spec["max_iterations"].as_u64()? == 0
+                || group["children"][gate][1] != gate
+                || operators.get(gate)?["__var"]["task_type"] != "LoopGateOperator"
+                || !operators.get(terminal)?["__var"]["downstream_task_ids"]
+                    .as_array()?
+                    .iter()
+                    .any(|id| id == gate)
+            {
+                return None;
+            }
         }
         for (key, child) in group["children"].as_object()? {
             let [kind, value] = child.as_array()?.as_slice() else {
@@ -683,12 +723,22 @@ fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
             };
             match kind.as_str()? {
                 "operator" if value == key => tasks.push(operators.remove(key.as_str())?),
-                "taskgroup" => groups.push(value),
+                "taskgroup" if ids.insert(key.as_str()) => groups.push(value),
                 _ => return None,
             }
         }
     }
-    operators.is_empty().then_some(tasks)
+    if !operators.is_empty() || group_refs.iter().any(|id| !ids.contains(id)) {
+        return None;
+    }
+    let task_ids = tasks
+        .iter()
+        .map(|t| t["__var"]["task_id"].as_str())
+        .collect::<Option<std::collections::HashSet<_>>>()?;
+    boundaries
+        .iter()
+        .all(|id| task_ids.contains(id))
+        .then_some(tasks)
 }
 
 // Airflow v3 omits constructor defaults and dates inherited from the DAG.
@@ -744,7 +794,8 @@ pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error>
     fn normalize(value: &mut Value) {
         match value {
             Value::Object(map) => {
-                let mapped = map.get("_is_mapped") == Some(&Value::Bool(true));
+                let mapped = map.get("_is_mapped") == Some(&Value::Bool(true))
+                    || map.get("is_mapped") == Some(&Value::Bool(true));
                 for (key, child) in map {
                     match key.as_str() {
                         "params" | "executor_config" | "start_trigger_args" => (),

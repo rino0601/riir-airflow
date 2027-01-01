@@ -80,6 +80,7 @@ def teardown_case(name, work_fails, fail_run):
     return case
 
 
+executor_case = DAG("executor_callback", schedule=None, on_success_callback=record)
 work_failure = teardown_case("work_failure", True, False)
 ignored_failure = teardown_case("ignored_failure", False, False)
 fatal_failure = teardown_case("fatal_failure", False, True)
@@ -147,3 +148,7 @@ if __name__ == "__main__":
         }
         assert run.state == outcome
         assert reasons == ["success" if outcome == "success" else "task_failure"]
+
+    reasons.clear()
+    assert executor_case.test(use_executor=True).state == "success"
+    assert reasons == ["success"]

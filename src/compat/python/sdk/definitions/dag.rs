@@ -2013,6 +2013,7 @@ pub(crate) fn _run_test_tasks(
     wait: &Bound<'_, PyAny>,
     pattern: &Bound<'_, PyAny>,
     separate: bool,
+    native_run: bool,
 ) -> PyResult<Py<PyAny>> {
     let mut graph = HashMap::new();
     for task in dag.getattr("tasks")?.try_iter()? {
@@ -2055,7 +2056,7 @@ pub(crate) fn _run_test_tasks(
             pattern,
         },
     )?;
-    if queue.is_none() {
+    if native_run {
         let py = dag.py();
         let view = run_view(py, database, run)?;
         let success = view.bind(py).getattr("state")?.eq("success")?;

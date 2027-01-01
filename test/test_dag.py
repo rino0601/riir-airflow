@@ -560,3 +560,50 @@ if __name__ == "__main__":
             None if fail_cleanup else 43,
         )
         assert all(row[4] and row[4] != parent.pid for row in (prepare, cleanup))
+
+
+def test_provider_bundle(tmp_path, migrated_db_factory, provider_runtime):
+    python, _, env = provider_runtime
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    for name in ("schedule_probe.py", "bundle_test_probe.py"):
+        (folder / name).write_bytes(
+            (Path(__file__).parent / "probes/dags" / name).read_bytes()
+        )
+
+    def collect(native):
+        home = tmp_path / str(native)
+        settings = dict(
+            env,
+            AIRFLOW_HOME=str(home),
+            AIRFLOW__CORE__DAGS_FOLDER=str(folder),
+            AIRFLOW__CORE__LOAD_EXAMPLES="False",
+            DAG_TEST_NATIVE="False",
+            PROBE_RETRY="1",
+        )
+        database = migrated_db_factory.prepare(home, settings)
+        command = (
+            [python, "-m", "riir_airflow._dag_processor"]
+            if native
+            else [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
+        )
+        subprocess.run(command, cwd=home, env=settings, check=True, timeout=90)
+        with closing(sqlite3.connect(database)) as db:
+            assert (
+                db.execute("SELECT filename, stacktrace FROM import_error").fetchall()
+                == []
+            )
+            rows = db.execute("""SELECT d.dag_id,s.data,s.dag_hash,v.version_number,v.bundle_name,
+                d.relative_fileloc,d.timetable_type,c.source_code
+                FROM dag d JOIN serialized_dag s USING(dag_id)
+                JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
+                ORDER BY d.dag_id""").fetchall()
+            assert [row[0] for row in rows] == [
+                "bundle_sibling",
+                "bundle_target",
+                "schedule_probe",
+            ]
+            return [(key, json.loads(data), *metadata) for key, data, *metadata in rows]
+
+    expected = collect(False)
+    assert collect(True) == expected

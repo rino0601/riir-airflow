@@ -48,6 +48,9 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         }
         "DAG" | "dag" => py.import("airflow.sdk.definitions.dag")?,
         "Param" | "ParamsDict" => py.import(definitions::param::MODULE_PATH)?,
+        "ExceptionRetryPolicy" | "RetryAction" | "RetryRule" => {
+            py.import(definitions::retry_policy::MODULE_PATH)?
+        }
         "BaseOperator" | "BaseAsyncOperator" => py.import("airflow.sdk.bases.operator")?,
         "TriggerRule" | "WeightRule" => {
             return Ok(crate::compat::datamodels::class(py, name)?.unbind());

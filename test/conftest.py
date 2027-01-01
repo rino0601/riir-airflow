@@ -185,3 +185,39 @@ def isolated_airflow(tmp_path):
         return package, overlay
 
     return without
+
+
+@pytest.fixture(scope="session")
+def provider_runtime(tmp_path_factory):
+    root = tmp_path_factory.mktemp("provider-runtime")
+    python, cli, env = _wheel_runtime(root, compat=True)
+    excluded = {"apache-airflow", "apache-airflow-core", "apache-airflow-task-sdk"}
+    subprocess.run(
+        [
+            "uv",
+            "sync",
+            "--frozen",
+            "--inexact",
+            "--no-install-project",
+            *(f"--no-install-package={name}" for name in sorted(excluded)),
+        ],
+        cwd=_project_root,
+        env=dict(env, UV_PROJECT_ENVIRONMENT=str(root / "venv")),
+        check=True,
+        timeout=120,
+    )
+    installed = subprocess.check_output(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "from importlib.metadata import distributions; "
+            "print(*(d.name.lower().replace('_','-') for d in distributions()))",
+        ],
+        env=env,
+        text=True,
+        timeout=30,
+    ).split()
+    assert excluded.isdisjoint(installed)
+    assert "apache-airflow-providers-standard" in installed
+    return python, cli, env

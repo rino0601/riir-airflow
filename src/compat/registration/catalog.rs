@@ -104,9 +104,8 @@ macro_rules! catalog {
             &[],
             &[]);
         $add!(lineage::legacy_module, "airflow.lineage" => &[], &[]);
-        // Share SDK sentinels and mixins with all consumers through Param initialization.
         $add!(param::module, "airflow.sdk.definitions.param" =>
-            &[],
+            if $standalone { &["airflow.sdk.definitions._internal.types"] } else { &[] },
             if $standalone { &[] } else { &["airflow.sdk.definitions._internal.types"] });
         $add!(base_auth_manager::module, "airflow.api_fastapi.auth.managers.base_auth_manager" =>
             &[],
@@ -144,6 +143,9 @@ macro_rules! catalog {
             &[]);
         $add!(detect);
         if $standalone {
+            $add!(super::python::sdk::definitions::_internal::types::module, "airflow.sdk.definitions._internal.types" => &[], &[]);
+            $add!(super::python::utils::file::module, "airflow.utils.file" => &[], &[]);
+            $add!(super::python::utils::hashlib_wrapper::module, "airflow.utils.hashlib_wrapper" => &[], &[]);
             $add!(super::python::package, "airflow" => &[], &[]);
             $add!(super::python::dag_processing::module, "airflow.dag_processing" => &[], &[]);
             $add!(super::python::dag_processing::bundles::module, "airflow.dag_processing.bundles" => &[], &[]);

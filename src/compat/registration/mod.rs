@@ -72,13 +72,6 @@ pub(crate) fn airflow_module_replacements(
                         "_riir_exec_module",
                         wrap_pyfunction!(core_timetable::standalone, py)?,
                     )?;
-                let params = modules
-                    .get_item(param::MODULE_PATH)?
-                    .ok_or_else(|| PyImportError::new_err("Missing parameter module"))?;
-                params.setattr(
-                    "_riir_exec_module",
-                    wrap_pyfunction!(param::standalone, py)?,
-                )?;
             }
         };
         ($factory:path => $group:tt) => {

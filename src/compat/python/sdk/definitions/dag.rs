@@ -1746,13 +1746,15 @@ fn run_operator(
     let result = (|| -> PyResult<_> {
         let kwargs = PyDict::new(py);
         kwargs.set_item("context", context)?;
+        task.call_method1("render_template_fields", (context,))?;
+        // MappedOperator replaces the task in the context when it resolves this index.
+        let task = context.as_any().get_item("task")?;
         let name = task.get_type().name()?;
         kwargs.set_item(
             format!("{name}__sentinel"),
             attr(py, "airflow.sdk.bases.operator", "ExecutorSafeguard")?
                 .getattr("sentinel_value")?,
         )?;
-        task.call_method1("render_template_fields", (context,))?;
         let before = task.getattr("_pre_execute_hook")?;
         if !before.is_none() {
             before.call1((context,))?;
@@ -1855,7 +1857,10 @@ fn execute_inline(
         InlineOutcome::Skipped => ("skipped", "on_skipped_callback"),
     };
     ti.setattr("state", state)?;
-    callbacks(task.getattr(callback)?, &context)?;
+    callbacks(
+        context.as_any().get_item("task")?.getattr(callback)?,
+        &context,
+    )?;
     Ok(())
 }
 

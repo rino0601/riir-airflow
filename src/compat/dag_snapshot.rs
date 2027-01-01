@@ -61,6 +61,8 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         .getattr("NOTSET")?)
     {
         ("arg_not_set", py.None().into_bound(py))
+    } else if value.is_instance(&py.import("datetime")?.getattr("datetime")?)? {
+        ("datetime", value.call_method0("timestamp")?)
     } else if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
         ("timedelta", value.call_method0("total_seconds")?)
     } else if value.is_instance(&py.import(xcom_arg::MODULE_PATH)?.getattr("XComArg")?)? {
@@ -133,6 +135,24 @@ fn expansion(input: Obj<'_>) -> PyResult<Bound<'_, PyDict>> {
     data.set_item("type", input.getattr("EXPAND_INPUT_TYPE")?)?;
     data.set_item("value", serialized_value(input.getattr("value")?)?)?;
     Ok(data)
+}
+
+fn callback_flag(target: &Bound<'_, PyDict>, name: &str, value: &Obj<'_>) -> PyResult<bool> {
+    if !matches!(
+        name,
+        "on_execute_callback"
+            | "on_success_callback"
+            | "on_failure_callback"
+            | "on_retry_callback"
+            | "on_skipped_callback"
+            | "retry_policy"
+    ) {
+        return Ok(false);
+    }
+    if value.is_truthy()? {
+        target.set_item(format!("has_{name}"), true)?;
+    }
+    Ok(true)
 }
 
 fn callable_name(mut callable: Obj<'_>) -> PyResult<Obj<'_>> {
@@ -268,17 +288,7 @@ fn operator<'py>(
                 partial.set_item("python_callable_name", callable_name(value)?)?;
                 continue;
             }
-            if matches!(
-                name,
-                "on_execute_callback"
-                    | "on_success_callback"
-                    | "on_failure_callback"
-                    | "on_retry_callback"
-                    | "on_skipped_callback"
-            ) {
-                if value.is_truthy()? {
-                    partial.set_item(format!("has_{name}"), true)?;
-                }
+            if callback_flag(&partial, name, &value)? {
                 continue;
             }
             if value.is_none() || (name == "executor_config" && !value.is_truthy()?) {
@@ -570,7 +580,6 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             || active(
                 &dag,
                 &[
-                    "default_args",
                     "deadline",
                     "allowed_run_types",
                     "dagrun_timeout",
@@ -635,6 +644,21 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 "edge_info",
             ],
         )?;
+        let defaults = dag.getattr("default_args")?;
+        if defaults.is_truthy()? {
+            let normalized = PyDict::new(py);
+            for (field, value) in defaults.cast::<PyDict>()?.iter() {
+                let name = field.extract::<&str>()?;
+                if !callback_flag(&normalized, name, &value)? {
+                    if matches!(name, "pre_execute" | "post_execute") && value.is_callable() {
+                        normalized.set_item(field, hook_source(&value)?)?;
+                    } else {
+                        normalized.set_item(field, value)?;
+                    }
+                }
+            }
+            data.set_item("default_args", serialized_value(normalized.into_any())?)?;
+        }
         for name in ["tags", "owner_links"] {
             if dag.getattr(name)?.is_truthy()? {
                 data.update(fields(&dag, &[name])?.as_mapping())?;

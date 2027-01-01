@@ -74,6 +74,9 @@ def test_manual_run_options(tmp_path, migrated_db_factory, mode, filename):
             ]
     if filename == "dag_test_probe.py":
         with closing(sqlite3.connect(database)) as db:
+            assert db.execute("""SELECT data->>'$.dag.default_args.__var.owner',
+                data->>'$.dag.default_args.__var.retries' FROM serialized_dag
+                WHERE dag_id='mapped_defaults'""").fetchone() == ("team", 2)
             assert db.execute(
                 """SELECT try_number,state,working_set,archived_reason
                    FROM task_instance WHERE dag_id='manual_options' AND task_id='retry_once'

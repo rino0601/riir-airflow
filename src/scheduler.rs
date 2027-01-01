@@ -1439,6 +1439,10 @@ impl LoadedDag {
         }
         let dag = payload.get_mut("dag").ok_or_else(invalid)?.take();
         validate_params(&dag)?;
+        // SDK task fields already include resolved DAG defaults.
+        if let Some(defaults) = dag.get("default_args") {
+            validate_value(defaults)?;
+        }
         let schedule = crate::dag_schedule::Schedule::read(&dag)?;
         let kind = dag["timetable"]["__type"].as_str().ok_or_else(invalid)?;
         if !matches!(
@@ -1453,7 +1457,6 @@ impl LoadedDag {
                 &dag,
                 &[
                     "partial",
-                    "default_args",
                     "deadline",
                     "dagrun_timeout",
                     "has_task_concurrency_limits",

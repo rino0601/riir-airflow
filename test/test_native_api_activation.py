@@ -2662,7 +2662,10 @@ def test_configured_local_bundles(tmp_path, compat_runtime, migrated_db_factory,
 
 @pytest.mark.differential
 @pytest.mark.parametrize("interval", [False, True])
-def test_scheduled_bundle(tmp_path, compat_runtime, migrated_db_factory, interval):
+@pytest.mark.parametrize("single", [False, True])
+def test_scheduled_bundle(
+    tmp_path, compat_runtime, migrated_db_factory, interval, single
+):
     import os
     import sqlite3
     from contextlib import closing
@@ -2676,9 +2679,21 @@ def test_scheduled_bundle(tmp_path, compat_runtime, migrated_db_factory, interva
         source[: source.index("from airflow.sdk import")]
         + """
 from datetime import timedelta
+from dateutil.relativedelta import relativedelta
 import pendulum
 from airflow.sdk import DAG, BaseOperator, TaskGroup
 
+monthly = DAG("monthly", schedule=relativedelta(months=1), catchup=True,
+              start_date=pendulum.datetime(2024, 1, 31))
+"""
+        + (
+            """dag = monthly
+"""
+            if single
+            else """
+if os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] == "True":
+    rolling = DAG("rolling", schedule=relativedelta(months=1), catchup=False,
+                  start_date=pendulum.datetime(2024, 1, 31))
 with DAG("grouped", schedule=None) as grouped:
     start = BaseOperator(task_id="start")
     with TaskGroup("outer", tooltip="group") as outer:
@@ -2701,6 +2716,7 @@ fixed = DAG("fixed", schedule="@daily", catchup=True,
 random_tick = DAG("random_tick", schedule="R 0 * * *", **dates)
 expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
 """
+        )
         + source[source.index("if __name__") :].replace(
             "dag.test(**options)",
             'dag.test(use_executor=os.environ["DAG_TEST_NATIVE"]=="True", **options)',
@@ -2733,10 +2749,11 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                 d.next_dagrun_data_interval_end FROM dag d JOIN serialized_dag s USING(dag_id)
                 JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
                 ORDER BY d.dag_id""").fetchall()
-            assert len(rows) == 7
-            assert db.execute(
-                "SELECT next_dagrun, next_dagrun_create_after FROM dag WHERE dag_id='expired'"
-            ).fetchone() == (None, None)
+            assert len(rows) == (1 if single else 8 + interval)
+            if not single:
+                assert db.execute(
+                    "SELECT next_dagrun, next_dagrun_create_after FROM dag WHERE dag_id='expired'"
+                ).fetchone() == (None, None)
             # The minute is random, but each tick must be in the local midnight hour.
             for index, (data, *metadata) in enumerate(rows):
                 if json.loads(data)["dag"]["dag_id"] == "random_tick":

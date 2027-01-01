@@ -29,6 +29,7 @@ enum Zone {
 enum Frequency {
     Cron(Box<croner::Cron>, Zone),
     Delta(Duration),
+    Calendar(chrono::Months),
     Simple,
 }
 
@@ -85,6 +86,32 @@ impl Schedule {
                     Frequency::Cron(Box::new(cron), zone),
                     expression.into(),
                     cronspeak::describe_with(expression, &options).unwrap_or_default(),
+                )
+            }
+            "DeltaTriggerTimetable" | "DeltaDataIntervalTimetable" if args["delta"].is_object() => {
+                let mut months = 0u32;
+                let mut parts = Vec::new();
+                let fields = args["delta"].as_object().ok_or(INVALID)?;
+                for (key, scale) in [("years", 12), ("months", 1)] {
+                    if let Some(value) = fields.get(key) {
+                        let n = value
+                            .as_u64()
+                            .and_then(|v| u32::try_from(v).ok())
+                            .ok_or(INVALID)?;
+                        months = n
+                            .checked_mul(scale)
+                            .and_then(|m| months.checked_add(m))
+                            .ok_or(INVALID)?;
+                        parts.push(format!("{key}=+{n}"));
+                    }
+                }
+                if months == 0 || parts.len() != fields.len() {
+                    return Err(INVALID);
+                }
+                (
+                    Frequency::Calendar(chrono::Months::new(months)),
+                    format!("relativedelta({})", parts.join(", ")),
+                    String::new(),
                 )
             }
             "DeltaTriggerTimetable" | "DeltaDataIntervalTimetable" => {
@@ -144,6 +171,13 @@ impl Schedule {
                 match zone {
                     Zone::Named(tz) => at(cron, date.with_timezone(tz), forward, inclusive),
                     Zone::Fixed(tz) => at(cron, date.with_timezone(tz), forward, inclusive),
+                }
+            }
+            Frequency::Calendar(months) if !inclusive => {
+                if forward {
+                    date.checked_add_months(*months)
+                } else {
+                    date.checked_sub_months(*months)
                 }
             }
             Frequency::Delta(d) if !inclusive => {
@@ -270,6 +304,16 @@ impl Schedule {
                 };
                 if !catchup {
                     let end = match self.frequency {
+                        Frequency::Calendar(months) => {
+                            // Month-end clamping carries into each subsequent boundary.
+                            let mut end = earliest.unwrap_or(now);
+                            while let Some(next) =
+                                end.checked_add_months(months).filter(|next| *next <= now)
+                            {
+                                end = next;
+                            }
+                            end
+                        }
                         Frequency::Delta(d) => {
                             let step = d.num_microseconds()?;
                             Date::from_timestamp_micros(

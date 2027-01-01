@@ -37,6 +37,8 @@ def test_manual_run_options(tmp_path, migrated_db_factory, mode, filename):
     env.update(
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__DAGS_FOLDER=str(dags),
+        AIRFLOW__CORE__PARALLELISM="1",
+        AIRFLOW__CORE__EXECUTOR="LocalExecutor",
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
         DAG_TEST_NATIVE=str(mode == "riir"),

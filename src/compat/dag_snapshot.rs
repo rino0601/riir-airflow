@@ -104,12 +104,13 @@ fn params<'py>(owner: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
     Ok(result)
 }
 
-fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+fn operator<'py>(
+    task: &Obj<'py>,
+    products: &mut Vec<(String, String)>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
     if active(
         task,
         &[
-            "inlets",
-            "outlets",
             "executor_config",
             "execution_timeout",
             "max_active_tis_per_dag",
@@ -150,6 +151,44 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
             };
             data.set_item(name, value)?;
         }
+    }
+    for field in ["inlets", "outlets"] {
+        if !active(task, &[field])? {
+            continue;
+        }
+        let sdk = py.import("airflow.sdk.definitions.asset")?;
+        let assets = PyList::empty(py);
+        for item in task.getattr(field)?.try_iter()? {
+            let item = item?;
+            let wrapper = PyDict::new(py);
+            let ty = item.get_type();
+            if ty.is(&sdk.getattr("Asset")?) {
+                let mut dependencies = Vec::new();
+                let Some(asset) = asset_condition(&item, &mut dependencies)? else {
+                    return Ok(None);
+                };
+                if field == "outlets" {
+                    products.extend(dependencies);
+                }
+                asset.del_item("__type")?;
+                wrapper.set_item("__type", "asset")?;
+                wrapper.set_item("__var", asset)?;
+            } else if field == "inlets"
+                && (ty.is(&sdk.getattr("AssetNameRef")?) || ty.is(&sdk.getattr("AssetUriRef")?))
+            {
+                let key = if ty.is(&sdk.getattr("AssetNameRef")?) {
+                    "name"
+                } else {
+                    "uri"
+                };
+                wrapper.set_item("__type", "asset_ref")?;
+                wrapper.set_item("__var", fields(&item, &[key])?)?;
+            } else {
+                return Ok(None);
+            }
+            assets.append(wrapper)?;
+        }
+        data.set_item(field, assets)?;
     }
     let parameters = params(task)?;
     if !parameters.is_empty() {
@@ -483,13 +522,14 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         let language = source.getattr("language")?.extract()?;
         let source: String = source.getattr("source_code")?.extract()?;
         let mut tasks = Vec::new();
+        let mut products = Vec::new();
         let Some(root) = task_group(&dag.getattr("task_group")?, &dag.getattr("task_dict")?)?
         else {
             return Ok(None);
         };
         for task in dag.getattr("tasks")?.try_iter()? {
             let task = task?;
-            let Some(op) = operator(&task)? else {
+            let Some(op) = operator(&task, &mut products)? else {
                 return Ok(None);
             };
             tasks.push(op);
@@ -546,10 +586,21 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         }
         dependencies.sort();
         let mut edges = Vec::new();
-        for (label, id) in dependencies {
+        products.sort();
+        products.dedup();
+        for ((label, id), outlet) in dependencies
+            .into_iter()
+            .map(|v| (v, false))
+            .chain(products.into_iter().map(|v| (v, true)))
+        {
             let edge = PyDict::new(py);
-            edge.set_item("source", "asset")?;
-            edge.set_item("target", &key)?;
+            if outlet {
+                edge.set_item("source", &key)?;
+                edge.set_item("target", "asset")?;
+            } else {
+                edge.set_item("source", "asset")?;
+                edge.set_item("target", &key)?;
+            }
             edge.set_item("label", label)?;
             edge.set_item("dependency_type", "asset")?;
             edge.set_item("dependency_id", id)?;

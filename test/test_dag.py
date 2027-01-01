@@ -49,6 +49,29 @@ def test_manual_run_options(tmp_path, migrated_db_factory, mode, filename):
     subprocess.run(
         [sys.executable, str(probe)], env=env, cwd=tmp_path, check=True, timeout=90
     )
+    if filename == "asset_decorator_probe.py":
+        with closing(sqlite3.connect(database)) as db:
+            assert (
+                db.execute("""SELECT r.dag_id,r.task_id,a.name FROM task_outlet_asset_reference r
+                JOIN asset a ON a.id=r.asset_id ORDER BY r.dag_id,a.name""").fetchall()
+                == [
+                    ("produce", "generate", "report"),
+                    ("publish", "publish", "archive"),
+                    ("publish", "publish", "summary"),
+                    ("stacked", "stacked", "stacked"),
+                ]
+            )
+            (data,) = db.execute(
+                "SELECT data FROM serialized_dag WHERE dag_id='publish'"
+            ).fetchone()
+            definition = json.loads(data)["dag"]
+            assert definition["tasks"][0]["__var"]["inlets"] == [
+                {"__type": "asset_ref", "__var": {"name": "report"}}
+            ]
+            assert sorted(edge["label"] for edge in definition["dag_dependencies"]) == [
+                "archive",
+                "summary",
+            ]
     if filename == "dag_test_probe.py":
         with closing(sqlite3.connect(database)) as db:
             assert db.execute(

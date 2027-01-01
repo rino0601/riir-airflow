@@ -50,6 +50,63 @@ pub(crate) fn store_scan(
     Ok(())
 }
 
+fn store_asset(
+    tx: &Transaction<'_>,
+    now: &str,
+    name: &str,
+    uri: &str,
+    group: &str,
+    extra: &serde_json::Value,
+) -> rusqlite::Result<i64> {
+    tx.query_row(r#"INSERT INTO asset(name,uri,"group",extra,created_at,updated_at)
+                VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(name,uri) DO UPDATE SET
+                "group"=excluded."group",extra=excluded.extra,updated_at=excluded.updated_at RETURNING id"#,
+                params![name,uri,group,extra.to_string(),now],|row|row.get(0))
+}
+
+fn sync_task_assets(
+    tx: &Transaction<'_>,
+    dag_id: &str,
+    now: &str,
+    dag: &serde_json::Value,
+) -> Result<(), crate::dag_test::Error> {
+    for task in dag["tasks"].as_array().into_iter().flatten() {
+        let task = &task["__var"];
+        for field in ["inlets", "outlets"] {
+            for item in task[field].as_array().into_iter().flatten() {
+                if item["__type"] == "asset_ref" {
+                    continue;
+                }
+                let asset = &item["__var"];
+                let text = |value: &serde_json::Value| {
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or(crate::dag_test::Error::Invalid("Invalid task asset"))
+                };
+                let id = store_asset(
+                    tx,
+                    now,
+                    &text(&asset["name"])?,
+                    &text(&asset["uri"])?,
+                    &text(&asset["group"])?,
+                    &asset["extra"],
+                )?;
+                let task_id = text(&task["task_id"])?;
+                if field == "outlets" {
+                    let ac = &asset["access_control"];
+                    tx.execute("INSERT INTO task_outlet_asset_reference(asset_id,dag_id,task_id,allow_consumer_teams,allow_global_consumers,created_at,updated_at)
+                    VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT DO NOTHING",params![id,dag_id,task_id,ac["consumer_teams"].to_string(),ac["allow_global"].as_bool().unwrap_or(true),now])?;
+                } else {
+                    tx.execute("INSERT INTO task_inlet_asset_reference(asset_id,dag_id,task_id,created_at,updated_at)
+                    VALUES(?1,?2,?3,?4,?4) ON CONFLICT DO NOTHING",params![id,dag_id,task_id,now])?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sync_condition(
     tx: &Transaction<'_>,
     dag_id: &str,
@@ -66,10 +123,7 @@ fn sync_condition(
             extra,
             access_control,
         } => {
-            let id:i64=tx.query_row(r#"INSERT INTO asset(name,uri,"group",extra,created_at,updated_at)
-                VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(name,uri) DO UPDATE SET
-                "group"=excluded."group",extra=excluded.extra,updated_at=excluded.updated_at RETURNING id"#,
-                params![name,uri,group,extra.to_string(),now],|row|row.get(0))?;
+            let id = store_asset(tx, now, name, uri, group, extra)?;
             tx.execute("INSERT INTO dag_schedule_asset_reference(asset_id,dag_id,allow_producer_teams,allow_global_producers,created_at,updated_at)
                 VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(asset_id,dag_id) DO UPDATE SET
                 allow_producer_teams=excluded.allow_producer_teams,allow_global_producers=excluded.allow_global_producers,updated_at=excluded.updated_at",
@@ -199,6 +253,7 @@ impl Snapshot {
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE dag_id=?1"), [&self.id])?;
         }
+        sync_task_assets(tx, &self.id, &now, dag)?;
         if let Some(condition) = &schedule.condition {
             let expression = sync_condition(tx, &self.id, &now, condition)?;
             tx.execute(

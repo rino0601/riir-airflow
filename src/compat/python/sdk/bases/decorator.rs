@@ -373,6 +373,7 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("_PythonCallable", &runner)?;
     let ns = namespace(py)?;
     ns.set_item("custom_operator_name", "@task")?;
+    ns.set_item("ui_color", "#ffefeb")?;
     ns.set_item(
         "template_fields",
         ("templates_dict", "op_args", "op_kwargs"),

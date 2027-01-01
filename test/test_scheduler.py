@@ -681,6 +681,11 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
         for decorated in (seed, transform):
             assert decorated["task_type"] == "_PythonDecoratedOperator"
             assert decorated["_operator_name"] == "@task"
+            assert (
+                decorated["_task_module"]
+                == "airflow.providers.standard.decorators.python"
+            )
+            assert decorated["ui_color"] == "#ffefeb"
         assert transform["python_callable_name"] == "transform"
         assert transform["op_kwargs_expand_input"] == apply["expand_input"]
         db.execute("UPDATE dag SET is_paused=0 WHERE dag_id='composite'")

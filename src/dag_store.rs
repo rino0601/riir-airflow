@@ -578,7 +578,6 @@ pub(crate) struct Definition<'a> {
 // Restore definition edges before applying the scheduler's eligibility rules.
 // Mapping inputs describe dependencies even before any concrete map index exists.
 pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
-    use serde_json::Value;
     let mut mapped_members = std::collections::HashSet::new();
     let mut loop_members = std::collections::HashSet::new();
     let tasks = grouped_tasks(dag, &mut mapped_members, &mut loop_members)?;
@@ -817,6 +816,12 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
         let op = &mut task["__var"];
         if let Some(partial) = op.get_mut("partial_kwargs").and_then(Value::as_object_mut) {
             partial.retain(|key, value| defaults.get(key) != Some(value));
+        }
+        // The SDK's built-in @task adapter represents the standard Python provider on the wire.
+        if op["task_type"] == "_PythonDecoratedOperator"
+            && op["_task_module"] == "airflow.sdk.bases.decorator"
+        {
+            op["_task_module"] = json!("airflow.providers.standard.decorators.python");
         }
         let same_name = op["_operator_name"] == op["task_type"];
         if let Some(fields) = op.as_object_mut() {

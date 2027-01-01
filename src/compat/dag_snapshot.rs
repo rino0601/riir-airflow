@@ -222,7 +222,6 @@ fn operator<'py>(
         task,
         &[
             "executor_config",
-            "execution_timeout",
             "max_active_tis_per_dag",
             "max_active_tis_per_dagrun",
             "has_retry_policy",
@@ -255,7 +254,9 @@ fn operator<'py>(
                 }
                 "resources" => value.call_method0("to_dict")?,
                 "start_date" | "end_date" => value.call_method0("timestamp")?,
-                "retry_delay" | "max_retry_delay" => value.call_method0("total_seconds")?,
+                "execution_timeout" | "retry_delay" | "max_retry_delay" => {
+                    value.call_method0("total_seconds")?
+                }
                 "weight_rule" | "trigger_rule" => value.getattr("value").unwrap_or(value),
                 _ => value,
             };

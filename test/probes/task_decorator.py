@@ -1,5 +1,6 @@
 import sys
 from contextvars import copy_context
+from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Annotated
 
@@ -303,7 +304,7 @@ with DAG(
         "outlets": [Asset("report")],
     },
 ):
-    EmptyOperator(task_id="publish")
+    EmptyOperator(task_id="publish", execution_timeout=timedelta(minutes=5))
 
 
 with DAG("decorator_probe", schedule=None):

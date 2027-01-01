@@ -743,8 +743,15 @@ impl ManualRun {
     }
 }
 
+pub(crate) struct OutletEvent {
+    pub name: String,
+    pub uri: String,
+    pub extra: String,
+    pub partitions: Vec<String>,
+}
+
 pub(crate) enum InlineOutcome {
-    Success(Vec<(String, String)>),
+    Success(Vec<(String, String)>, Vec<OutletEvent>),
     SkipDownstream(Vec<(String, Option<i64>)>),
     Failed,
     Retry,
@@ -801,7 +808,7 @@ pub(crate) fn run_inline<E: From<Error>>(
         .map_err(Error::Sql)?;
     let outcome = execute(can_retry);
     let state = match &outcome {
-        Ok(InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_)) => "success",
+        Ok(InlineOutcome::Success(..) | InlineOutcome::SkipDownstream(_)) => "success",
         Ok(InlineOutcome::Skipped) => "skipped",
         _ => "failed",
     };
@@ -837,13 +844,49 @@ pub(crate) fn run_inline<E: From<Error>>(
             .map_err(Error::Sql)?;
         }
     }
-    if let Ok(InlineOutcome::Success(values)) = &outcome {
+    if let Ok(InlineOutcome::Success(values, events)) = &outcome {
+        for event in events {
+            for index in 0..event.partitions.len().max(1) {
+                publish_event(
+                    &tx,
+                    id,
+                    event,
+                    event.partitions.get(index).map(String::as_str),
+                )?;
+            }
+        }
         for (key, value) in values {
             write_xcom(&tx, id, key, value)?;
         }
     }
     tx.commit().map_err(Error::Sql)?;
     outcome.map(Some)
+}
+
+fn publish_event(
+    db: &Connection,
+    id: &str,
+    event: &OutletEvent,
+    partition: Option<&str>,
+) -> Result<(), Error> {
+    let event_id:i64=db.query_row("INSERT INTO asset_event(asset_id,extra,source_task_id,source_dag_id,source_run_id,source_task_instance_id,source_map_index,timestamp,partition_key)
+        SELECT a.id,json(?),t.task_id,t.dag_id,t.run_id,t.id,t.region_index,strftime('%Y-%m-%d %H:%M:%f','now'),?
+        FROM task_instance t JOIN asset a ON a.name=? AND a.uri=? JOIN asset_active USING(name,uri)
+        WHERE t.id=? RETURNING id",params![event.extra,partition,event.name,event.uri,id],|r|r.get(0))?;
+    db.execute("INSERT INTO asset_dag_run_queue(target_dag_id,asset_event_id,asset_id,created_at)
+        SELECT DISTINCT d.dag_id,e.id,e.asset_id,e.timestamp FROM asset_event e
+        JOIN dag_schedule_asset_reference r ON r.asset_id=e.asset_id
+        JOIN task_outlet_asset_reference o ON o.asset_id=e.asset_id AND o.dag_id=e.source_dag_id AND o.task_id=e.source_task_id
+        JOIN dag d ON d.dag_id=r.dag_id JOIN dag s ON s.dag_id=e.source_dag_id
+        LEFT JOIN dag_bundle_team p ON p.dag_bundle_name=s.bundle_name
+        LEFT JOIN dag_bundle_team c ON c.dag_bundle_name=d.bundle_name
+        WHERE e.id=? AND NOT d.is_stale AND NOT d.is_paused AND NOT d.is_draining
+        AND (c.team_name IS NULL OR c.team_name=p.team_name OR (p.team_name IS NULL AND r.allow_global_producers)
+            OR p.team_name IN (SELECT value FROM json_each(r.allow_producer_teams)))
+        AND ((c.team_name IS NULL AND o.allow_global_consumers) OR (c.team_name IS NOT NULL AND
+            (c.team_name=p.team_name OR coalesce(json_type(o.allow_consumer_teams),'null')='null'
+            OR c.team_name IN (SELECT value FROM json_each(o.allow_consumer_teams)))))",[event_id])?;
+    Ok(())
 }
 
 fn write_xcom(db: &Connection, id: &str, key: &str, value: &str) -> Result<(), Error> {

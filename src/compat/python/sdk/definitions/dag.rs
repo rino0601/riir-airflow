@@ -1767,8 +1767,29 @@ fn run_operator(
             after.call1((context, &value))?;
         }
         task.call_method1("post_execute", (context, &value))?;
+        let mut events = Vec::new();
+        for asset in task.getattr("outlets")?.try_iter()? {
+            let asset = asset?;
+            let event = context
+                .as_any()
+                .get_item("outlet_events")?
+                .get_item(&asset)?;
+            let partitions = event
+                .getattr("partition_keys")?
+                .try_iter()?
+                .map(|key| key?.extract::<String>())
+                .collect::<PyResult<Vec<_>>>()?;
+            events.push(dag_test::OutletEvent {
+                name: asset.getattr("name")?.extract()?,
+                uri: asset.getattr("uri")?.extract()?,
+                extra: attr(py, "json", "dumps")?
+                    .call1((event.getattr("extra")?,))?
+                    .extract()?,
+                partitions,
+            });
+        }
         if value.is_none() || !task.getattr("do_xcom_push")?.is_truthy()? {
-            return Ok(InlineOutcome::Success(Vec::new()));
+            return Ok(InlineOutcome::Success(Vec::new(), events));
         }
         let mut outputs = Vec::new();
         if task.getattr("multiple_outputs")?.is_truthy()? {
@@ -1777,7 +1798,7 @@ fn run_operator(
             }
         }
         outputs.push(("return_value".to_owned(), encode_xcom(&value)?));
-        Ok(InlineOutcome::Success(outputs))
+        Ok(InlineOutcome::Success(outputs, events))
     })();
     scope.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
     match result {
@@ -1849,7 +1870,7 @@ fn execute_inline(
         return Ok(());
     };
     let (state, callback) = match &outcome {
-        InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_) => {
+        InlineOutcome::Success(..) | InlineOutcome::SkipDownstream(_) => {
             ("success", "on_success_callback")
         }
         InlineOutcome::Failed => ("failed", "on_failure_callback"),

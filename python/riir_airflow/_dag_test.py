@@ -153,7 +153,10 @@ def _run_test(
             stack.callback(executor.end)
         # Installed asset operators and execution hooks use the SDK supervisor.
         supervised = "airflow.settings" in sys.modules and any(
-            task.inlets or task.outlets or getattr(task, "_pre_execute_hook", None)
+            task.inlets
+            or task.outlets
+            or getattr(task, "execution_timeout", None)
+            or getattr(task, "_pre_execute_hook", None)
             for task in dag.tasks
         )
         native = executor is None

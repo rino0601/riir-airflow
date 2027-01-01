@@ -63,10 +63,11 @@ def test_task_decorator(tmp_path, migrated_db_factory, mode):
         assert message in result.stdout, result.stdout
     with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
         assert db.execute("""SELECT data->>'$.dag.default_args.__var.inlets[0].__var.name',
-            data->>'$.dag.default_args.__var.outlets[0].__var.name'
+            data->>'$.dag.default_args.__var.outlets[0].__var.name', data->>'$.dag.tasks[0].__var.execution_timeout'
             FROM serialized_dag WHERE dag_id='asset_defaults'""").fetchone() == (
             "source",
             "report",
+            300,
         )
         assert (
             db.execute("""SELECT task.value->>'$.__var.partial_kwargs.python_callable_name',
@@ -137,8 +138,9 @@ def test_inline_execution_hooks(tmp_path, compat_runtime):
     probe.write_text("""
 from riir_airflow import _bootstrap
 _bootstrap.activate()
-from airflow.sdk import BaseOperator, DAG
-
+from airflow.sdk import Asset, BaseOperator, DAG
+asset = Asset("report")
+consumer = DAG("consumer", schedule=asset, is_paused_upon_creation=False)
 events = []
 def before(context):
     events.append(context["task"].task_id)
@@ -149,10 +151,11 @@ def after(context, result):
 class Work(BaseOperator):
     def execute(self, context):
         events.append("execute")
+        context["outlet_events"][asset].extra = {"rows":42}
         return 42
 
 with DAG("hooks", schedule=None) as dag:
-    Work(task_id="work", pre_execute=before, post_execute=after)
+    Work(task_id="work", outlets=[asset], pre_execute=before, post_execute=after)
 
 if __name__ == "__main__":
     assert dag.test().state == "success"
@@ -165,3 +168,11 @@ if __name__ == "__main__":
         check=True,
         timeout=60,
     )
+
+    with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
+        assert db.execute("""SELECT e.source_dag_id,e.source_task_id,e.source_map_index,
+            e.extra->>'$.rows',q.target_dag_id FROM asset_event e
+            JOIN task_instance t ON t.id=e.source_task_instance_id AND t.run_id=e.source_run_id
+            JOIN asset_dag_run_queue q ON q.asset_event_id=e.id""").fetchall() == [
+            ("hooks", "work", -1, 42, "consumer")
+        ]

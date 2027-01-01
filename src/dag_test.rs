@@ -777,7 +777,7 @@ pub(crate) fn run_inline<E: From<Error>>(
     if let Ok(InlineOutcome::Retry) = &outcome {
         let index = tx
             .query_row(
-                "UPDATE task_instance SET working_set=NULL,archived_reason='retry'
+                "UPDATE task_instance SET state='up_for_retry',working_set=NULL,archived_reason='retry'
              WHERE id=? RETURNING region_index",
                 [id],
                 |r| r.get(0),

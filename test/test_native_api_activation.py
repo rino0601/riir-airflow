@@ -2936,3 +2936,58 @@ def test_processor_unreadable_archive(tmp_path, compat_runtime):
             assert db.execute(
                 "SELECT dag_id,is_stale,has_import_errors FROM dag ORDER BY dag_id"
             ).fetchall() == [("one", members == ("two",), 0), ("two", 0, 0)]
+
+
+@pytest.mark.parametrize("stock", [True, False], ids=["airflow", "compat"])
+def test_external_bundle_refresh(tmp_path, compat_runtime, migrated_db_factory, stock):
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    python, _, env = compat_runtime
+    database = migrated_db_factory.prepare(tmp_path, env)
+    bundles = [
+        dict(
+            name=name,
+            classpath="external_bundle.ExternalBundle",
+            kwargs=dict(source=str(tmp_path / name), versioned=name == "versioned"),
+        )
+        for name in ("versioned", "plain")
+    ]
+    env = dict(
+        env,
+        PYTHONPATH=str(Path(__file__).parent / "probes"),
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_STORAGE_PATH=str(tmp_path / "storage"),
+        AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
+        AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL="0",
+    )
+    command = (
+        [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
+        if stock
+        else [python, "-m", "riir_airflow._dag_processor"]
+    )
+    with closing(sqlite3.connect(database)) as db:
+        history = None
+        for revision in ("one", "offline", "two"):
+            (tmp_path / "versioned").write_text(revision)
+            (tmp_path / "plain").write_text("current")
+            subprocess.run(command, env=env, cwd=tmp_path, check=True, timeout=90)
+            expected = "one" if revision == "offline" else revision
+            assert db.execute("""SELECT d.dag_id,d.relative_fileloc,b.version,d.bundle_version,
+                    v.bundle_version,json_extract(v.version_data,'$.revision')
+                FROM dag d JOIN dag_bundle b ON b.name=d.bundle_name
+                JOIN dag_version v USING(dag_id)
+                WHERE b.active AND b.last_refreshed IS NOT NULL AND NOT d.is_stale
+                ORDER BY d.dag_id""").fetchall() == [
+                ("plain", "probe.py", None, None, None, None),
+                ("versioned", "probe.py", expected, expected, expected, expected),
+            ]
+            rows = db.execute("""SELECT v.id,s.id,c.id,c.source_code FROM dag_version v
+                JOIN serialized_dag s ON s.dag_version_id=v.id
+                JOIN dag_code c ON c.dag_version_id=v.id ORDER BY v.dag_id""").fetchall()
+            assert len(rows) == 2
+            if history is not None:
+                assert rows == history
+            history = rows

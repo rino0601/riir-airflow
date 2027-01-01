@@ -20,11 +20,12 @@ fn key() -> String {
 pub(crate) fn store_scan(
     tx: &Transaction<'_>,
     snapshots: &[Snapshot],
-    files: &crate::local_dags::SyncFiles,
+    scan: &crate::local_dags::BundleRefresh,
 ) -> Result<(), crate::dag_test::Error> {
     for snapshot in snapshots {
-        snapshot.write(tx)?;
+        snapshot.write(tx, &scan.version)?;
     }
+    let files = &scan.files;
     for file @ (bundle, path) in &files.parsed {
         tx.execute(
             "DELETE FROM import_error WHERE bundle_name=?1 AND filename=?2",
@@ -48,7 +49,11 @@ pub(crate) fn store_scan(
 }
 
 impl Snapshot {
-    fn write(&self, tx: &Transaction<'_>) -> Result<(), crate::dag_test::Error> {
+    fn write(
+        &self,
+        tx: &Transaction<'_>,
+        revision: &crate::local_dags::BundleVersion,
+    ) -> Result<(), crate::dag_test::Error> {
         let now: String =
             tx.query_row("SELECT strftime('%Y-%m-%d %H:%M:%f000','now')", [], |r| {
                 r.get(0)
@@ -61,17 +66,17 @@ impl Snapshot {
             WHERE dag_id=? AND run_type IN ('scheduled','backfill') AND data_interval_end IS NOT NULL
             ORDER BY logical_date DESC LIMIT 1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let (start, end) = schedule.next(dag, &now, previous)?.unzip();
-        tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,owners,dag_display_name,
+        tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,bundle_version,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
         has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end)
-        VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?5,?4->>'$.dag.dag_display_name',
+        VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?12,?5,?4->>'$.dag.dag_display_name',
         ?4->>'$.dag.description',?6,?7,?8,0,?9,0,'[]',
         ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
         0,0,coalesce(?4->>'$.dag.fail_fast',0),'null',?10,?11,?10,?11)
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
-        bundle_version=NULL,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
+        bundle_version=excluded.bundle_version,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
         asset_expression=NULL,deadline=NULL,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
         timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
         timetable_partitioned=0,timetable_periodic=excluded.timetable_periodic,timetable_asset_gated=0,partition_mapper_info='[]',
@@ -80,7 +85,7 @@ impl Snapshot {
         has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types='null',next_dagrun=excluded.next_dagrun,
         next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
         next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
-        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end])?;
+        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version])?;
         // This path accepts only definitions without assets.
         // Remove references from the previous definition, preserving historical events.
         for table in [
@@ -124,16 +129,16 @@ impl Snapshot {
             .optional()?;
         // Once a task instance references a version its serialized definition is historical.
         let version = match latest {
-            Some((id, _, true, _)) => id,
-            Some((id, _, false, false)) => {
-                tx.execute("UPDATE dag_version SET bundle_name=?3,bundle_version=NULL,last_updated=?2 WHERE id=?1",params![id,now,self.bundle])?;
+            Some((id, _, true, _) | (id, _, false, false)) => {
+                tx.execute("UPDATE dag_version SET bundle_name=?3,bundle_version=?4,version_data=?5,last_updated=?2
+                    WHERE id=?1 AND (bundle_name IS NOT ?3 OR bundle_version IS NOT ?4 OR version_data IS NOT ?5)",params![id,now,self.bundle,revision.version,revision.data])?;
                 id
             }
             previous => {
                 let id = key();
                 let number = previous.map_or(1, |v| v.1 + 1);
-                tx.execute("INSERT INTO dag_version(id,dag_id,version_number,bundle_name,created_at,last_updated)
-                VALUES(?1,?2,?3,?5,?4,?4)",params![id,self.id,number,now,self.bundle])?;
+                tx.execute("INSERT INTO dag_version(id,dag_id,version_number,bundle_name,created_at,last_updated,bundle_version,version_data)
+                VALUES(?1,?2,?3,?5,?4,?4,?6,?7)",params![id,self.id,number,now,self.bundle,revision.version,revision.data])?;
                 id
             }
         };

@@ -71,7 +71,7 @@ pub(crate) fn is_mappable(value: &Obj<'_>) -> PyResult<bool> {
             || matches_input(value, &["MappedArgument"])?))
 }
 
-pub(crate) fn matches_input(value: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
+fn matches_input(value: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
     // Unmapped DAGs do not load the optional SDK mapping implementation.
     let modules = value.py().import("sys")?.getattr("modules")?;
     let Some(input) = modules.cast::<PyDict>()?.get_item(INPUT)? else {

@@ -1,5 +1,5 @@
 //! Convert the SDK's DAG and operator fields to Airflow serialization v3.
-use super::python::sdk::definitions::{mappedoperator, taskgroup, xcom_arg};
+use super::python::sdk::definitions::{taskgroup, xcom_arg};
 use crate::dag_store::Snapshot;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySet};
@@ -285,7 +285,10 @@ fn operator<'py>(
 
         for field in task.getattr("template_fields")?.try_iter()? {
             let name = field?.extract::<String>()?;
-            data.set_item(&name, task.getattr(&name)?)?;
+            let value = task.getattr(&name)?;
+            if !value.is_none() {
+                data.set_item(&name, template_field(value)?)?;
+            }
         }
     }
     data.update(fields(task, &["downstream_task_ids"])?.as_mapping())?;
@@ -333,20 +336,46 @@ fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<
     Ok(Some(root))
 }
 
-#[pyfunction]
-fn serialize_reference(value: Obj<'_>) -> PyResult<Obj<'_>> {
-    if value.is_instance(
-        &value
-            .py()
-            .import(xcom_arg::MODULE_PATH)?
-            .getattr("XComArg")?,
-    )? || mappedoperator::matches_input(&value, &["MappedArgument"])?
+// Template values are display metadata. Preserve native JSON values and use
+// the provider's textual representation only inside these fields.
+fn template_field(value: Obj<'_>) -> PyResult<Obj<'_>> {
+    use pyo3::types::{PyFloat, PyInt, PyString, PyTuple};
+    let py = value.py();
+    if value.is_none()
+        || value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyInt>()
+        || value.is_instance_of::<PyFloat>()
     {
-        return Ok(value.str()?.into_any());
+        return Ok(value);
+    }
+    if let Ok(dict) = value.cast::<PyDict>() {
+        let result = PyDict::new(py);
+        for (k, v) in dict.iter() {
+            result.set_item(template_field(k)?.str()?, template_field(v)?)?;
+        }
+        return Ok(result.into_any());
+    }
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        let values = PyList::empty(py);
+        for v in value.try_iter()? {
+            values.append(template_field(v?)?)?;
+        }
+        return Ok(values.into_any());
+    }
+    if value.is_callable() {
+        let name = value.getattr("__qualname__")?;
+        return Ok(PyString::new(py, &format!("<callable {name}>")).into_any());
+    }
+    let ty = value.get_type();
+    let base = py.import("builtins")?.getattr("object")?;
+    for method in ["__str__", "__repr__"] {
+        if !ty.getattr(method)?.is(&base.getattr(method)?) {
+            return Ok(value.str()?.into_any());
+        }
     }
     Err(pyo3::exceptions::PyTypeError::new_err(format!(
-        "Unsupported DAG value of type {}",
-        value.get_type().name()?
+        "Unsupported DAG template value of type {}",
+        ty.name()?
     )))
 }
 
@@ -514,8 +543,6 @@ fn timetable<'py>(
 pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
     let py = scan.py();
     let json = py.import("json")?;
-    let options = PyDict::new(py);
-    options.set_item("default", wrap_pyfunction!(serialize_reference, py)?)?;
     let sorted = PyDict::new(py);
     sorted.set_item("sort_keys", true)?;
     let mut snapshots = Vec::new();
@@ -656,7 +683,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         payload.set_item("dag", &data)?;
         data.update(fields(&dag, &["fileloc", "bundle_name"])?.as_mapping())?;
         let encoded = json
-            .call_method("dumps", (&payload,), Some(&options))?
+            .call_method1("dumps", (&payload,))?
             .extract::<String>()?;
         let paused = match dag
             .getattr("is_paused_upon_creation")?

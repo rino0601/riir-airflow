@@ -359,13 +359,23 @@ def test_scheduler_rejects_local_settings(tmp_path, compat_runtime, directory):
     assert result.returncode and "ValueError" in result.stderr, result.stderr
 
 
-@pytest.mark.parametrize("stock", [True, False], ids=["airflow", "compat"])
-def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
-    python, _, env = compat_runtime
-    database = migrated_db_factory.prepare(tmp_path, env)
+def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory):
     dags = tmp_path / "dags"
     dags.mkdir()
     source = dags / "mapped.py"
+    expected = _mapped_snapshot(
+        tmp_path / "stock", source, compat_runtime, migrated_db_factory, None
+    )
+    _mapped_snapshot(
+        tmp_path / "compat", source, compat_runtime, migrated_db_factory, expected
+    )
+
+
+def _mapped_snapshot(tmp_path, source, compat_runtime, migrated_db_factory, reference):
+    stock = reference is None
+    python, _, env = compat_runtime
+    database = migrated_db_factory.prepare(tmp_path, env)
+    env = dict(env, AIRFLOW__CORE__DAGS_FOLDER=str(source.parent))
     source.write_text("""
 import pendulum
 from datetime import timedelta
@@ -419,7 +429,7 @@ with DAG("groups",schedule=None) as groups:
     batch.override(group_id="rows").expand_kwargs([{"item":"b"},{"item":"a"}])
     Work(task_id="end",item=groups.get_task("outer.body.step").output)
 with DAG("mapped",schedule=None) as dag:
-    source = Work(task_id="source", item=[1, 2], executor_config={"args":["a","b"]})
+    source = Work(task_id="source", item=[1, 2], executor="LocalExecutor", executor_config={"args":["a","b"]})
     mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
     mapped >> Work.partial(task_id="end").expand_kwargs([{"item":3},{"item":4}])
     Work.partial(task_id="other").expand_kwargs((source.output,))
@@ -562,6 +572,37 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
 
     tasks = refresh()
     original = constraints()
+    assert tasks["source"]["executor"] == "LocalExecutor"
+    with closing(sqlite3.connect(database)) as db:
+        snapshots = {}
+        for dag_id, raw, digest, *metadata in db.execute("""
+            SELECT d.dag_id,s.data,s.dag_hash,v.version_number,v.bundle_name,v.bundle_version,
+                   c.source_code_hash,d.relative_fileloc,d.owners,d.dag_display_name,
+                   d.timetable_type,d.timetable_summary,d.timetable_description,
+                   d.timetable_partitioned,d.timetable_periodic,d.timetable_asset_gated,
+                   d.max_active_tasks,d.max_active_runs,d.max_consecutive_failed_dag_runs,
+                   d.has_task_concurrency_limits,d.fail_fast,d.is_paused,d.is_stale
+            FROM dag d JOIN dag_version v USING(dag_id)
+            JOIN serialized_dag s ON s.dag_version_id=v.id AND s.dag_id=d.dag_id
+            JOIN dag_code c ON c.dag_version_id=v.id AND c.dag_id=d.dag_id
+        """):
+            data = json.loads(raw)
+            assert data["__version"] == 3 and metadata[0] == 1
+            for task in data["dag"]["tasks"]:
+                task["__var"].get("downstream_task_ids", []).sort()
+            if dag_id == "limits":
+                # Each database generates its own deadline UUID, included in its hash.
+                assert data["dag"].pop("deadline") == [str(UUID(original[1]))]
+                digest = None
+            assert dag_id not in snapshots
+            snapshots[dag_id] = data, digest, metadata
+        assert set(snapshots) == {"composite", "mapped", "groups", "limits", "per_run"}
+        if not stock:
+            for dag_id, (data, digest, metadata) in snapshots.items():
+                expected_data, expected_digest, expected_metadata = reference[dag_id]
+                assert data == expected_data, dag_id
+                assert digest == expected_digest, dag_id
+                assert metadata == expected_metadata, dag_id
     assert tasks["source"]["executor_config"]["__var"]["args"] == ["a", "b"]
     assert set(tasks["source"]["downstream_task_ids"]) == {"consume", "other"}
     assert tasks["other"]["expand_input"] == {
@@ -780,3 +821,4 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
             )
             assert result.returncode != 0 and "ValueError" in result.stderr
             assert db.execute(query).fetchall() == expected
+    return snapshots

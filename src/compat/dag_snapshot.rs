@@ -707,6 +707,25 @@ fn encode_zone(zone: Obj<'_>) -> PyResult<Obj<'_>> {
     Ok(zone.str()?.into_any())
 }
 
+pub(super) fn trigger_kwargs<'py>(kwargs: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+    let args = PyDict::new(kwargs.py());
+    for (key, value) in kwargs.iter() {
+        if value
+            .cast::<PyDict>()
+            .is_ok_and(|d| d.contains("__type").unwrap_or(false))
+        {
+            args.set_item(key, value)?;
+        } else {
+            args.set_item(key, serialized_value(value)?)?;
+        }
+    }
+    Ok(args)
+}
+
+pub(super) fn trigger_hash_input<'py>(kwargs: &Obj<'py>) -> PyResult<Obj<'py>> {
+    serialized_value(trigger_kwargs(kwargs.cast::<PyDict>()?)?.into_any())
+}
+
 fn asset_condition<'py>(
     asset: &Obj<'py>,
     dependencies: &mut Vec<(String, String, &'static str)>,
@@ -723,10 +742,7 @@ fn asset_condition<'py>(
             let (path, kwargs): (String, Bound<PyDict>) =
                 trigger.call_method0("serialize")?.extract()?;
             let encoded = PyDict::new(py);
-            let args = PyDict::new(py);
-            for (key, value) in kwargs.iter() {
-                args.set_item(key, serialized_value(value)?)?;
-            }
+            let args = trigger_kwargs(&kwargs)?;
             encoded.set_item("classpath", path)?;
             encoded.set_item("kwargs", args)?;
             if let Ok(queue) = trigger.getattr("queue")
@@ -809,7 +825,7 @@ pub(super) fn registered_timetable<'py>(py: Python<'py>, name: &str) -> PyResult
         })
 }
 
-fn mapper(value: Obj<'_>) -> PyResult<Bound<'_, PyDict>> {
+pub(super) fn mapper(value: Obj<'_>) -> PyResult<Bound<'_, PyDict>> {
     let py = value.py();
     let path = qualified(&value)?.replace(
         "airflow.sdk.definitions.partition_mappers.",

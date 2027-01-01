@@ -108,43 +108,45 @@ fn validate<'py>(
     dag.setattr("bundle_name", output.map(|out| &out.name))?;
     dag.call_method0("validate")?;
     let team = output.and_then(|out| out.team.as_deref());
+    let mut configured = None;
     for task in dag.getattr("tasks")?.try_iter()? {
         let task = task?;
         let name = task.getattr("executor")?;
         if !name.is_truthy()? {
             continue;
         }
-        let loader = py
-            .import("airflow.executors.executor_loader")?
-            .getattr("ExecutorLoader")?;
-        let kwargs = PyDict::new(py);
-        kwargs.set_item("validate_teams", false)?;
-        for owner in team.map(Some).into_iter().chain([None]) {
-            kwargs.set_item("team_name", owner)?;
-            match loader.call_method("lookup_executor_name_by_str", (&name,), Some(&kwargs)) {
-                Ok(_) => break,
-                Err(err) => {
-                    let unknown = exceptions.getattr("UnknownExecutorException")?;
-                    if !err.value(py).is_instance(&unknown)? {
-                        return Err(err);
+        if configured.is_none() {
+            let conf = py.import("airflow.configuration")?.getattr("conf")?;
+            let config = conf.call_method1("get_mandatory_value", ("core", "executor"))?;
+            let multi = conf
+                .call_method1("getboolean", ("core", "multi_team"))?
+                .is_truthy()?;
+            configured = Some(
+                match crate::local_dags::executor_names(config.extract()?, multi, team) {
+                    Ok(names) => names,
+                    Err(reason) => {
+                        return Err(PyErr::from_value(
+                            exceptions
+                                .getattr("AirflowConfigException")?
+                                .call1((reason,))?,
+                        ));
                     }
-                    if owner.is_some() {
-                        continue;
-                    }
-                    let id = task.getattr("task_id")?;
-                    let reason = if let Some(team) = team {
-                        let dag_id = dag.getattr("dag_id")?;
-                        format!(
-                            " for team '{team}' (the team associated with DAG '{dag_id}') or as a global executor. Make sure '{name}' is configured for team '{team}' or globally in your [core] executor configuration, or update the task's executor to use one of the configured executors for team '{team}' or available global executors."
-                        )
-                    } else {
-                        ". Make sure it is listed in your [core] executor configuration, or update the task's executor to use one of the configured executors.".to_owned()
-                    };
-                    return Err(PyErr::from_value(unknown.call1((format!(
-                        "Task '{id}' specifies executor '{name}', which is not available{reason}"
-                    ),))?));
-                }
-            }
+                },
+            );
+        }
+        let name: &str = name.extract()?;
+        if configured
+            .as_ref()
+            .is_none_or(|names| !names.contains(name))
+        {
+            let id = task.getattr("task_id")?;
+            return Err(PyErr::from_value(
+                exceptions
+                    .getattr("UnknownExecutorException")?
+                    .call1((format!(
+                        "Task '{id}' specifies unconfigured executor '{name}'"
+                    ),))?,
+            ));
         }
     }
     let cycle = if output.is_some() {

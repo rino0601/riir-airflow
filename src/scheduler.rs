@@ -1398,7 +1398,14 @@ fn validate_objects(value: &Value) -> PyResult<()> {
             if let Some(kind) = fields.get("__type") {
                 let inner = fields.get("__var").ok_or_else(invalid)?;
                 let valid = match kind.as_str() {
-                    Some("dict" | "operator") => inner.is_object(),
+                    Some("dict") => {
+                        return inner
+                            .as_object()
+                            .ok_or_else(invalid)?
+                            .values()
+                            .try_for_each(validate_objects);
+                    }
+                    Some("operator") => inner.is_object(),
                     Some("tuple") => inner.is_array(),
                     Some("timedelta" | "datetime") => inner.is_number(),
                     Some("arg_not_set") => inner.is_null(),

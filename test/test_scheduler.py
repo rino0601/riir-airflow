@@ -389,7 +389,8 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
          on_success_callback=notify) as composite:
     with TaskGroup("process"):
         seed = Work(task_id="seed", item=[1,2], resources={"cpus":2,"ram":512},
-                    on_failure_callback=notify, params={"labels": ["a","b"]})
+                    on_failure_callback=notify,
+                    params={"labels": ["a","b"], "payload": {"__type": "customer"}})
         Work.partial(task_id="apply", on_retry_callback=notify).expand(item=seed.output)
 with DAG("mapped",schedule=None) as dag:
     source = Work(task_id="source", item=[1, 2])
@@ -499,6 +500,10 @@ with DAG("mapped",schedule=None) as dag:
             == apply["params"]
             == [["batch", dict(batch, source="dag")]]
         )
+        assert dict(seed["params"])["payload"]["default"] == {
+            "__type": "dict",
+            "__var": {"__type": "customer"},
+        }
         labels = dict(seed["params"])["labels"]
         assert labels["source"] == "task"
         assert labels["default"] == (["a", "b"] if stock else ["b", "a"])

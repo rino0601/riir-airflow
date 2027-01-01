@@ -6,6 +6,7 @@ pub(crate) mod dag;
 pub(crate) mod deadline;
 pub(crate) mod decorators;
 pub(crate) mod edges;
+pub(crate) mod r#loop;
 pub(crate) mod mappedoperator;
 pub(crate) mod param;
 pub(crate) mod partition_mappers;

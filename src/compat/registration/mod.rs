@@ -24,6 +24,7 @@ use super::python::sdk::definitions::context;
 use super::python::sdk::definitions::deadline;
 use super::python::sdk::definitions::decorators;
 use super::python::sdk::definitions::edges;
+use super::python::sdk::definitions::r#loop as loop_definition;
 use super::python::sdk::definitions::mappedoperator;
 use super::python::sdk::definitions::param;
 use super::python::sdk::definitions::partition_mappers;

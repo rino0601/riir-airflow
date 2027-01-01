@@ -66,7 +66,7 @@ fn chain<'py>(items: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 #[pyfunction(name = "iter_xcom_references")]
 fn iter_xcom_references<'py>(arg: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
     let py = arg.py();
-    if arg.is_instance(&local(py, "ResolveMixin")?)? || super::mappedoperator::is_expand_input(arg)?
+    if arg.is_instance(&local(py, "ResolveMixin")?)? || super::mappedoperator::is_expand_input(arg)
     {
         return Ok(arg.call_method0("iter_references")?.try_iter()?.into_any());
     }

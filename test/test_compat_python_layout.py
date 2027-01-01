@@ -32,7 +32,8 @@ def test_partial_port(tmp_path):
         {
             "mod.rs": "pub mod sdk; // mod fake {}",
             "sdk/mod.rs": "mod definitions;",
-            "sdk/definitions/mod.rs": "mod dag;",
+            "sdk/definitions/mod.rs": "mod dag; mod r#loop;",
+            "sdk/definitions/loop.rs": "",
             "sdk/definitions/dag.rs": 'const EXAMPLE: &str = "mod example {}";',
         },
     )
@@ -60,6 +61,7 @@ def test_unmapped_or_missing_parent(tmp_path, path):
 @pytest.mark.parametrize(
     "source",
     [
+        "mod r#loop {}",
         "pub(crate) mod sdk\n{}",
         '#[path = "configuration.rs"] mod sdk;',
     ],

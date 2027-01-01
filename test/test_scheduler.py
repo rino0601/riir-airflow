@@ -370,6 +370,7 @@ def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
 import pendulum
 from datetime import timedelta
 from airflow.sdk import DAG, BaseOperator, CronTriggerTimetable, Param, TaskGroup, task
+from airflow.sdk import task_group, LoopDecision
 class Work(BaseOperator):
     template_fields = ("item",)
     def __init__(self, *, item=None, **kwargs):
@@ -397,6 +398,26 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
         items = seed()
         Work.partial(task_id="apply", on_retry_callback=notify).expand(item=items)
         transform.expand(item=items)
+        @task_group
+        def slice_group(item):
+            Work(task_id="read", item=item)
+        slice_group.expand(item=items)
+
+def done():
+    return LoopDecision(True)
+
+with DAG("groups",schedule=None) as groups:
+    origin = Work(task_id="origin")
+    @task_group
+    def batch(item):
+        Work(task_id="read",item=item)
+    @task_group
+    def body():
+        Work(task_id="step")
+    with TaskGroup("outer"):
+        batch.expand(item=origin.output) >> body.loop(max_iterations=3,until=done)
+    batch.override(group_id="rows").expand_kwargs([{"item":"b"},{"item":"a"}])
+    Work(task_id="end",item=groups.get_task("outer.body.step").output)
 with DAG("mapped",schedule=None) as dag:
     source = Work(task_id="source", item=[1, 2], executor_config={"args":["a","b"]})
     mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
@@ -602,6 +623,29 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
         payload = json.loads(raw)
         assert payload["__version"] == 3
         dag = payload["dag"]
+        group_dag = json.loads(
+            db.execute(
+                "SELECT data FROM serialized_dag WHERE dag_id='groups'"
+            ).fetchone()[0]
+        )["dag"]
+        root = group_dag["task_group"]["children"]
+        nested = root["outer"][1]["children"]
+        batch = nested["outer.batch"][1]
+        assert (
+            batch["expand_input"]["value"]["__var"]["item"]["__var"]["task_id"]
+            == "origin"
+        )
+        assert batch["downstream_group_ids"] == ["outer.body"]
+        assert root["rows"][1]["expand_input"]["type"] == "list-of-dicts"
+        assert nested["outer.body"][1]["loop"] == dict(
+            max_iterations=3,
+            has_until=True,
+            terminal_task_id="outer.body.step",
+            gate_task_id="outer.body.done",
+        )
+        members = {t["__var"]["task_id"]: t["__var"] for t in group_dag["tasks"]}
+        assert members["outer.body.done"]["downstream_task_ids"] == ["end"]
+        assert members["outer.batch.read"]["_needs_expansion"]
         assert dag["has_on_success_callback"] is True
         batch = {
             "__class": "airflow.sdk.definitions.param.Param",
@@ -637,6 +681,11 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
         for decorated in (seed, transform):
             assert decorated["task_type"] == "_PythonDecoratedOperator"
             assert decorated["_operator_name"] == "@task"
+            assert (
+                decorated["_task_module"]
+                == "airflow.providers.standard.decorators.python"
+            )
+            assert decorated["ui_color"] == "#ffefeb"
         assert transform["python_callable_name"] == "transform"
         assert transform["op_kwargs_expand_input"] == apply["expand_input"]
         db.execute("UPDATE dag SET is_paused=0 WHERE dag_id='composite'")
@@ -664,6 +713,7 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
         ).fetchall() == [
             ("process.apply", None),
             ("process.seed", "scheduled"),
+            ("process.slice_group.read", None),
             ("process.transform", None),
         ]
         query = """SELECT task_id,t.state,region_index,max_tries,queue,pool,pool_slots,
@@ -676,6 +726,7 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
         assert [(row[0], row[8], row[9]) for row in expected] == [
             ("process.apply", "Work", "Work"),
             ("process.seed", "_PythonDecoratedOperator", "@task"),
+            ("process.slice_group.read", "Work", "Work"),
             ("process.transform", "_PythonDecoratedOperator", "@task"),
         ]
 

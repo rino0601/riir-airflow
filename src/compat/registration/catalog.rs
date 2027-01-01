@@ -128,6 +128,7 @@ macro_rules! catalog {
             &["airflow.sdk.bases.operator",
               "airflow.sdk.definitions.mappedoperator"],
             &[]);
+        $add!(loop_definition::module, "airflow.sdk.definitions.loop" => &[], &[]);
         $add!(taskgroup::module, "airflow.sdk.definitions.taskgroup" => &["airflow.sdk.definitions.param"], &[]);
         // Legacy __getattr__ redirects are resolved only on attribute access.
         $add!(decorators::register_legacy => {

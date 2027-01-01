@@ -490,6 +490,16 @@ fn asset_condition<'py>(
     Ok(Some(data))
 }
 
+pub(super) fn registered_timetable<'py>(py: Python<'py>, name: &str) -> PyResult<Obj<'py>> {
+    py.import("airflow.plugins_manager")?
+        .call_method0("get_timetables_plugins")?
+        .cast::<PyDict>()?
+        .get_item(name)?
+        .ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!("Unregistered timetable {name}"))
+        })
+}
+
 fn timetable<'py>(
     dag: &Obj<'py>,
     dependencies: &mut Vec<(String, String)>,
@@ -498,6 +508,21 @@ fn timetable<'py>(
     let py = dag.py();
     let schedule = dag.getattr("schedule")?;
     let tt = dag.getattr("timetable")?;
+    let ty = tt.get_type();
+    let path = super::objects::qualname(ty.as_any())?.extract::<String>()?;
+    if tt.is(&schedule)
+        && !path.starts_with("airflow.sdk.definitions.timetables.")
+        && !path.starts_with("airflow.timetables.")
+    {
+        registered_timetable(py, &path)?;
+        if active(&tt, &["partitioned", "asset_gated"])? {
+            return Ok(None);
+        }
+        let value = PyDict::new(py);
+        value.set_item("__type", path)?;
+        value.set_item("__var", tt.call_method0("serialize")?)?;
+        return Ok(Some(value));
+    }
     let args = PyDict::new(py);
     let (module, name) = if schedule.is_none() {
         ("simple", "NullTimetable")
@@ -517,7 +542,6 @@ fn timetable<'py>(
     } else if schedule.eq("@continuous")? {
         ("simple", "ContinuousTimetable")
     } else {
-        let ty = tt.get_type();
         let (module, name, cron) = match ty.name()?.to_str()? {
             "CronTriggerTimetable" => ("trigger", "CronTriggerTimetable", true),
             "CronDataIntervalTimetable" => ("interval", "CronDataIntervalTimetable", true),
@@ -705,6 +729,19 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         let Some(timetable) = timetable(&dag, &mut dependencies)? else {
             return Ok(None);
         };
+        let custom = if crate::scheduler::is_core_scheduling_class(
+            timetable.as_any().get_item("__type")?.extract()?,
+        ) {
+            None
+        } else {
+            let tt = dag.getattr("timetable")?;
+            Some(crate::dag_schedule::Schedule::plugin(
+                tt.getattr("type_name")?.extract()?,
+                tt.getattr("summary")?.extract()?,
+                tt.getattr("description")?.extract()?,
+                tt.getattr("periodic")?.extract()?,
+            ))
+        };
         data.set_item("timetable", timetable)?;
         data.set_item("params", params(&dag)?)?;
         for name in ["has_on_success_callback", "has_on_failure_callback"] {
@@ -765,6 +802,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             bundle: dag.getattr("bundle_name")?.extract()?,
             owner: dag.getattr("owner")?.extract()?,
             paused,
+            custom,
             hash: digest(py, &text)?,
             language,
             warnings,

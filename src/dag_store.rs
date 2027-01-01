@@ -374,7 +374,15 @@ pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
                         pending.extend(item["__var"].as_array()?)
                     }
                     Value::Object(_) if item["__type"] == "xcomref" => {
-                        references.push((id, item["__var"]["task_id"].as_str()?));
+                        let mut args = vec![&item["__var"]];
+                        while let Some(arg) = args.pop() {
+                            match arg["type"].as_str() {
+                                Some("map") => args.push(&arg["arg"]),
+                                Some("zip" | "concat") => args.extend(arg["args"].as_array()?),
+                                None => references.push((id, arg["task_id"].as_str()?)),
+                                _ => return None,
+                            }
+                        }
                     }
                     _ => (),
                 }
@@ -414,8 +422,7 @@ fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
     let mut tasks = Vec::with_capacity(operators.len());
     let mut groups = vec![&dag["task_group"]];
     while let Some(group) = groups.pop() {
-        if group["is_mapped"] == true
-            || !group["expand_input"].is_null()
+        if (group["is_mapped"] == true) != group["expand_input"].is_object()
             || !group["loop"].is_null()
         {
             return None;
@@ -491,7 +498,9 @@ pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error>
                 for (key, child) in map {
                     match key.as_str() {
                         "params" => (),
-                        "expand_input" | "partial_kwargs" if mapped => (),
+                        "expand_input" | "op_kwargs_expand_input" | "partial_kwargs" if mapped => {
+                            ()
+                        }
                         _ => normalize(child),
                     }
                 }

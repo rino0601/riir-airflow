@@ -1,4 +1,5 @@
 //! Convert the SDK's DAG and operator fields to Airflow serialization v3.
+use super::python::sdk::definitions::{mappedoperator, taskgroup, xcom_arg};
 use crate::dag_store::Snapshot;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySet};
@@ -62,11 +63,12 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         ("arg_not_set", py.None().into_bound(py))
     } else if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
         ("timedelta", value.call_method0("total_seconds")?)
-    } else if value.is_instance(
-        &py.import(crate::compat::python::sdk::definitions::xcom_arg::MODULE_PATH)?
-            .getattr("PlainXComArg")?,
-    )? {
-        ("xcomref", value.call_method0("_serialize")?)
+    } else if value.is_instance(&py.import(xcom_arg::MODULE_PATH)?.getattr("XComArg")?)? {
+        (
+            "xcomref",
+            py.import(xcom_arg::MODULE_PATH)?
+                .call_method1("serialize_xcom_arg", (&value,))?,
+        )
     } else {
         return Ok(value);
     };
@@ -104,6 +106,13 @@ fn params<'py>(owner: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
     Ok(result)
 }
 
+fn expansion(input: Obj<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let data = PyDict::new(input.py());
+    data.set_item("type", input.getattr("EXPAND_INPUT_TYPE")?)?;
+    data.set_item("value", serialized_value(input.getattr("value")?)?)?;
+    Ok(data)
+}
+
 fn operator<'py>(
     task: &Obj<'py>,
     products: &mut Vec<(String, String)>,
@@ -122,9 +131,6 @@ fn operator<'py>(
         return Ok(None);
     }
     let mapped = active(task, &["_is_mapped"])?;
-    if !mapped && active(task, &["_needs_expansion", "expand_input"])? {
-        return Ok(None);
-    }
     let py = task.py();
     let data = PyDict::new(py);
     for name in task.call_method0("get_serialized_fields")?.try_iter()? {
@@ -196,17 +202,17 @@ fn operator<'py>(
     }
     if mapped {
         let attr = task.getattr("_expand_input_attr")?;
-        if !attr.eq("expand_input")? {
-            return Ok(None);
-        }
-        let input = task.getattr("expand_input")?;
-        let expansion = PyDict::new(py);
-        expansion.set_item("type", input.getattr("EXPAND_INPUT_TYPE")?)?;
-        expansion.set_item("value", serialized_value(input.getattr("value")?)?)?;
-        data.set_item(attr, expansion)?;
+        data.set_item(
+            attr,
+            expansion(task.call_method0("_get_specified_expand_input")?)?,
+        )?;
         let partial = PyDict::new(py);
         for (key, value) in task.getattr("partial_kwargs")?.cast::<PyDict>()?.iter() {
             let name = key.extract::<&str>()?;
+            if name == "python_callable" && value.is_callable() {
+                partial.set_item("python_callable_name", value.getattr("__qualname__")?)?;
+                continue;
+            }
             if matches!(
                 name,
                 "on_execute_callback"
@@ -230,7 +236,10 @@ fn operator<'py>(
         }
         data.set_item("partial_kwargs", partial)?;
     } else {
-        data.set_item("_needs_expansion", false)?;
+        data.set_item(
+            "_needs_expansion",
+            task.call_method0("get_needs_expansion")?,
+        )?;
         data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
         data.set_item("_operator_name", task.getattr("operator_name")?)?;
         if active(task, &["python_callable"])? {
@@ -266,7 +275,7 @@ fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<
     for (id, child) in group.getattr("children")?.cast::<PyDict>()?.iter() {
         if tasks.contains(&id)? && tasks.get_item(&id)?.is(&child) {
             children.set_item(&id, ("operator", &id))?;
-        } else if child.get_type().is(&group.get_type()) {
+        } else if taskgroup::is_group(&child)? {
             let Some(nested) = task_group(&child, tasks)? else {
                 return Ok(None);
             };
@@ -291,22 +300,29 @@ fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<
             "downstream_task_ids",
         ],
     )?;
+    if taskgroup::is_mapped(group)? {
+        root.set_item("is_mapped", true)?;
+        root.set_item("expand_input", expansion(group.getattr("_expand_input")?)?)?;
+    }
     root.set_item("children", children)?;
     Ok(Some(root))
 }
 
 #[pyfunction]
 fn serialize_reference(value: Obj<'_>) -> PyResult<Obj<'_>> {
-    let plain = value
-        .py()
-        .import(crate::compat::python::sdk::definitions::xcom_arg::MODULE_PATH)?
-        .getattr("PlainXComArg")?;
-    if value.get_type().is(&plain) {
+    if value.is_instance(
+        &value
+            .py()
+            .import(xcom_arg::MODULE_PATH)?
+            .getattr("XComArg")?,
+    )? || mappedoperator::matches_input(&value, &["MappedArgument"])?
+    {
         return Ok(value.str()?.into_any());
     }
-    Err(pyo3::exceptions::PyTypeError::new_err(
-        "Unsupported DAG value",
-    ))
+    Err(pyo3::exceptions::PyTypeError::new_err(format!(
+        "Unsupported DAG value of type {}",
+        value.get_type().name()?
+    )))
 }
 
 fn timezone<'py>(obj: &Obj<'py>) -> PyResult<Obj<'py>> {
@@ -614,11 +630,9 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         payload.set_item("__version", 3)?;
         payload.set_item("dag", &data)?;
         data.update(fields(&dag, &["fileloc", "bundle_name"])?.as_mapping())?;
-        let encoded = match json.call_method("dumps", (&payload,), Some(&options)) {
-            Ok(value) => value.extract::<String>()?,
-            Err(err) if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => return Ok(None),
-            Err(err) => return Err(err),
-        };
+        let encoded = json
+            .call_method("dumps", (&payload,), Some(&options))?
+            .extract::<String>()?;
         let paused = match dag
             .getattr("is_paused_upon_creation")?
             .extract::<Option<bool>>()?

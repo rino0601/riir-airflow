@@ -151,13 +151,17 @@ def _run_test(
         if executor is not None:
             executor.start()
             stack.callback(executor.end)
+        # Installed asset operators obtain their inputs via the task supervisor.
+        supervised = "airflow.settings" in sys.modules and any(
+            task.inlets or task.outlets for task in dag.tasks
+        )
         native = executor is None
         result = _lowlevel._run_test_tasks(
             str(database),
             identity,
             dag,
             executor,
-            None if native else dispatch,
+            None if native and not supervised else dispatch,
             _wait_for_worker,
             pattern,
             separate,

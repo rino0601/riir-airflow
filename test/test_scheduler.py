@@ -406,15 +406,25 @@ with DAG("mapped",schedule=None) as dag:
 
 from airflow.sdk import DeadlineAlert, DeadlineReference, SyncCallback
 from airflow.triggers.base import StartTriggerArgs
+from airflow.sdk.bases.operatorlink import BaseOperatorLink
+from dateutil.relativedelta import relativedelta, MO
+
+class Link(BaseOperatorLink):
+    name = "audit"
+    def get_link(self, operator, *, ti_key):
+        return ""
 
 class Deferred(Work):
+    operator_extra_links = (Link(),)
     start_trigger_args = StartTriggerArgs("a.b", "complete", {"key": 1}, None, timedelta(seconds=5))
 
 alert = DeadlineAlert(DeadlineReference.DAGRUN_LOGICAL_DATE, timedelta(hours=1),
-                      SyncCallback("builtins.print", kwargs={"a": 1}), name="test")
+                      SyncCallback("builtins.print", kwargs={"delay": timedelta(seconds=2)}), name="test")
 with DAG("limits", schedule=None, allowed_run_types=["manual"], access_control={"x": {"can_read"}},
          dagrun_timeout=timedelta(minutes=2), deadline=alert) as limits:
-    Deferred(task_id="work", executor_config={"s": {2,1}}, max_active_tis_per_dag=3)
+    Deferred(task_id="work", executor_config={"s": {2,1}, "param": Param(4),
+        "delta": relativedelta(days=3, weekday=MO(2)), "key": KeyError("missing"),
+        "zone": pendulum.timezone("Asia/Seoul")}, max_active_tis_per_dag=3)
     Deferred.partial(task_id="limited", max_active_tis_per_dagrun=2,
                      executor_config={"cpu":1}).expand(item=[1])
 with DAG("per_run", schedule=None, access_control={}) as per_run:
@@ -491,7 +501,13 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
         }
         assert json.loads(callback)["__data__"] == {
             "path": "builtins.print",
-            "kwargs": {"a": 1},
+            "kwargs": {
+                "delay": {
+                    "__classname__": "datetime.timedelta",
+                    "__version__": 2,
+                    "__data__": 2,
+                }
+            },
             "executor": None,
         }
         ops = {t["__var"]["task_id"]: t["__var"] for t in definition["tasks"]}
@@ -500,6 +516,15 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
             "__type": "set",
             "__var": [1, 2],
         }
+        config = ops["work"]["executor_config"]["__var"]
+        assert config["param"]["__var"]["default"] == 4
+        assert config["delta"] == {
+            "__type": "relativedelta",
+            "__var": {"days": 3, "weekday": [0, 2]},
+        }
+        assert config["zone"] == {"__type": "timezone", "__var": "Asia/Seoul"}
+        assert config["key"]["__var"]["__var"]["exc_cls_name"] == "KeyError"
+        assert ops["work"]["_operator_extra_links"] == {"audit": "_link_Link"}
         partial = ops["limited"]["partial_kwargs"]
         assert partial["max_active_tis_per_dagrun"] == 2
         assert partial["executor_config"] == {"__type": "dict", "__var": {"cpu": 1}}

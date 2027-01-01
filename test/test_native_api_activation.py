@@ -1432,6 +1432,7 @@ print(json.dumps({
 
 
 def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
+    import pickle
     import sqlite3
     from contextlib import closing
     from pathlib import Path
@@ -1635,8 +1636,17 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
 """,
         )
         probe.write_text(pipeline)
-        (folder / probe.name).write_text(pipeline)
+        (folder / probe.name).write_text(
+            pipeline.replace(
+                "run.override(",
+                "run.override(executor_config={'tags': {'a', 'b'}, 'cpu': 2}, ",
+            )
+        )
         parse()
+        [(config,)] = db.execute(
+            "SELECT executor_config FROM task_instance WHERE task_id='outer.inner.run'"
+        ).fetchall()
+        assert pickle.loads(config) == {"tags": {"a", "b"}, "cpu": 2}
         assert db.execute(
             """SELECT x.key, x.value FROM xcom_v2 x
                JOIN task_instance t ON t.id=x.task_instance_id

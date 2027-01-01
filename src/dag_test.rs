@@ -697,6 +697,7 @@ impl ManualRun {
     pub fn create(
         self,
         database: &str,
+        executor_config: impl Fn(&Value) -> pyo3::PyResult<Vec<u8>>,
         plugin_interval: impl FnOnce(&str, &Value, &str) -> pyo3::PyResult<(String, String)>,
     ) -> pyo3::PyResult<i64> {
         let db = open_database(database)?;
@@ -715,7 +716,20 @@ impl ManualRun {
             }
             Some(logical) => Some(plugin_interval(path, &tt["__var"], logical)?),
         };
-        Ok(self.insert(db, version, data, interval)?)
+        let mut configs = HashMap::new();
+        for task in dag["tasks"].as_array().into_iter().flatten() {
+            let op = &task["__var"];
+            if let Some(config) = op
+                .get("executor_config")
+                .or_else(|| op["partial_kwargs"].get("executor_config"))
+            {
+                let task_id = op["task_id"]
+                    .as_str()
+                    .ok_or(Error::Invalid("Missing task identifier"))?;
+                configs.insert(task_id, executor_config(config)?);
+            }
+        }
+        Ok(self.insert(db, version, data, interval, configs)?)
     }
 
     fn insert(
@@ -724,6 +738,7 @@ impl ManualRun {
         version: String,
         data: String,
         interval: Option<(String, String)>,
+        configs: HashMap<&str, Vec<u8>>,
     ) -> Result<i64, Error> {
         db.pragma_update(None, "foreign_keys", true)?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -776,7 +791,9 @@ impl ManualRun {
                 task,
                 fields,
                 self.user,
-                crate::scheduler::EMPTY_EXECUTOR_CONFIG,
+                configs
+                    .get(task.as_str())
+                    .map_or(crate::scheduler::EMPTY_EXECUTOR_CONFIG, Vec::as_slice),
                 pool
             ])?;
         }

@@ -365,6 +365,11 @@ pub(crate) fn sync_bundles(
              ON CONFLICT(name) DO UPDATE SET active=1, signed_url_template=NULL, template_params='{}'",
             [&bundle.name],
         )?;
+        if let Some(team) = &bundle.team_name {
+            if tx.execute("INSERT INTO dag_bundle_team(dag_bundle_name,team_name) SELECT ?1,name FROM team WHERE name=?2",params![bundle.name,team])? == 0 {
+                return Err(Error::Invalid("Unknown bundle team"));
+            }
+        }
     }
     tx.execute(
         "DELETE FROM import_error WHERE bundle_name IN (SELECT name FROM dag_bundle WHERE active=0)",
@@ -397,6 +402,20 @@ pub(crate) fn store_local_scan(
     let mut db = open_database(database)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(threshold) = threshold {
+        // Only a full refresh can distinguish a deleted file from an unvisited one.
+        let mut errors = tx.prepare("SELECT id,filename FROM import_error WHERE bundle_name=?")?;
+        let mut removed = Vec::new();
+        for row in errors.query_map([&scan.name], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })? {
+            let (id, path) = row?;
+            if path.is_none_or(|path| !scan.inventory.observed(path.as_ref())) {
+                removed.push(id);
+            }
+        }
+        for id in removed {
+            tx.execute("DELETE FROM import_error WHERE id=?", [id])?;
+        }
         let mut query = tx.prepare(
             "SELECT dag_id, relative_fileloc, last_parsed_time FROM dag
              WHERE bundle_name=? AND is_stale=0",
@@ -450,7 +469,7 @@ pub(crate) fn queue_inline_task(
     Ok(())
 }
 
-type Workload = (String, String, String);
+type Workload = (String, String, String, crate::local_dags::BundleVersion);
 
 fn workload(db: &Connection, id: &str) -> rusqlite::Result<Option<Workload>> {
     db.query_row(
@@ -459,12 +478,14 @@ fn workload(db: &Connection, id: &str) -> rusqlite::Result<Option<Workload>> {
            'pool_slots',t.pool_slots,'priority_weight',coalesce(t.priority_weight,0),
            'map_index',t.region_index,'region_id',CASE WHEN t.region_index>=0 THEN t.region_id END,
            'region_index',CASE WHEN t.region_index>=0 THEN t.region_index END,
-           'context_carrier',json(t.context_carrier)),d.relative_fileloc,d.bundle_name,t.state
-         FROM task_instance t JOIN dag d USING(dag_id) WHERE t.id=? AND t.state IN ('queued','skipped')",
+           'context_carrier',json(t.context_carrier)),coalesce(s.data->>'$.dag.relative_fileloc',d.relative_fileloc),coalesce(v.bundle_name,d.bundle_name),t.state,v.bundle_version,v.version_data
+         FROM task_instance t JOIN dag d USING(dag_id)
+         LEFT JOIN dag_version v ON v.id=t.dag_version_id
+         LEFT JOIN serialized_dag s ON s.dag_version_id=v.id WHERE t.id=? AND t.state IN ('queued','skipped')",
         [id],
         |r| match r.get::<_, String>(3)?.as_str() {
             "skipped" => Ok(None),
-            _ => Ok(Some((r.get(0)?, r.get(1)?, r.get(2)?))),
+            _ => Ok(Some((r.get(0)?, r.get(1)?, r.get(2)?,crate::local_dags::BundleVersion{version:r.get(4)?,data:r.get(5)?}))),
         },
     )
 }
@@ -553,6 +574,22 @@ pub(crate) fn run_tasks<R: Runtime>(
                             continue;
                         }
                     }
+                    // Once a group parent has expanded, apply its skip decisions
+                    // to matching indices, never to the entire child placeholder.
+                    if slot.index < 0
+                        && task.group.is_some()
+                        && slots.iter().any(|parent| {
+                            parent.index >= 0
+                                && task.parents.contains(&parent.task)
+                                && graph
+                                    .get(&parent.task)
+                                    .is_some_and(|source| source.group == task.group)
+                        })
+                    {
+                        expand(&tx, run, runtime.expand_input(&slot.task)?, slot)?;
+                        changed = true;
+                        continue;
+                    }
                     if let Some(state) = slot.next(&graph, &slots)? {
                         if state == "queued" && task.mapped && slot.index < 0 {
                             expand(&tx, run, runtime.expand_input(&slot.task)?, slot)?;
@@ -589,7 +626,7 @@ pub(crate) fn run_tasks<R: Runtime>(
         }
         tx.commit().map_err(Error::Sql)?;
         for id in ready {
-            let Some((payload, path, bundle)) = workload(&db, id).map_err(Error::Sql)? else {
+            let Some((payload, path, bundle, _)) = workload(&db, id).map_err(Error::Sql)? else {
                 continue;
             };
             runtime.dispatch(payload, path, bundle)?;
@@ -619,7 +656,7 @@ pub(crate) fn run_tasks<R: Runtime>(
 
 pub(crate) struct ManualRun {
     pub dag: String,
-    pub tasks: HashSet<String>,
+    pub tasks: HashMap<String, String>,
     pub hash: String,
     pub bundle: String,
     pub start: String,
@@ -674,16 +711,16 @@ impl ManualRun {
         let mut insert=tx.prepare("INSERT INTO task_instance(id,dag_id,run_id,dag_version_id,task_id,
             try_number,max_tries,working_set,hostname,unixname,queue,pool,pool_slots,priority_weight,
             operator,custom_operator_name,is_stub,executor_config,task_display_name)
-            VALUES(?1,?2,?3,?4,?5,0,coalesce(?6->>'$.retries',0),1,'',?7,coalesce(?6->>'$.queue','default'),coalesce(?6->>'$.pool','default_pool'),
+            VALUES(?1,?2,?3,?4,?5,0,coalesce(?6->>'$.retries',0),1,'',?7,coalesce(?6->>'$.queue','default'),?9,
             coalesce(?6->>'$.pool_slots',1),coalesce(?6->>'$.priority_weight',1),?6->>'$.task_type',?6->>'$._operator_name',
             0,?8,coalesce(?6->>'$.task_display_name',?5))")?;
         for row in tasks.query_map([data], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })? {
             let (task, fields) = row?;
-            if !expected.remove(&task) {
+            let Some(pool) = expected.remove(&task) else {
                 return Err(Error::Invalid("unexpected task in stored DAG"));
-            }
+            };
             insert.execute(params![
                 uuid::Uuid::now_v7().simple().to_string(),
                 self.dag,
@@ -692,7 +729,8 @@ impl ManualRun {
                 task,
                 fields,
                 self.user,
-                crate::scheduler::EMPTY_EXECUTOR_CONFIG
+                crate::scheduler::EMPTY_EXECUTOR_CONFIG,
+                pool
             ])?;
         }
         if !expected.is_empty() {
@@ -705,8 +743,15 @@ impl ManualRun {
     }
 }
 
+pub(crate) struct OutletEvent {
+    pub name: String,
+    pub uri: String,
+    pub extra: String,
+    pub partitions: Vec<String>,
+}
+
 pub(crate) enum InlineOutcome {
-    Success(Vec<(String, String)>),
+    Success(Vec<(String, String)>, Vec<OutletEvent>),
     SkipDownstream(Vec<(String, Option<i64>)>),
     Failed,
     Retry,
@@ -763,7 +808,7 @@ pub(crate) fn run_inline<E: From<Error>>(
         .map_err(Error::Sql)?;
     let outcome = execute(can_retry);
     let state = match &outcome {
-        Ok(InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_)) => "success",
+        Ok(InlineOutcome::Success(..) | InlineOutcome::SkipDownstream(_)) => "success",
         Ok(InlineOutcome::Skipped) => "skipped",
         _ => "failed",
     };
@@ -799,13 +844,49 @@ pub(crate) fn run_inline<E: From<Error>>(
             .map_err(Error::Sql)?;
         }
     }
-    if let Ok(InlineOutcome::Success(values)) = &outcome {
+    if let Ok(InlineOutcome::Success(values, events)) = &outcome {
+        for event in events {
+            for index in 0..event.partitions.len().max(1) {
+                publish_event(
+                    &tx,
+                    id,
+                    event,
+                    event.partitions.get(index).map(String::as_str),
+                )?;
+            }
+        }
         for (key, value) in values {
             write_xcom(&tx, id, key, value)?;
         }
     }
     tx.commit().map_err(Error::Sql)?;
     outcome.map(Some)
+}
+
+fn publish_event(
+    db: &Connection,
+    id: &str,
+    event: &OutletEvent,
+    partition: Option<&str>,
+) -> Result<(), Error> {
+    let event_id:i64=db.query_row("INSERT INTO asset_event(asset_id,extra,source_task_id,source_dag_id,source_run_id,source_task_instance_id,source_map_index,timestamp,partition_key)
+        SELECT a.id,json(?),t.task_id,t.dag_id,t.run_id,t.id,t.region_index,strftime('%Y-%m-%d %H:%M:%f','now'),?
+        FROM task_instance t JOIN asset a ON a.name=? AND a.uri=? JOIN asset_active USING(name,uri)
+        WHERE t.id=? RETURNING id",params![event.extra,partition,event.name,event.uri,id],|r|r.get(0))?;
+    db.execute("INSERT INTO asset_dag_run_queue(target_dag_id,asset_event_id,asset_id,created_at)
+        SELECT DISTINCT d.dag_id,e.id,e.asset_id,e.timestamp FROM asset_event e
+        JOIN dag_schedule_asset_reference r ON r.asset_id=e.asset_id
+        JOIN task_outlet_asset_reference o ON o.asset_id=e.asset_id AND o.dag_id=e.source_dag_id AND o.task_id=e.source_task_id
+        JOIN dag d ON d.dag_id=r.dag_id JOIN dag s ON s.dag_id=e.source_dag_id
+        LEFT JOIN dag_bundle_team p ON p.dag_bundle_name=s.bundle_name
+        LEFT JOIN dag_bundle_team c ON c.dag_bundle_name=d.bundle_name
+        WHERE e.id=? AND NOT d.is_stale AND NOT d.is_paused AND NOT d.is_draining
+        AND (c.team_name IS NULL OR c.team_name=p.team_name OR (p.team_name IS NULL AND r.allow_global_producers)
+            OR p.team_name IN (SELECT value FROM json_each(r.allow_producer_teams)))
+        AND ((c.team_name IS NULL AND o.allow_global_consumers) OR (c.team_name IS NOT NULL AND
+            (c.team_name=p.team_name OR coalesce(json_type(o.allow_consumer_teams),'null')='null'
+            OR c.team_name IN (SELECT value FROM json_each(o.allow_consumer_teams)))))",[event_id])?;
+    Ok(())
 }
 
 fn write_xcom(db: &Connection, id: &str, key: &str, value: &str) -> Result<(), Error> {

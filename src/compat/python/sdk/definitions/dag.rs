@@ -1746,19 +1746,73 @@ fn run_operator(
     let result = (|| -> PyResult<_> {
         let kwargs = PyDict::new(py);
         kwargs.set_item("context", context)?;
+        task.call_method1("render_template_fields", (context,))?;
+        // MappedOperator replaces the task in the context when it resolves this index.
+        let task = context.as_any().get_item("task")?;
         let name = task.get_type().name()?;
         kwargs.set_item(
             format!("{name}__sentinel"),
             attr(py, "airflow.sdk.bases.operator", "ExecutorSafeguard")?
                 .getattr("sentinel_value")?,
         )?;
-        task.call_method1("render_template_fields", (context,))?;
+        let before = task.getattr("_pre_execute_hook")?;
+        if !before.is_none() {
+            before.call1((context,))?;
+        }
         task.call_method1("pre_execute", (context,))?;
         callbacks(task.getattr("on_execute_callback")?, context)?;
-        let value = task.call_method("execute", (), Some(&kwargs))?;
+        let limit = task.getattr("execution_timeout")?;
+        let value = if limit.is_none() {
+            task.call_method("execute", (), Some(&kwargs))?
+        } else {
+            let seconds = limit.call_method0("total_seconds")?;
+            let message = format!("Task execution exceeded {seconds}s");
+            let result = if seconds.le(0)? {
+                Err(exception(py, "AirflowTaskTimeout", message)?)
+            } else {
+                let timer = crate::compat::timeout::timer(seconds, message, true)?;
+                let value = task.call_method("execute", (), Some(&kwargs));
+                timer.call_method0("close")?;
+                value
+            };
+            if let Err(error) = &result
+                && error.is_instance(
+                    py,
+                    &attr(py, "airflow.sdk.exceptions", "AirflowTaskTimeout")?,
+                )
+            {
+                task.call_method0("on_kill")?;
+            }
+            result?
+        };
+        let after = task.getattr("_post_execute_hook")?;
+        if !after.is_none() {
+            after.call1((context, &value))?;
+        }
         task.call_method1("post_execute", (context, &value))?;
+        let mut events = Vec::new();
+        for asset in task.getattr("outlets")?.try_iter()? {
+            let asset = asset?;
+            let event = context
+                .as_any()
+                .get_item("outlet_events")?
+                .get_item(&asset)?;
+            let partitions = event
+                .getattr("partition_keys")?
+                .try_iter()?
+                .map(|key| key?.extract::<String>())
+                .collect::<PyResult<Vec<_>>>()?;
+            events.push(dag_test::OutletEvent {
+                name: asset.getattr("name")?.extract()?,
+                uri: asset.getattr("uri")?.extract()?,
+                extra: attr(py, "json", "dumps")?
+                    .call1((event.getattr("extra")?,))?
+                    .extract()?,
+                partitions,
+            });
+        }
         if value.is_none() || !task.getattr("do_xcom_push")?.is_truthy()? {
-            return Ok(InlineOutcome::Success(Vec::new()));
+            return Ok(InlineOutcome::Success(Vec::new(), events));
         }
         let mut outputs = Vec::new();
         if task.getattr("multiple_outputs")?.is_truthy()? {
@@ -1767,7 +1821,7 @@ fn run_operator(
             }
         }
         outputs.push(("return_value".to_owned(), encode_xcom(&value)?));
-        Ok(InlineOutcome::Success(outputs))
+        Ok(InlineOutcome::Success(outputs, events))
     })();
     scope.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
     match result {
@@ -1803,7 +1857,13 @@ fn run_operator(
         {
             Ok(InlineOutcome::Skipped)
         }
-        Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => {
+        Err(e)
+            if e.is_instance_of::<pyo3::exceptions::PyException>(py)
+                || e.is_instance(
+                    py,
+                    &attr(py, "airflow.sdk.exceptions", "AirflowTaskTimeout")?,
+                ) =>
+        {
             context.set_item("exception", e.value(py))?;
             let retry = !e.is_instance(
                 py,
@@ -1839,7 +1899,7 @@ fn execute_inline(
         return Ok(());
     };
     let (state, callback) = match &outcome {
-        InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_) => {
+        InlineOutcome::Success(..) | InlineOutcome::SkipDownstream(_) => {
             ("success", "on_success_callback")
         }
         InlineOutcome::Failed => ("failed", "on_failure_callback"),
@@ -1847,7 +1907,10 @@ fn execute_inline(
         InlineOutcome::Skipped => ("skipped", "on_skipped_callback"),
     };
     ti.setattr("state", state)?;
-    callbacks(task.getattr(callback)?, &context)?;
+    callbacks(
+        context.as_any().get_item("task")?.getattr(callback)?,
+        &context,
+    )?;
     Ok(())
 }
 
@@ -1858,7 +1921,7 @@ pub(crate) fn _execute_local_task(
     run: i64,
     id: &str,
 ) -> PyResult<()> {
-    let Some((payload, path, bundle)) = dag_test::local_workload(database, id)? else {
+    let Some((payload, path, bundle, revision)) = dag_test::local_workload(database, id)? else {
         return Ok(());
     };
     let fields = py
@@ -1866,7 +1929,7 @@ pub(crate) fn _execute_local_task(
         .call_method1("loads", (payload,))?
         .cast_into::<PyDict>()?;
     let target: String = fields.as_any().get_item("dag_id")?.extract()?;
-    let dag = crate::compat::local_dags::worker_dag(py, bundle, &path, &target)?;
+    let dag = crate::compat::local_dags::worker_dag(py, bundle, &revision, &path, &target)?;
     let view = run_view(py, database, run)?;
     execute_inline(database, id, &dag, view.bind(py), &fields)
 }
@@ -2013,7 +2076,6 @@ pub(crate) fn _run_test_tasks(
     wait: &Bound<'_, PyAny>,
     pattern: &Bound<'_, PyAny>,
     separate: bool,
-    native_run: bool,
 ) -> PyResult<Py<PyAny>> {
     let mut graph = HashMap::new();
     for task in dag.getattr("tasks")?.try_iter()? {
@@ -2056,7 +2118,7 @@ pub(crate) fn _run_test_tasks(
             pattern,
         },
     )?;
-    if native_run {
+    {
         let py = dag.py();
         let view = run_view(py, database, run)?;
         let success = view.bind(py).getattr("state")?.eq("success")?;
@@ -2084,9 +2146,8 @@ pub(crate) fn _run_test_tasks(
             context.set_item("reason", if success { "success" } else { "task_failure" })?;
             callbacks(callback, &context)?;
         }
-        return Ok(view);
+        Ok(view)
     }
-    Ok(dag.py().None())
 }
 
 #[pyfunction]
@@ -2130,9 +2191,15 @@ pub(crate) fn _create_manual_run(
     Ok(dag_test::ManualRun {
         dag: dag.getattr("dag_id")?.extract()?,
         tasks: dag
-            .getattr("task_ids")?
+            .getattr("tasks")?
             .try_iter()?
-            .map(|v| v?.extract())
+            .map(|v| {
+                let task = v?;
+                Ok((
+                    task.getattr("task_id")?.extract()?,
+                    task.getattr("pool")?.extract()?,
+                ))
+            })
             .collect::<PyResult<_>>()?,
         hash: stored.0,
         bundle: stored.1,

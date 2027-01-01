@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from .test_native_api_activation import _install_task_provider
+
 
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
 @pytest.mark.parametrize("probe", ["dag.py", "importers.py"])
@@ -47,8 +49,34 @@ def test_manual_run_options(tmp_path, migrated_db_factory, mode, filename):
     subprocess.run(
         [sys.executable, str(probe)], env=env, cwd=tmp_path, check=True, timeout=90
     )
+    if filename == "asset_decorator_probe.py":
+        with closing(sqlite3.connect(database)) as db:
+            assert (
+                db.execute("""SELECT r.dag_id,r.task_id,a.name FROM task_outlet_asset_reference r
+                JOIN asset a ON a.id=r.asset_id JOIN asset_active USING(name,uri) ORDER BY r.dag_id,a.name""").fetchall()
+                == [
+                    ("produce", "generate", "report"),
+                    ("publish", "publish", "archive"),
+                    ("publish", "publish", "summary"),
+                    ("stacked", "stacked", "stacked"),
+                ]
+            )
+            (data,) = db.execute(
+                "SELECT data FROM serialized_dag WHERE dag_id='publish'"
+            ).fetchone()
+            definition = json.loads(data)["dag"]
+            assert definition["tasks"][0]["__var"]["inlets"] == [
+                {"__type": "asset_ref", "__var": {"name": "report"}}
+            ]
+            assert sorted(edge["label"] for edge in definition["dag_dependencies"]) == [
+                "archive",
+                "summary",
+            ]
     if filename == "dag_test_probe.py":
         with closing(sqlite3.connect(database)) as db:
+            assert db.execute("""SELECT data->>'$.dag.default_args.__var.owner',
+                data->>'$.dag.default_args.__var.retries' FROM serialized_dag
+                WHERE dag_id='mapped_defaults'""").fetchone() == ("team", 2)
             assert db.execute(
                 """SELECT try_number,state,working_set,archived_reason
                    FROM task_instance WHERE dag_id='manual_options' AND task_id='retry_once'
@@ -76,10 +104,20 @@ def test_execution_enums(tmp_path):
     ).read_text()
 
 
-@pytest.mark.differential
-@pytest.mark.parametrize("mode", ["airflow", "riir"])
+@pytest.mark.parametrize(
+    "mode,node",
+    [
+        ("airflow", False),
+        ("compat", False),
+        pytest.param("airflow", True, marks=pytest.mark.differential),
+        pytest.param("riir", True, marks=pytest.mark.differential),
+    ],
+)
 @pytest.mark.parametrize("team", [None, "blue"])
-def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team):
+def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team, node):
+    python, _, env = compat_runtime
+    if mode == "compat":
+        _install_task_provider(tmp_path)
     bundles = []
     for name in ("empty", "selected", "later"):
         root = tmp_path / name
@@ -94,7 +132,7 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
     bundles[1]["importers"] = [
         {"classpath": "bundle_importer.BundleImporter", "extensions": ["sample"]}
     ]
-    (tmp_path / "selected/extra.sample").touch()
+    (tmp_path / "selected/extra.sample").write_text("warn")
     (tmp_path / "bundle_importer.py").write_bytes(
         (Path(__file__).parent / "probes/bundle_importer.py").read_bytes()
     )
@@ -110,17 +148,18 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
         "from airflow.sdk import DAG\nfrom pathlib import Path\n"
         'Path("later-loaded").touch()\ndag = DAG("bundle_target", schedule=None)\n'
     )
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env = env.copy()
     env.update(
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
-        AIRFLOW__SDK__COORDINATORS=json.dumps(
-            {"node": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator"}}
-        ),
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
-        DAG_TEST_NATIVE=str(mode == "riir"),
+        DAG_TEST_NATIVE=str(mode != "airflow"),
     )
+    if node:
+        env["AIRFLOW__SDK__COORDINATORS"] = json.dumps(
+            {"node": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator"}}
+        )
     database = migrated_db_factory.prepare(tmp_path, env)
     if team:
         bundles[1]["team_name"] = team
@@ -129,18 +168,25 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
         with closing(sqlite3.connect(database)) as db:
             db.execute("INSERT INTO team(name) VALUES (?)", (team,))
             db.commit()
-    if mode == "riir":
-        # Airflow ORM setup and standard providers still import DagBag.
-        # Expose that real class alone in the isolated installation.
-        original, dagbag = isolated_airflow("dag_processing/dagbag.py")
-        dagbag.with_name("installed.py").symlink_to(original)
-        dagbag.write_text("from .installed import DagBag\n")
     env["PYTHONPATH"] = os.pathsep.join((str(tmp_path), env.get("PYTHONPATH", "")))
     subprocess.run(
-        [sys.executable, str(probe)], env=env, cwd=tmp_path, check=True, timeout=90
+        [python if mode == "compat" else sys.executable, str(probe)],
+        env=env,
+        cwd=tmp_path,
+        check=True,
+        timeout=90,
     )
     assert not (tmp_path / "later-loaded").exists()
     with closing(sqlite3.connect(database)) as db:
+        assert db.execute(
+            "SELECT dag_bundle_name, team_name FROM dag_bundle_team"
+        ).fetchall() == ([("selected", team)] if team else [])
+        assert db.execute(
+            "SELECT dag_id, warning_type, message FROM dag_warning"
+        ).fetchall() == [("selected_extra", "sample:field", "check field")]
+        assert db.execute(
+            "SELECT language FROM dag_code WHERE dag_id='selected_extra'"
+        ).fetchone() == ("text",)
         (data,) = db.execute(
             "SELECT data FROM serialized_dag WHERE dag_id = 'bundle_target'"
         ).fetchone()
@@ -160,13 +206,25 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
             "SELECT bundle_name, source_reference FROM import_error WHERE stacktrace LIKE '%bundle failure%'"
         ).fetchall() == [("selected", "broken.py")]
         assert db.execute(
-            "SELECT source_reference FROM import_error WHERE stacktrace LIKE '%routing failure%'"
-        ).fetchall() == [("unowned.mjs",)]
+            "SELECT source_reference FROM import_error WHERE stacktrace LIKE '%routing failure%' ORDER BY source_reference"
+        ).fetchall() == (
+            [("unowned.mjs",)] if node else [("owned.min.mjs",), ("unowned.mjs",)]
+        )
         assert db.execute(
             "SELECT fileloc, source_code FROM dag_code ORDER BY fileloc DESC"
         ).fetchall() == [(str(probe), probe.read_text())] * 2 + [
             (str(tmp_path / "selected/extra.sample"), "source of selected_extra")
         ]
+
+        (tmp_path / "selected/extra.sample").write_text("")
+        subprocess.run(
+            [python if mode == "compat" else sys.executable, str(probe)],
+            env=env,
+            cwd=tmp_path,
+            check=True,
+            timeout=90,
+        )
+        assert db.execute("SELECT dag_id FROM dag_warning").fetchall() == []
 
 
 @pytest.mark.parametrize("mode", ["airflow", "riir"])

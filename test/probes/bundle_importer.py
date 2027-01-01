@@ -19,7 +19,16 @@ class BundleImporter(importers.AbstractDagImporter[importers.FileDagDefinition])
 
     def import_definition(self, definition, bundle):
         return importers.DagImportResult(
-            definition, dags=[DAG(f"{bundle.name}_extra", schedule=None)]
+            definition,
+            dags=[DAG(f"{bundle.name}_extra", schedule=None)],
+            warnings=[
+                importers.DagImportWarning(
+                    "extra.sample", "check field", "sample:field"
+                ),
+                importers.DagImportWarning("extra.sample", "ignored", "UserWarning"),
+            ]
+            if (bundle.path / "extra.sample").read_text()
+            else [],
         )
 
     def get_source_code(self, definition, dag_id=None):

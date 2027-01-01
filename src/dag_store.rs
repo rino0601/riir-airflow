@@ -7,6 +7,8 @@ pub(crate) struct Snapshot {
     pub bundle: String,
     pub data: String,
     pub hash: String,
+    pub language: String,
+    pub warnings: Vec<(String, String)>,
     pub source: String,
     pub source_hash: String,
     pub owner: String,
@@ -48,6 +50,68 @@ pub(crate) fn store_scan(
     Ok(())
 }
 
+fn store_asset(
+    tx: &Transaction<'_>,
+    now: &str,
+    name: &str,
+    uri: &str,
+    group: &str,
+    extra: &serde_json::Value,
+) -> rusqlite::Result<i64> {
+    let id = tx.query_row(r#"INSERT INTO asset(name,uri,"group",extra,created_at,updated_at)
+                VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(name,uri) DO UPDATE SET
+                "group"=excluded."group",extra=excluded.extra,updated_at=excluded.updated_at RETURNING id"#,
+                params![name,uri,group,extra.to_string(),now],|row|row.get(0))?;
+    tx.execute(
+        "INSERT INTO asset_active(name,uri) VALUES(?,?) ON CONFLICT DO NOTHING",
+        [name, uri],
+    )?;
+    Ok(id)
+}
+
+fn sync_task_assets(
+    tx: &Transaction<'_>,
+    dag_id: &str,
+    now: &str,
+    dag: &serde_json::Value,
+) -> Result<(), crate::dag_test::Error> {
+    for task in dag["tasks"].as_array().into_iter().flatten() {
+        let task = &task["__var"];
+        for field in ["inlets", "outlets"] {
+            for item in task[field].as_array().into_iter().flatten() {
+                if item["__type"] == "asset_ref" {
+                    continue;
+                }
+                let asset = &item["__var"];
+                let text = |value: &serde_json::Value| {
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or(crate::dag_test::Error::Invalid("Invalid task asset"))
+                };
+                let id = store_asset(
+                    tx,
+                    now,
+                    &text(&asset["name"])?,
+                    &text(&asset["uri"])?,
+                    &text(&asset["group"])?,
+                    &asset["extra"],
+                )?;
+                let task_id = text(&task["task_id"])?;
+                if field == "outlets" {
+                    let ac = &asset["access_control"];
+                    tx.execute("INSERT INTO task_outlet_asset_reference(asset_id,dag_id,task_id,allow_consumer_teams,allow_global_consumers,created_at,updated_at)
+                    VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT DO NOTHING",params![id,dag_id,task_id,ac["consumer_teams"].to_string(),ac["allow_global"].as_bool().unwrap_or(true),now])?;
+                } else {
+                    tx.execute("INSERT INTO task_inlet_asset_reference(asset_id,dag_id,task_id,created_at,updated_at)
+                    VALUES(?1,?2,?3,?4,?4) ON CONFLICT DO NOTHING",params![id,dag_id,task_id,now])?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn sync_condition(
     tx: &Transaction<'_>,
     dag_id: &str,
@@ -64,10 +128,7 @@ fn sync_condition(
             extra,
             access_control,
         } => {
-            let id:i64=tx.query_row(r#"INSERT INTO asset(name,uri,"group",extra,created_at,updated_at)
-                VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(name,uri) DO UPDATE SET
-                "group"=excluded."group",extra=excluded.extra,updated_at=excluded.updated_at RETURNING id"#,
-                params![name,uri,group,extra.to_string(),now],|row|row.get(0))?;
+            let id = store_asset(tx, now, name, uri, group, extra)?;
             tx.execute("INSERT INTO dag_schedule_asset_reference(asset_id,dag_id,allow_producer_teams,allow_global_producers,created_at,updated_at)
                 VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(asset_id,dag_id) DO UPDATE SET
                 allow_producer_teams=excluded.allow_producer_teams,allow_global_producers=excluded.allow_global_producers,updated_at=excluded.updated_at",
@@ -89,6 +150,31 @@ fn sync_condition(
     }
 }
 
+fn dag_warning(kind: &str) -> bool {
+    if matches!(
+        kind,
+        "non-existent pool"
+            | "task group cycle"
+            | "runtime varying value"
+            | "duplicate dag id"
+            | "asset conflict"
+    ) {
+        return true;
+    }
+    let Some((namespace, code)) = kind.split_once(':') else {
+        return false;
+    };
+    let valid = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+    kind.len() <= 50
+        && namespace
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_lowercase)
+        && namespace.bytes().all(valid)
+        && !code.is_empty()
+        && code.bytes().all(|c| valid(c) || matches!(c, b'.' | b'-'))
+}
+
 impl Snapshot {
     fn write(
         &self,
@@ -107,6 +193,19 @@ impl Snapshot {
             WHERE dag_id=? AND run_type IN ('scheduled','backfill') AND data_interval_end IS NOT NULL
             ORDER BY logical_date DESC LIMIT 1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let (start, end) = schedule.next(dag, &now, previous)?.unzip();
+        let duplicate = tx
+            .query_row(
+                "SELECT relative_fileloc,bundle_name FROM dag WHERE dag_id=?1 AND is_stale=0
+            AND (bundle_name IS NOT ?2 OR relative_fileloc IS NOT (?3->>'$.dag.relative_fileloc'))",
+                params![self.id, self.bundle, self.data],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
         tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,bundle_version,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
@@ -127,6 +226,25 @@ impl Snapshot {
         next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
         next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
         params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version])?;
+        tx.execute(
+            "DELETE FROM dag_warning WHERE dag_id=? AND warning_type!='asset conflict'",
+            [&self.id],
+        )?;
+        let mut insert = tx.prepare("INSERT INTO dag_warning(dag_id,warning_type,message,timestamp) VALUES(?,?,?,?)
+            ON CONFLICT(dag_id,warning_type) DO UPDATE SET message=excluded.message,timestamp=excluded.timestamp")?;
+        for (kind, message) in &self.warnings {
+            if dag_warning(kind) {
+                insert.execute(params![self.id, kind, message, now])?;
+            }
+        }
+        if let Some((path, bundle)) = duplicate {
+            let message = format!(
+                "Also registered from '{}' (bundle: '{}'), which is now overwritten by this file. See the FAQ on duplicate dag_id warnings for details.",
+                path.as_deref().unwrap_or("None"),
+                bundle.as_deref().unwrap_or("None")
+            );
+            insert.execute(params![self.id, "duplicate dag id", message, now])?;
+        }
         // Remove references from the previous definition, preserving historical events.
         for table in [
             "dag_schedule_asset_name_reference",
@@ -140,6 +258,7 @@ impl Snapshot {
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE dag_id=?1"), [&self.id])?;
         }
+        sync_task_assets(tx, &self.id, &now, dag)?;
         if let Some(condition) = &schedule.condition {
             let expression = sync_condition(tx, &self.id, &now, condition)?;
             tx.execute(
@@ -193,12 +312,12 @@ impl Snapshot {
         VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(dag_version_id) DO UPDATE SET
         data=excluded.data,data_compressed=NULL,dag_hash=excluded.dag_hash,last_updated=excluded.last_updated
         WHERE dag_hash!=excluded.dag_hash OR data->>'$.dag.bundle_name' IS NOT excluded.data->>'$.dag.bundle_name'",params![key(),self.id,version,self.data,self.hash,now])?;
-        tx.execute("INSERT INTO dag_code(id,dag_id,dag_version_id,fileloc,source_code,source_code_hash,created_at,last_updated)
-        VALUES(?1,?2,?3,?4->>'$.dag.fileloc',?5,?6,?7,?7) ON CONFLICT(dag_version_id) DO UPDATE SET
+        tx.execute("INSERT INTO dag_code(id,dag_id,dag_version_id,fileloc,source_code,source_code_hash,created_at,last_updated,language)
+        VALUES(?1,?2,?3,?4->>'$.dag.fileloc',?5,?6,?7,?7,?8) ON CONFLICT(dag_version_id) DO UPDATE SET
         fileloc=excluded.fileloc,source_code=excluded.source_code,source_code_hash=excluded.source_code_hash,
         language=excluded.language,last_updated=excluded.last_updated
-        WHERE source_code_hash!=excluded.source_code_hash OR fileloc!=excluded.fileloc",
-        params![key(),self.id,version,self.data,self.source,self.source_hash,now])?;
+        WHERE source_code_hash!=excluded.source_code_hash OR fileloc!=excluded.fileloc OR language!=excluded.language",
+        params![key(),self.id,version,self.data,self.source,self.source_hash,now,self.language])?;
         Ok(())
     }
 }
@@ -260,7 +379,15 @@ pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
                         pending.extend(item["__var"].as_array()?)
                     }
                     Value::Object(_) if item["__type"] == "xcomref" => {
-                        references.push((id, item["__var"]["task_id"].as_str()?));
+                        let mut args = vec![&item["__var"]];
+                        while let Some(arg) = args.pop() {
+                            match arg["type"].as_str() {
+                                Some("map") => args.push(&arg["arg"]),
+                                Some("zip" | "concat") => args.extend(arg["args"].as_array()?),
+                                None => references.push((id, arg["task_id"].as_str()?)),
+                                _ => return None,
+                            }
+                        }
                     }
                     _ => (),
                 }
@@ -300,8 +427,7 @@ fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
     let mut tasks = Vec::with_capacity(operators.len());
     let mut groups = vec![&dag["task_group"]];
     while let Some(group) = groups.pop() {
-        if group["is_mapped"] == true
-            || !group["expand_input"].is_null()
+        if (group["is_mapped"] == true) != group["expand_input"].is_object()
             || !group["loop"].is_null()
         {
             return None;
@@ -377,7 +503,9 @@ pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error>
                 for (key, child) in map {
                     match key.as_str() {
                         "params" => (),
-                        "expand_input" | "partial_kwargs" if mapped => (),
+                        "expand_input" | "op_kwargs_expand_input" | "partial_kwargs" if mapped => {
+                            ()
+                        }
                         _ => normalize(child),
                     }
                 }

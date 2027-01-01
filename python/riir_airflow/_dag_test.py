@@ -5,8 +5,6 @@ import os
 import re
 import sys
 from contextlib import ExitStack
-from datetime import datetime
-from datetime import timezone as dt_timezone
 from multiprocessing.connection import wait
 from pathlib import Path
 from unittest.mock import patch
@@ -19,98 +17,6 @@ from riir_airflow import _lowlevel
 
 def _database_path() -> Path:
     return _lowlevel._sqlite_path(conf.get("database", "sql_alchemy_conn"), "DAG.test")
-
-
-def _sync_bundle(name, version, scan):
-    from airflow.dag_processing.collection import update_dag_parsing_results_in_db
-    from airflow.models.dagwarning import DagWarning, DagWarningType
-    from airflow.serialization.serialized_objects import LazyDeserializedDAG
-    from airflow.utils.session import create_session
-
-    notices = set()
-    for dag_id, dag in scan["dags"].items():
-        if (cycle := scan["cycles"][dag_id]) is not None:
-            notices.add(DagWarning(dag_id, DagWarningType.TASK_GROUP_CYCLE, cycle))
-        for warning in scan["warnings"].get(dag.fileloc, ()):
-            try:
-                notices.add(DagWarning(dag_id, warning.warning_type, warning.message))
-            except ValueError:
-                # Python warning categories are not persisted as importer warnings.
-                continue
-
-    with create_session() as session:
-        update_dag_parsing_results_in_db(
-            name,
-            version,
-            [LazyDeserializedDAG.from_dag(dag) for dag in scan["dags"].values()],
-            scan["errors"],
-            None,
-            notices,
-            session=session,
-            files_parsed=scan["parsed"],
-            dag_source_codes=scan["sources"],
-        )
-
-
-def _sync_configured_bundle(dag, session):
-    from airflow.dag_processing.bundles.manager import DagBundlesManager
-
-    manager = DagBundlesManager()
-    manager.sync_bundles_to_db(session=session)
-    session.commit()
-    for bundle in manager.get_all_dag_bundles():
-        if not bundle.is_initialized:
-            bundle.initialize()
-        if str(bundle.path) not in sys.path:
-            sys.path.append(str(bundle.path))
-        team = (
-            manager._bundle_config[bundle.name].team_name
-            if conf.getboolean("core", "multi_team")
-            else None
-        )
-        scan = _lowlevel._collect_bundle(bundle.name, bundle.path, team)
-        if dag.dag_id in scan["dags"]:
-            _sync_bundle(bundle.name, bundle.version, scan)
-            break
-    else:
-        raise ValueError(f"No configured bundle contains {dag.dag_id}")
-
-
-def _create_run(dag, session, run_after, logical_date, run_conf, local_scan):
-    from airflow.models.dagrun import DagRun, get_or_create_dagrun
-    from airflow.serialization.encoders import coerce_to_core_timetable
-    from airflow.serialization.serialized_objects import DagSerialization
-    from airflow.utils.types import DagRunTriggeredByType, DagRunType
-
-    serialized = DagSerialization.deserialize_dag(DagSerialization.serialize_dag(dag))
-    if local_scan is None:
-        _sync_configured_bundle(dag, session)
-    else:
-        _sync_bundle(local_scan["bundle"], None, local_scan)
-
-    now = datetime.now(dt_timezone.utc)
-    logical_date = (
-        now if logical_date is NOTSET else _lowlevel._coerce_datetime(logical_date)
-    )
-    run_after = _lowlevel._coerce_datetime(run_after) or now
-    interval = None
-    if logical_date is not None:
-        timetable = coerce_to_core_timetable(dag.timetable)
-        interval = timetable.infer_manual_data_interval(run_after=logical_date)
-    return get_or_create_dagrun(
-        dag=serialized,
-        start_date=now,
-        logical_date=logical_date,
-        data_interval=interval,
-        run_after=run_after,
-        run_id=DagRun.generate_run_id(
-            run_type=DagRunType.MANUAL, logical_date=logical_date, run_after=run_after
-        ),
-        session=session,
-        conf=run_conf,
-        triggered_by=DagRunTriggeredByType.TEST,
-        triggering_user_name="dag_test",
-    )
 
 
 def _queue(executor, payload, path, bundle):
@@ -221,12 +127,10 @@ def _run_test(
                 )
             )
         dag.validate()
-        local_scan = _lowlevel._prepare_local_bundle(str(database), dag.dag_id)
+        stored = _lowlevel._prepare_local_bundle(str(database), dag.dag_id)
         separate = bool(
             use_executor
             and "airflow.settings" not in sys.modules
-            and local_scan
-            and local_scan.get("stored")
             and conf.get("core", "executor") == "LocalExecutor"
         )
         if use_executor and not separate:
@@ -236,56 +140,40 @@ def _run_test(
             executor = ExecutorLoader.get_default_executor()
             if executor is not None and not isinstance(executor, LocalExecutor):
                 raise NotImplementedError("DAG test execution requires LocalExecutor")
-        if local_scan and local_scan.get("stored"):
-            identity = _lowlevel._create_manual_run(
-                str(database),
-                dag,
-                local_scan["stored"],
-                run_after,
-                logical_date,
-                json.dumps(run_conf or {}, allow_nan=False),
-            )
-            run = None
-        else:
-            from airflow.utils.session import create_session
-
-            session = stack.enter_context(create_session(scoped=False))
-            run = _create_run(
-                dag, session, run_after, logical_date, run_conf, local_scan
-            )
-            identity = run.id
-            session.commit()
+        identity = _lowlevel._create_manual_run(
+            str(database),
+            dag,
+            stored,
+            run_after,
+            logical_date,
+            json.dumps(run_conf or {}, allow_nan=False),
+        )
         if executor is not None:
             executor.start()
             stack.callback(executor.end)
-        native = run is None and executor is None
+        # Installed asset operators and execution hooks use the SDK supervisor.
+        supervised = "airflow.settings" in sys.modules and any(
+            task.inlets
+            or task.outlets
+            or getattr(task, "execution_timeout", None)
+            or getattr(task, "_pre_execute_hook", None)
+            for task in dag.tasks
+        )
+        native = executor is None
         result = _lowlevel._run_test_tasks(
             str(database),
             identity,
             dag,
             executor,
-            None if native else dispatch,
+            None if native and not supervised else dispatch,
             _wait_for_worker,
             pattern,
             separate,
-            run is None,
         )
         if native:
             return result
-        if run is None:
-            from airflow.models.dagrun import DagRun
-            from airflow.utils.session import create_session
+        from airflow.models.dagrun import DagRun
+        from airflow.utils.session import create_session
 
-            with create_session(scoped=False) as session:
-                return session.get(DagRun, identity)
-        session.refresh(run)
-        success = run.state == "success"
-        callbacks = dag.on_success_callback if success else dag.on_failure_callback
-        if callbacks:
-            run.execute_dag_callbacks(
-                dag,
-                success=success,
-                reason="success" if success else "task_failure",
-                session=session,
-            )
-        return run
+        with create_session(scoped=False) as session:
+            return session.get(DagRun, identity)

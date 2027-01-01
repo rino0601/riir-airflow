@@ -47,10 +47,6 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(crate::compat::objects::_trigger_class, m)?)?;
     m.add_function(wrap_pyfunction!(_queue_inline_task, m)?)?;
     m.add_function(wrap_pyfunction!(
-        crate::compat::local_dags::_collect_bundle,
-        m
-    )?)?;
-    m.add_function(wrap_pyfunction!(
         crate::compat::local_dags::_prepare_local_bundle,
         m
     )?)?;

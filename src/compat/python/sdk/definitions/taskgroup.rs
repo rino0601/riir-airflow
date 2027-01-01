@@ -156,11 +156,11 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )
 }
 
-fn is_group(node: &Obj<'_>) -> PyResult<bool> {
+pub(crate) fn is_group(node: &Obj<'_>) -> PyResult<bool> {
     node.is_instance(&node.py().import(MODULE_PATH)?.getattr("TaskGroup")?)
 }
 
-fn is_mapped(node: &Obj<'_>) -> PyResult<bool> {
+pub(crate) fn is_mapped(node: &Obj<'_>) -> PyResult<bool> {
     node.is_instance(&node.py().import(MODULE_PATH)?.getattr("MappedTaskGroup")?)
 }
 

@@ -286,20 +286,15 @@ pub(super) fn collect(py: Python<'_>) -> PyResult<LocalDags> {
 }
 
 #[pyfunction(signature = (database, target))]
-pub(crate) fn _prepare_local_bundle<'py>(
-    py: Python<'py>,
+pub(crate) fn _prepare_local_bundle(
+    py: Python<'_>,
     database: &str,
     target: Option<&str>,
-) -> PyResult<Option<Bound<'py, PyDict>>> {
+) -> PyResult<Option<(String, String)>> {
     let conf = py.import("airflow.configuration")?.getattr("conf")?;
-    let Some(bundles) = configured_bundles(&conf, target.is_none())? else {
-        if target.is_none() {
-            return Err(pyo3::exceptions::PyValueError::new_err(
-                "DAG processor requires valid bundles with examples disabled",
-            ));
-        }
-        return Ok(None);
-    };
+    let bundles = configured_bundles(&conf)?.ok_or_else(|| {
+        pyo3::exceptions::PyValueError::new_err("Requires valid DAG bundles with examples disabled")
+    })?;
     let filename = ("logging", "log_filename_template");
     let log_id = ("elasticsearch", "log_id_template");
     let template = conf.call_method1("get", filename)?;
@@ -322,27 +317,7 @@ pub(crate) fn _prepare_local_bundle<'py>(
         .transpose()?;
     let mut instances = std::collections::HashMap::new();
     for config in bundles.iter().filter(|b| !b.local()) {
-        let class =
-            super::objects::loader(py)?.call_method1("import_string", (&config.classpath,))?;
-        let kwargs = py
-            .import("json")?
-            .call_method1(
-                "loads",
-                (serde_json::Value::Object(config.kwargs.clone()).to_string(),),
-            )?
-            .cast_into::<PyDict>()?;
-        kwargs.set_item("name", &config.name)?;
-        kwargs.set_item("version", py.None())?;
-        let instance = class.call((), Some(&kwargs))?;
-        if !instance.is_instance(
-            &py.import("airflow.dag_processing.bundles.base")?
-                .getattr("BaseDagBundle")?,
-        )? {
-            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                "{} must implement BaseDagBundle",
-                config.classpath
-            )));
-        }
+        let instance = external_bundle(py, config, &Default::default())?;
         instances.insert(config.name.clone(), instance);
     }
     let bundles = crate::dag_test::sync_bundles(database, &defaults, bundles, target)?;
@@ -372,29 +347,22 @@ pub(crate) fn _prepare_local_bundle<'py>(
             py,
             bundle.name.clone(),
             root,
-            None,
+            bundle.team_name.clone(),
             target.is_none(),
             instance,
         )?;
         refresh.version = version;
-        scan.set_item("bundle", &bundle.name)?;
-        if let Some(snapshots) = super::dag_snapshot::prepare(&scan, &conf)? {
-            crate::dag_test::store_local_scan(database, &snapshots, &refresh, threshold)?;
-            if let Some(target) = target
-                && let Some(snapshot) = snapshots.iter().find(|s| s.id == target)
-            {
-                scan.set_item("stored", (&snapshot.hash, &snapshot.bundle))?;
-            }
-        } else if target.is_none() {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "Cannot serialize local bundle {}",
+        let snapshots = super::dag_snapshot::prepare(&scan, &conf)?.ok_or_else(|| {
+            pyo3::exceptions::PyValueError::new_err(format!(
+                "Cannot serialize DAG bundle {}",
                 bundle.name
-            )));
-        }
+            ))
+        })?;
+        crate::dag_test::store_local_scan(database, &snapshots, &refresh, threshold)?;
         if let Some(target) = target
-            && scan.as_any().get_item("dags")?.contains(target)?
+            && let Some(snapshot) = snapshots.into_iter().find(|s| s.id == target)
         {
-            return Ok(Some(scan));
+            return Ok(Some((snapshot.hash, snapshot.bundle)));
         }
     }
     let Some(target) = target else {
@@ -403,6 +371,40 @@ pub(crate) fn _prepare_local_bundle<'py>(
     Err(pyo3::exceptions::PyValueError::new_err(format!(
         "No configured bundle contains {target}"
     )))
+}
+
+fn external_bundle<'py>(
+    py: Python<'py>,
+    config: &crate::local_dags::BundleConfig,
+    revision: &crate::local_dags::BundleVersion,
+) -> PyResult<Obj<'py>> {
+    let class = super::objects::loader(py)?.call_method1("import_string", (&config.classpath,))?;
+    let kwargs = py
+        .import("json")?
+        .call_method1(
+            "loads",
+            (serde_json::Value::Object(config.kwargs.clone()).to_string(),),
+        )?
+        .cast_into::<PyDict>()?;
+    kwargs.set_item("name", &config.name)?;
+    kwargs.set_item("version", &revision.version)?;
+    if let Some(data) = &revision.data {
+        kwargs.set_item(
+            "version_data",
+            py.import("json")?.call_method1("loads", (data,))?,
+        )?;
+    }
+    let instance = class.call((), Some(&kwargs))?;
+    if !instance.is_instance(
+        &py.import("airflow.dag_processing.bundles.base")?
+            .getattr("BaseDagBundle")?,
+    )? {
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "{} must implement BaseDagBundle",
+            config.classpath
+        )));
+    }
+    Ok(instance)
 }
 
 fn refresh_external(instance: &Obj<'_>) -> PyResult<(PathBuf, crate::local_dags::BundleVersion)> {
@@ -440,10 +442,7 @@ fn refresh_external(instance: &Obj<'_>) -> PyResult<(PathBuf, crate::local_dags:
     Ok((instance.getattr("path")?.extract()?, revision))
 }
 
-fn configured_bundles(
-    conf: &Obj<'_>,
-    processor: bool,
-) -> PyResult<Option<Vec<crate::local_dags::BundleConfig>>> {
+fn configured_bundles(conf: &Obj<'_>) -> PyResult<Option<Vec<crate::local_dags::BundleConfig>>> {
     if conf
         .call_method1("getboolean", ("core", "load_examples"))?
         .is_truthy()?
@@ -454,19 +453,9 @@ fn configured_bundles(
         &conf
             .call_method1("get", ("dag_processor", "dag_bundle_config_list"))?
             .extract::<String>()?,
-        processor,
+        conf.call_method1("getboolean", ("core", "multi_team"))?
+            .is_truthy()?,
     ))
-}
-
-#[pyfunction]
-pub(crate) fn _collect_bundle<'py>(
-    py: Python<'py>,
-    name: String,
-    root: PathBuf,
-    team: Option<String>,
-) -> PyResult<Bound<'py, PyDict>> {
-    let (data, _) = collect_bundle(py, name, root, team, false, None)?;
-    Ok(data)
 }
 
 fn collect_bundle<'py>(
@@ -522,28 +511,8 @@ fn collect_bundle<'py>(
             result => result,
         }
     })?;
-    data.set_item("errors", &files.errors)?;
-    data.set_item("parsed", &files.parsed)?;
     refresh.files = files;
     Ok((data, refresh))
-}
-
-#[pyclass(frozen)]
-struct LocalDagBundle {
-    #[pyo3(get)]
-    name: String,
-    #[pyo3(get)]
-    path: Py<PyAny>,
-}
-
-#[pymethods]
-impl LocalDagBundle {
-    #[getter]
-    fn supports_versioning(&self) -> bool {
-        false
-    }
-    fn refresh(&self) {}
-    fn get_current_version(&self) {}
 }
 
 #[pyfunction]
@@ -581,16 +550,25 @@ fn local_bundle_factory<'py>(
 pub(super) fn worker_dag<'py>(
     py: Python<'py>,
     name: String,
+    revision: &crate::local_dags::BundleVersion,
     path: &str,
     target: &str,
 ) -> PyResult<Obj<'py>> {
     let conf = py.import("airflow.configuration")?.getattr("conf")?;
-    let bundle = configured_bundles(&conf, false)?
+    let bundle = configured_bundles(&conf)?
         .and_then(|bundles| bundles.into_iter().find(|bundle| bundle.name == name))
-        .ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err(format!("Unknown local bundle {name}"))
-        })?;
-    let root = bundle.root(&dags_folder(py)?);
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("Unknown bundle {name}")))?;
+    let instance = (!bundle.local())
+        .then(|| external_bundle(py, &bundle, revision))
+        .transpose()?;
+    let root = if let Some(instance) = &instance {
+        if !instance.getattr("is_initialized")?.is_truthy()? {
+            instance.call_method0("initialize")?;
+        }
+        instance.getattr("path")?.extract()?
+    } else {
+        bundle.root(&dags_folder(py)?)
+    };
     py.import("sys")?
         .getattr("path")?
         .call_method1("append", (&root,))?;
@@ -598,13 +576,13 @@ pub(super) fn worker_dag<'py>(
     let out = BundleResults {
         name,
         root,
-        team: None,
+        team: bundle.team_name,
         dags: PyDict::new(py),
         sources: PyDict::new(py),
         warnings: PyDict::new(py),
         cycles: PyDict::new(py),
     };
-    let scan = scan_folder(py, &file, Some(&out), None, None)?;
+    let scan = scan_folder(py, &file, Some(&out), None, instance.as_ref())?;
     out.dags.get_item(target)?.ok_or_else(|| {
         pyo3::exceptions::PyRuntimeError::new_err(format!(
             "Cannot load {target} from {path}: {:?}",
@@ -628,40 +606,10 @@ fn scan_folder<'py>(
         return Ok(scan);
     };
     let bundle_name = name.unwrap_or("dags-folder");
-    // Keep the upstream lifecycle for installed third-party importers.
-    let installed = py
-        .import("sys")?
-        .getattr("modules")?
-        .contains("airflow.settings")?;
-    let external = installed
-        && (name.is_some()
-            || py
-                .import("airflow.configuration")?
-                .getattr("conf")?
-                .call_method1("getjson", ("dag_processor", "dag_importer_configs"))?
-                .is_truthy()?);
-    let factory = external
-        .then(|| local_bundle_factory(py, bundle_name))
-        .transpose()?;
-    let local = |path: &std::path::Path| -> PyResult<Obj<'py>> {
-        if let Some(factory) = &factory {
-            return factory(path);
-        }
-        Ok(Bound::new(
-            py,
-            LocalDagBundle {
-                name: bundle_name.to_owned(),
-                path: py
-                    .import("pathlib")?
-                    .call_method1("Path", (path,))?
-                    .unbind(),
-            },
-        )?
-        .into_any())
-    };
     let (bundle, scoped) = if let Some(instance) = instance {
         (instance.clone(), instance.clone())
     } else {
+        let local = local_bundle_factory(py, bundle_name)?;
         (local(root)?, local(scope)?)
     };
     let sdk = py.import("airflow.sdk.importers")?;

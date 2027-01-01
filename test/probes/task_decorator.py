@@ -1,5 +1,6 @@
 import sys
 from contextvars import copy_context
+from datetime import timedelta
 from functools import partial
 from typing import TYPE_CHECKING, Annotated
 
@@ -19,6 +20,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import (
     DAG,
+    Asset,
     TaskGroup,
     TriggerRule,
     dag,
@@ -290,7 +292,28 @@ def add(x, y, *, ti) -> dict[str, int]:
     return {"total": x + y}
 
 
+def sum_values(x, y):
+    return x + y
+
+
+with DAG(
+    "asset_defaults",
+    schedule=None,
+    default_args={
+        "inlets": [Asset.ref(name="source")],
+        "outlets": [Asset("report")],
+    },
+):
+    EmptyOperator(task_id="publish", execution_timeout=timedelta(minutes=5))
+
+
 with DAG("decorator_probe", schedule=None):
+    PythonOperator.partial(
+        task_id="bound_sum",
+        python_callable=partial(sum_values, 1),
+        inlets=[Asset.ref(name="left")],
+        outlets=[Asset("total")],
+    ).expand(op_args=[[2], [3]])
     op = add(1, y=2).operator
     assert isinstance(op, decorator.DecoratedOperator)
     assert isinstance(op, PythonOperator)

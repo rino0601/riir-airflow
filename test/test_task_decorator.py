@@ -62,6 +62,21 @@ def test_task_decorator(tmp_path, migrated_db_factory, mode):
     ):
         assert message in result.stdout, result.stdout
     with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
+        assert db.execute("""SELECT data->>'$.dag.default_args.__var.inlets[0].__var.name',
+            data->>'$.dag.default_args.__var.outlets[0].__var.name', data->>'$.dag.tasks[0].__var.execution_timeout'
+            FROM serialized_dag WHERE dag_id='asset_defaults'""").fetchone() == (
+            "source",
+            "report",
+            300,
+        )
+        assert (
+            db.execute("""SELECT task.value->>'$.__var.partial_kwargs.python_callable_name',
+            task.value->>'$.__var.partial_kwargs.inlets[0].__var.name',
+            task.value->>'$.__var.partial_kwargs.outlets[0].__var.name'
+            FROM serialized_dag, json_each(data, '$.dag.tasks') task
+            WHERE dag_id='decorator_probe' AND task.value->>'$.__var.task_id'='bound_sum'""").fetchone()
+            == ("sum_values", "left", "total")
+        )
         assert dict(
             db.execute(
                 "SELECT task_id, state FROM task_instance WHERE dag_id = 'conditions' AND working_set IS TRUE"
@@ -113,3 +128,65 @@ assert op.get_python_source() == '@keep\ndef example():\n    return "@external"\
 """
     )
     subprocess.run([python, "-I", probe], env=env, check=True, timeout=30)
+
+
+def test_inline_execution_hooks(tmp_path, compat_runtime):
+    python, _, env = compat_runtime
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    probe = folder / "hooks.py"
+    probe.write_text("""
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+from datetime import timedelta
+from threading import Event
+from airflow.sdk import Asset, BaseOperator, DAG
+asset = Asset("report")
+consumer = DAG("consumer", schedule=asset, is_paused_upon_creation=False)
+events = []
+def before(context):
+    events.append(context["task"].task_id)
+
+def after(context, result):
+    events.append(result)
+
+class Work(BaseOperator):
+    def execute(self, context):
+        events.append("execute")
+        context["outlet_events"][asset].extra = {"rows":42}
+        return 42
+
+class Blocked(BaseOperator):
+    def execute(self, context):
+        Event().wait()
+
+    def on_kill(self):
+        events.append("killed")
+
+with DAG("deadline", schedule=None) as deadline:
+    Blocked(task_id="blocked", execution_timeout=timedelta(milliseconds=100), outlets=[asset])
+
+with DAG("hooks", schedule=None) as dag:
+    Work(task_id="work", outlets=[asset], pre_execute=before, post_execute=after)
+
+if __name__ == "__main__":
+    assert dag.test().state == "success"
+    assert events == ["work", "execute", 42]
+    assert deadline.test().state == "failed"
+    assert events[-1] == "killed"
+""")
+    subprocess.run(
+        [python, probe],
+        env=dict(env, AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__LOAD_EXAMPLES="False"),
+        cwd=tmp_path,
+        check=True,
+        timeout=60,
+    )
+
+    with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
+        assert db.execute("""SELECT e.source_dag_id,e.source_task_id,e.source_map_index,
+            e.extra->>'$.rows',q.target_dag_id FROM asset_event e
+            JOIN task_instance t ON t.id=e.source_task_instance_id AND t.run_id=e.source_run_id
+            JOIN asset_dag_run_queue q ON q.asset_event_id=e.id""").fetchall() == [
+            ("hooks", "work", -1, 42, "consumer")
+        ]

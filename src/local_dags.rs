@@ -15,6 +15,9 @@ pub(crate) fn lock_bundle(path: &Path) -> std::io::Result<std::fs::File> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BundleConfig {
+    pub team_name: Option<String>,
+    #[serde(rename = "importers")]
+    _importers: Option<Vec<serde_json::Value>>,
     pub name: String,
     pub classpath: String,
     pub kwargs: serde_json::Map<String, serde_json::Value>,
@@ -33,16 +36,14 @@ impl BundleConfig {
     }
 }
 
-// Only the processor owns the lifecycle of external bundles. A targeted
-// DAG.test or scheduler lookup must never reconcile a partial configuration.
-pub(crate) fn configured_bundles(config: &str, processor: bool) -> Option<Vec<BundleConfig>> {
+pub(crate) fn configured_bundles(config: &str, multi_team: bool) -> Option<Vec<BundleConfig>> {
     let bundles: Vec<BundleConfig> = serde_json::from_str(config).ok()?;
     let mut names = BTreeSet::new();
     for bundle in &bundles {
         if bundle.name.is_empty()
             || bundle.name == "example_dags"
             || !names.insert(&bundle.name)
-            || (!processor && !bundle.local())
+            || (!multi_team && bundle.team_name.is_some())
             || (bundle.local()
                 && bundle
                     .kwargs
@@ -77,6 +78,10 @@ pub(crate) struct FileParse {
 }
 
 impl Inventory {
+    pub(crate) fn observed(&self, location: &Path) -> bool {
+        self.0.contains_key(location)
+    }
+
     pub(crate) fn stale(&self, location: &Path, parsed: Option<&str>, threshold: i32) -> bool {
         let Some(file) = location.ancestors().find_map(|path| self.0.get(path)) else {
             return true;

@@ -80,6 +80,20 @@ def teardown_case(name, work_fails, fail_run):
     return case
 
 
+with DAG(
+    "mapped_defaults", schedule=None, default_args={"owner": "team", "retries": 2}
+) as mapped_defaults:
+
+    @task(retries=0)
+    def mapped_value(value):
+        context = get_current_context()
+        assert value == [10, 20][context["ti"].map_index]
+        assert context["task"].owner == "team"
+        return value
+
+    mapped_value.expand(value=[10, 20])
+
+
 executor_case = DAG("executor_callback", schedule=None, on_success_callback=record)
 work_failure = teardown_case("work_failure", True, False)
 ignored_failure = teardown_case("ignored_failure", False, False)
@@ -152,3 +166,7 @@ if __name__ == "__main__":
     reasons.clear()
     assert executor_case.test(use_executor=True).state == "success"
     assert reasons == ["success"]
+
+    mapped_run = mapped_defaults.test()
+    assert mapped_run.state == "success"
+    assert len(mapped_run.get_task_instances()) == 2

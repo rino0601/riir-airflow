@@ -1,4 +1,5 @@
 //! Convert the SDK's DAG and operator fields to Airflow serialization v3.
+use super::python::sdk::definitions::{taskgroup, xcom_arg};
 use crate::dag_store::Snapshot;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySet};
@@ -38,8 +39,49 @@ fn active(obj: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
     Ok(false)
 }
 
+fn serialized_asset<'py>(
+    item: &Obj<'py>,
+    products: Option<&mut Vec<(String, String)>>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let py = item.py();
+    let sdk = py.import("airflow.sdk.definitions.asset")?;
+    let wrapper = PyDict::new(py);
+    if item.is_instance(&sdk.getattr("Asset")?)? {
+        let mut dependencies = Vec::new();
+        let Some(asset) = asset_condition(item, &mut dependencies)? else {
+            return Ok(None);
+        };
+        if let Some(products) = products {
+            products.extend(dependencies);
+        }
+        asset.del_item("__type")?;
+        wrapper.set_item("__type", "asset")?;
+        wrapper.set_item("__var", asset)?;
+    } else if products.is_none() && item.is_instance(&sdk.getattr("AssetRef")?)? {
+        let key = if item.is_instance(&sdk.getattr("AssetNameRef")?)? {
+            "name"
+        } else if item.is_instance(&sdk.getattr("AssetUriRef")?)? {
+            "uri"
+        } else {
+            return Ok(None);
+        };
+        wrapper.set_item("__type", "asset_ref")?;
+        wrapper.set_item("__var", fields(item, &[key])?)?;
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(wrapper))
+}
+
 fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = value.py();
+    if value.is_none()
+        || value.is_instance_of::<pyo3::types::PyInt>()
+        || value.is_instance_of::<pyo3::types::PyString>()
+        || value.is_instance_of::<pyo3::types::PyFloat>()
+    {
+        return Ok(value);
+    }
     let (kind, content) = if let Ok(dict) = value.cast::<PyDict>() {
         let values = PyDict::new(py);
         for (key, item) in dict.iter() {
@@ -60,13 +102,18 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         .getattr("NOTSET")?)
     {
         ("arg_not_set", py.None().into_bound(py))
+    } else if value.is_instance(&py.import("datetime")?.getattr("datetime")?)? {
+        ("datetime", value.call_method0("timestamp")?)
     } else if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
         ("timedelta", value.call_method0("total_seconds")?)
-    } else if value.is_instance(
-        &py.import(crate::compat::python::sdk::definitions::xcom_arg::MODULE_PATH)?
-            .getattr("PlainXComArg")?,
-    )? {
-        ("xcomref", value.call_method0("_serialize")?)
+    } else if value.is_instance(&py.import(xcom_arg::MODULE_PATH)?.getattr("XComArg")?)? {
+        (
+            "xcomref",
+            py.import(xcom_arg::MODULE_PATH)?
+                .call_method1("serialize_xcom_arg", (&value,))?,
+        )
+    } else if let Some(asset) = serialized_asset(&value, None)? {
+        return Ok(asset.into_any());
     } else {
         return Ok(value);
     };
@@ -104,14 +151,77 @@ fn params<'py>(owner: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
     Ok(result)
 }
 
-fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+fn hook_source<'py>(hook: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = hook.py();
+    let inspect = py.import("inspect")?;
+    let function = if hook.is_instance(&py.import("functools")?.getattr("partial")?)? {
+        hook.getattr("func")?
+    } else {
+        hook.clone()
+    };
+    for target in [function.clone(), function.getattr("__call__")?] {
+        match inspect.call_method1("getsource", (target,)) {
+            Ok(source) => return Ok(source),
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => (),
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(pyo3::types::PyString::new(
+        py,
+        &format!("No source code available for {}", function.get_type()),
+    )
+    .into_any())
+}
+
+fn expansion(input: Obj<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let data = PyDict::new(input.py());
+    data.set_item("type", input.getattr("EXPAND_INPUT_TYPE")?)?;
+    data.set_item("value", serialized_value(input.getattr("value")?)?)?;
+    Ok(data)
+}
+
+fn callback_flag(target: &Bound<'_, PyDict>, name: &str, value: &Obj<'_>) -> PyResult<bool> {
+    if !matches!(
+        name,
+        "on_execute_callback"
+            | "on_success_callback"
+            | "on_failure_callback"
+            | "on_retry_callback"
+            | "on_skipped_callback"
+            | "retry_policy"
+    ) {
+        return Ok(false);
+    }
+    if value.is_truthy()? {
+        target.set_item(format!("has_{name}"), true)?;
+    }
+    Ok(true)
+}
+
+fn callable_name(mut callable: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = callable.py();
+    let partial = py.import("functools")?.getattr("partial")?;
+    while callable.is_instance(&partial)? && !callable.hasattr("__qualname__")? {
+        callable = callable.getattr("func")?;
+    }
+    let name = if callable.hasattr("__qualname__")? {
+        callable.getattr("__qualname__")?
+    } else if callable.hasattr("__name__")? {
+        callable.getattr("__name__")?
+    } else {
+        callable.get_type().getattr("__qualname__")?
+    };
+    Ok(name)
+}
+
+fn operator<'py>(
+    task: &Obj<'py>,
+    products: &mut Vec<(String, String)>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
     if active(
         task,
         &[
-            "inlets",
-            "outlets",
             "executor_config",
-            "execution_timeout",
             "max_active_tis_per_dag",
             "max_active_tis_per_dagrun",
             "has_retry_policy",
@@ -121,9 +231,6 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         return Ok(None);
     }
     let mapped = active(task, &["_is_mapped"])?;
-    if !mapped && active(task, &["_needs_expansion", "expand_input"])? {
-        return Ok(None);
-    }
     let py = task.py();
     let data = PyDict::new(py);
     for name in task.call_method0("get_serialized_fields")?.try_iter()? {
@@ -142,14 +249,34 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let value = task.getattr(&name)?;
         if !value.is_none() {
             let value = match name.as_str() {
+                "_pre_execute_hook" | "_post_execute_hook" if value.is_callable() => {
+                    hook_source(&value)?
+                }
                 "resources" => value.call_method0("to_dict")?,
                 "start_date" | "end_date" => value.call_method0("timestamp")?,
-                "retry_delay" | "max_retry_delay" => value.call_method0("total_seconds")?,
+                "execution_timeout" | "retry_delay" | "max_retry_delay" => {
+                    value.call_method0("total_seconds")?
+                }
                 "weight_rule" | "trigger_rule" => value.getattr("value").unwrap_or(value),
                 _ => value,
             };
             data.set_item(name, value)?;
         }
+    }
+    for field in ["inlets", "outlets"] {
+        if !active(task, &[field])? {
+            continue;
+        }
+        let assets = PyList::empty(py);
+        for item in task.getattr(field)?.try_iter()? {
+            let Some(asset) =
+                serialized_asset(&item?, (field == "outlets").then_some(&mut *products))?
+            else {
+                return Ok(None);
+            };
+            assets.append(asset)?;
+        }
+        data.set_item(field, assets)?;
     }
     let parameters = params(task)?;
     if !parameters.is_empty() {
@@ -157,62 +284,58 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
     }
     if mapped {
         let attr = task.getattr("_expand_input_attr")?;
-        if !attr.eq("expand_input")? {
-            return Ok(None);
-        }
-        let input = task.getattr("expand_input")?;
-        let expansion = PyDict::new(py);
-        expansion.set_item("type", input.getattr("EXPAND_INPUT_TYPE")?)?;
-        expansion.set_item("value", serialized_value(input.getattr("value")?)?)?;
-        data.set_item(attr, expansion)?;
+        data.set_item(
+            attr,
+            expansion(task.call_method0("_get_specified_expand_input")?)?,
+        )?;
         let partial = PyDict::new(py);
         for (key, value) in task.getattr("partial_kwargs")?.cast::<PyDict>()?.iter() {
             let name = key.extract::<&str>()?;
-            if matches!(
-                name,
-                "on_execute_callback"
-                    | "on_success_callback"
-                    | "on_failure_callback"
-                    | "on_retry_callback"
-                    | "on_skipped_callback"
-            ) {
-                if value.is_truthy()? {
-                    partial.set_item(format!("has_{name}"), true)?;
+            if matches!(name, "inlets" | "outlets") {
+                if let Some(assets) = data.get_item(name)? {
+                    partial.set_item(key, assets)?;
                 }
                 continue;
             }
-            if value.is_none()
-                || (matches!(name, "inlets" | "outlets" | "executor_config")
-                    && !value.is_truthy()?)
+            if matches!(
+                name,
+                "pre_execute" | "post_execute" | "_pre_execute_hook" | "_post_execute_hook"
+            ) && value.is_callable()
             {
+                partial.set_item(key, hook_source(&value)?)?;
+                continue;
+            }
+            if name == "python_callable" && value.is_callable() {
+                partial.set_item("python_callable_name", callable_name(value)?)?;
+                continue;
+            }
+            if callback_flag(&partial, name, &value)? {
+                continue;
+            }
+            if value.is_none() || (name == "executor_config" && !value.is_truthy()?) {
                 continue;
             }
             partial.set_item(key, serialized_value(value)?)?;
         }
         data.set_item("partial_kwargs", partial)?;
     } else {
-        data.set_item("_needs_expansion", false)?;
+        data.set_item(
+            "_needs_expansion",
+            task.call_method0("get_needs_expansion")?,
+        )?;
         data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
         data.set_item("_operator_name", task.getattr("operator_name")?)?;
         if active(task, &["python_callable"])? {
-            let mut callable = task.getattr("python_callable")?;
-            let partial = py.import("functools")?.getattr("partial")?;
-            while callable.is_instance(&partial)? && !callable.hasattr("__qualname__")? {
-                callable = callable.getattr("func")?;
-            }
-            let name = if callable.hasattr("__qualname__")? {
-                callable.getattr("__qualname__")?
-            } else if callable.hasattr("__name__")? {
-                callable.getattr("__name__")?
-            } else {
-                callable.get_type().getattr("__qualname__")?
-            };
+            let name = callable_name(task.getattr("python_callable")?)?;
             data.set_item("python_callable_name", name)?;
         }
 
         for field in task.getattr("template_fields")?.try_iter()? {
             let name = field?.extract::<String>()?;
-            data.set_item(&name, task.getattr(&name)?)?;
+            let value = task.getattr(&name)?;
+            if !value.is_none() {
+                data.set_item(&name, template_field(value)?)?;
+            }
         }
     }
     data.update(fields(task, &["downstream_task_ids"])?.as_mapping())?;
@@ -227,7 +350,7 @@ fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<
     for (id, child) in group.getattr("children")?.cast::<PyDict>()?.iter() {
         if tasks.contains(&id)? && tasks.get_item(&id)?.is(&child) {
             children.set_item(&id, ("operator", &id))?;
-        } else if child.get_type().is(&group.get_type()) {
+        } else if taskgroup::is_group(&child)? {
             let Some(nested) = task_group(&child, tasks)? else {
                 return Ok(None);
             };
@@ -252,22 +375,55 @@ fn task_group<'py>(group: &Obj<'py>, tasks: &Obj<'py>) -> PyResult<Option<Bound<
             "downstream_task_ids",
         ],
     )?;
+    if taskgroup::is_mapped(group)? {
+        root.set_item("is_mapped", true)?;
+        root.set_item("expand_input", expansion(group.getattr("_expand_input")?)?)?;
+    }
     root.set_item("children", children)?;
     Ok(Some(root))
 }
 
-#[pyfunction]
-fn serialize_reference(value: Obj<'_>) -> PyResult<Obj<'_>> {
-    let plain = value
-        .py()
-        .import(crate::compat::python::sdk::definitions::xcom_arg::MODULE_PATH)?
-        .getattr("PlainXComArg")?;
-    if value.get_type().is(&plain) {
-        return Ok(value.str()?.into_any());
+// Template values are display metadata. Preserve native JSON values and use
+// the provider's textual representation only inside these fields.
+fn template_field(value: Obj<'_>) -> PyResult<Obj<'_>> {
+    use pyo3::types::{PyFloat, PyInt, PyString, PyTuple};
+    let py = value.py();
+    if value.is_none()
+        || value.is_instance_of::<PyString>()
+        || value.is_instance_of::<PyInt>()
+        || value.is_instance_of::<PyFloat>()
+    {
+        return Ok(value);
     }
-    Err(pyo3::exceptions::PyTypeError::new_err(
-        "Unsupported DAG value",
-    ))
+    if let Ok(dict) = value.cast::<PyDict>() {
+        let result = PyDict::new(py);
+        for (k, v) in dict.iter() {
+            result.set_item(template_field(k)?.str()?, template_field(v)?)?;
+        }
+        return Ok(result.into_any());
+    }
+    if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+        let values = PyList::empty(py);
+        for v in value.try_iter()? {
+            values.append(template_field(v?)?)?;
+        }
+        return Ok(values.into_any());
+    }
+    if value.is_callable() {
+        let name = callable_name(value)?;
+        return Ok(PyString::new(py, &format!("<callable {name}>")).into_any());
+    }
+    let ty = value.get_type();
+    let base = py.import("builtins")?.getattr("object")?;
+    for method in ["__str__", "__repr__"] {
+        if !ty.getattr(method)?.is(&base.getattr(method)?) {
+            return Ok(value.str()?.into_any());
+        }
+    }
+    Err(pyo3::exceptions::PyTypeError::new_err(format!(
+        "Unsupported DAG template value of type {}",
+        ty.name()?
+    )))
 }
 
 fn timezone<'py>(obj: &Obj<'py>) -> PyResult<Obj<'py>> {
@@ -290,7 +446,7 @@ fn asset_condition<'py>(
     let sdk = py.import("airflow.sdk.definitions.asset")?;
     let ty = asset.get_type();
     let data = PyDict::new(py);
-    if ty.is(&sdk.getattr("Asset")?) {
+    if asset.is_instance(&sdk.getattr("Asset")?)? {
         if asset.getattr("watchers")?.is_truthy()? {
             return Ok(None);
         }
@@ -434,8 +590,6 @@ fn timetable<'py>(
 pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
     let py = scan.py();
     let json = py.import("json")?;
-    let options = PyDict::new(py);
-    options.set_item("default", wrap_pyfunction!(serialize_reference, py)?)?;
     let sorted = PyDict::new(py);
     sorted.set_item("sort_keys", true)?;
     let mut snapshots = Vec::new();
@@ -447,7 +601,6 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             || active(
                 &dag,
                 &[
-                    "default_args",
                     "deadline",
                     "allowed_run_types",
                     "dagrun_timeout",
@@ -457,22 +610,40 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         {
             return Ok(None);
         }
-        if !scan.as_any().get_item("cycles")?.get_item(&key)?.is_none() {
-            return Ok(None);
+        let mut warnings = Vec::new();
+        if let Some(message) = scan
+            .as_any()
+            .get_item("cycles")?
+            .get_item(&key)?
+            .extract::<Option<String>>()?
+        {
+            warnings.push(("task group cycle".to_owned(), message));
+        }
+        let by_path = scan.as_any().get_item("warnings")?;
+        if let Some(items) = by_path
+            .cast::<PyDict>()?
+            .get_item(dag.getattr("fileloc")?)?
+        {
+            for item in items.try_iter()? {
+                let item = item?;
+                warnings.push((
+                    item.getattr("warning_type")?.extract()?,
+                    item.getattr("message")?.extract()?,
+                ));
+            }
         }
         let source = sources.get_item(&key)?;
-        if !source.getattr("language")?.eq("python")? {
-            return Ok(None);
-        }
+        let language = source.getattr("language")?.extract()?;
         let source: String = source.getattr("source_code")?.extract()?;
         let mut tasks = Vec::new();
+        let mut products = Vec::new();
         let Some(root) = task_group(&dag.getattr("task_group")?, &dag.getattr("task_dict")?)?
         else {
             return Ok(None);
         };
         for task in dag.getattr("tasks")?.try_iter()? {
             let task = task?;
-            let Some(op) = operator(&task)? else {
+            let Some(op) = operator(&task, &mut products)? else {
                 return Ok(None);
             };
             tasks.push(op);
@@ -494,6 +665,21 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 "edge_info",
             ],
         )?;
+        let defaults = dag.getattr("default_args")?;
+        if defaults.is_truthy()? {
+            let normalized = PyDict::new(py);
+            for (field, value) in defaults.cast::<PyDict>()?.iter() {
+                let name = field.extract::<&str>()?;
+                if !callback_flag(&normalized, name, &value)? {
+                    if matches!(name, "pre_execute" | "post_execute") && value.is_callable() {
+                        normalized.set_item(field, hook_source(&value)?)?;
+                    } else {
+                        normalized.set_item(field, value)?;
+                    }
+                }
+            }
+            data.set_item("default_args", serialized_value(normalized.into_any())?)?;
+        }
         for name in ["tags", "owner_links"] {
             if dag.getattr(name)?.is_truthy()? {
                 data.update(fields(&dag, &[name])?.as_mapping())?;
@@ -529,10 +715,21 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         }
         dependencies.sort();
         let mut edges = Vec::new();
-        for (label, id) in dependencies {
+        products.sort();
+        products.dedup();
+        for ((label, id), outlet) in dependencies
+            .into_iter()
+            .map(|v| (v, false))
+            .chain(products.into_iter().map(|v| (v, true)))
+        {
             let edge = PyDict::new(py);
-            edge.set_item("source", "asset")?;
-            edge.set_item("target", &key)?;
+            if outlet {
+                edge.set_item("source", &key)?;
+                edge.set_item("target", "asset")?;
+            } else {
+                edge.set_item("source", "asset")?;
+                edge.set_item("target", &key)?;
+            }
             edge.set_item("label", label)?;
             edge.set_item("dependency_type", "asset")?;
             edge.set_item("dependency_id", id)?;
@@ -546,11 +743,9 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         payload.set_item("__version", 3)?;
         payload.set_item("dag", &data)?;
         data.update(fields(&dag, &["fileloc", "bundle_name"])?.as_mapping())?;
-        let encoded = match json.call_method("dumps", (&payload,), Some(&options)) {
-            Ok(value) => value.extract::<String>()?,
-            Err(err) if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => return Ok(None),
-            Err(err) => return Err(err),
-        };
+        let encoded = json
+            .call_method1("dumps", (&payload,))?
+            .extract::<String>()?;
         let paused = match dag
             .getattr("is_paused_upon_creation")?
             .extract::<Option<bool>>()?
@@ -572,6 +767,8 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             owner: dag.getattr("owner")?.extract()?,
             paused,
             hash: digest(py, &text)?,
+            language,
+            warnings,
             source_hash: digest(py, &source)?,
             source,
             data: encoded,

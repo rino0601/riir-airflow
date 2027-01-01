@@ -248,6 +248,9 @@ with DAG("forms", schedule=None) as dag:
     batch.expand(value=[6, 8])
 
 if __name__ == "__main__":
+    subset = dag.partial_subset(["batch.add"])
+    assert set(subset.task_ids) == {"batch.add"}
+    assert subset.get_task("batch.add").get_needs_expansion()
     assert dag.test().state == "success"
 """)
     subprocess.run([python, probe], env=env, cwd=tmp_path, check=True, timeout=90)

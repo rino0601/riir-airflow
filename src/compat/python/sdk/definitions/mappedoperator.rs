@@ -28,6 +28,17 @@ struct MappingInput {
 
 #[pymethods]
 impl MappingInput {
+    fn __deepcopy__(&self, memo: Dict<'_>) -> PyResult<Self> {
+        let py = memo.py();
+        Ok(Self {
+            value: py
+                .import("copy")?
+                .call_method1("deepcopy", (self.value.bind(py), memo))?
+                .unbind(),
+            kind: self.kind,
+        })
+    }
+
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         let name = if self.kind == "list-of-dicts" {
             "ListOfDictsExpandInput"
@@ -137,6 +148,17 @@ pub(crate) struct MappedArgument {
 
 #[pymethods]
 impl MappedArgument {
+    fn __deepcopy__(&self, memo: Dict<'_>) -> PyResult<Self> {
+        let py = memo.py();
+        Ok(Self {
+            input: py
+                .import("copy")?
+                .call_method1("deepcopy", (self.input.bind(py), memo))?
+                .unbind(),
+            key: self.key.clone(),
+        })
+    }
+
     fn resolve<'p>(&self, context: Obj<'p>) -> PyResult<Obj<'p>> {
         self.input
             .bind(context.py())

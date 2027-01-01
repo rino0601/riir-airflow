@@ -518,6 +518,9 @@ with DAG("mapped",schedule=None) as dag:
             == "process.seed"
         )
         transform = tasks["process.transform"]
+        for decorated in (seed, transform):
+            assert decorated["task_type"] == "_PythonDecoratedOperator"
+            assert decorated["_operator_name"] == "@task"
         assert transform["python_callable_name"] == "transform"
         assert transform["op_kwargs_expand_input"] == apply["expand_input"]
         db.execute("UPDATE dag SET is_paused=0 WHERE dag_id='composite'")
@@ -554,6 +557,11 @@ with DAG("mapped",schedule=None) as dag:
                    FROM task_instance t JOIN dag_run r USING(dag_id,run_id)
                    WHERE dag_id='composite' ORDER BY task_id"""
         expected = db.execute(query).fetchall()
+        assert [(row[0], row[8], row[9]) for row in expected] == [
+            ("process.apply", "Work", "Work"),
+            ("process.seed", "_PythonDecoratedOperator", "@task"),
+            ("process.transform", "_PythonDecoratedOperator", "@task"),
+        ]
 
     runtime = dict(
         env,

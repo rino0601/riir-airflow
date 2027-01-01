@@ -387,9 +387,9 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         .into_py_dict(py)?,
     )?;
     m.add(
-        "PythonTaskOperator",
+        "_PythonDecoratedOperator",
         sym(py, "builtins", "type")?.call1((
-            "PythonTaskOperator",
+            "_PythonDecoratedOperator",
             (m.getattr("DecoratedOperator")?, runner),
             ns,
         ))?,
@@ -1151,7 +1151,7 @@ fn python_task<'p>(
     task_decorator_factory(
         python_callable,
         multiple_outputs,
-        local(py, "PythonTaskOperator")?,
+        local(py, "_PythonDecoratedOperator")?,
         kwargs,
     )
 }

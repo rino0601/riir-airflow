@@ -2834,6 +2834,10 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
     broken.write_text(
         'from airflow.sdk import DAG\nraise ValueError("parse failure")\n'
     )
+    sibling = tmp_path / "a/sibling.py"
+    sibling.write_text(
+        'from airflow.sdk import DAG\nraise ValueError("sibling failure")\n'
+    )
     source = tmp_path / "a/dynamic.py"
     keep = """from airflow.sdk import DAG, TaskGroup, task
 
@@ -2900,12 +2904,21 @@ keep = grouped("keep")
                 "SELECT dag_id FROM dag_warning WHERE warning_type='task group cycle' ORDER BY dag_id"
             ).fetchall()
 
+        def errors():
+            return db.execute(
+                "SELECT filename,id,stacktrace,bundle_name FROM import_error ORDER BY filename"
+            ).fetchall()
+
         refresh(0)
         assert warnings() == [("keep",), ("removed",)]
-        assert db.execute(
-            "SELECT bundle_name, filename FROM import_error"
-        ).fetchall() == [("a", "broken.py")]
-        broken.unlink()
+        original = errors()
+        assert [(row[3], row[0]) for row in original] == [
+            ("a", "broken.py"),
+            ("a", "sibling.py"),
+        ]
+        broken.write_text(
+            'from airflow.sdk import DAG\nraise ValueError("updated failure")\n'
+        )
         subprocess.run(
             [sys.executable, "-m", "airflow", "dags", "trigger", "a"],
             cwd=tmp_path,
@@ -2921,7 +2934,10 @@ keep = grouped("keep")
         source.write_text(keep)
         for threshold in (86400, 0):
             refresh(threshold, selected=True)
-            assert db.execute("SELECT filename FROM import_error").fetchall() == []
+            current = errors()
+            assert [row[:2] for row in current] == [row[:2] for row in original]
+            assert "updated failure" in current[0][2]
+            assert "sibling failure" in current[1][2]
             assert db.execute(
                 "SELECT dag_id,is_stale,has_import_errors FROM dag ORDER BY dag_id"
             ).fetchall() == [
@@ -2935,11 +2951,19 @@ keep = grouped("keep")
                 [("keep",)] if threshold == 0 else [("keep",), ("removed",)]
             )
 
+        broken.write_text(
+            'from airflow.sdk import DAG\ndag = DAG("fixed", schedule=None)\n'
+        )
         source.write_text('from airflow.sdk import DAG\nraise ValueError("broken")\n')
         refresh(86400, selected=True)
         assert warnings() == []
+        remaining = errors()
+        assert [row[0] for row in remaining] == ["dynamic.py", "sibling.py"]
+        assert remaining[1][1] == original[1][1]
+        sibling.unlink()
         source.write_text(keep)
         refresh(86400, selected=True)
+        assert errors() == []
         assert warnings() == [("keep",)]
 
 

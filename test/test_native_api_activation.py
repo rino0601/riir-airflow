@@ -2880,7 +2880,7 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
         watched_file.read_text()
         + 'from airflow.sdk import Asset\nother = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)\n'
     )
-    watched_file.write_text("""
+    watcher_source = """
 from airflow.sdk import DAG, Asset, AssetWatcher
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
@@ -2891,13 +2891,30 @@ class Ready(BaseEventTrigger):
     async def run(self):
         yield TriggerEvent("ready")
 
+"""
+    watched_file.write_text(
+        watcher_source
+        + """
 feed = Asset("feed", watchers=[AssetWatcher("ready", Ready())])
 dag = DAG("second", schedule=feed, is_paused_upon_creation=False)
 other = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)
-""")
+"""
+    )
+
+    def watched_dag(name):
+        return (
+            watcher_source
+            + f'feed = Asset("{name}", watchers=[AssetWatcher("{name}", Ready())])\ndag = DAG("{name}", schedule=feed, is_paused_upon_creation=False)\n'
+        )
+
+    failed_file = tmp_path / "first/failed.py"
+    removed_file = tmp_path / "empty/removed.py"
+    failed_file.write_text(watched_dag("failed"))
+    removed_file.write_text(watched_dag("removed"))
     env = dict(
         env,
         AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__DAG_PROCESSOR__STALE_DAG_THRESHOLD="0",
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
     )
@@ -2905,6 +2922,10 @@ other = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)
     with closing(sqlite3.connect(database)) as db:
         for broken in (False, True):
             if broken:
+                failed_file.write_text(
+                    'from airflow.sdk import DAG\nraise ValueError("failed")\n'
+                )
+                removed_file.unlink()
                 watched_file.write_text(original)
                 (tmp_path / "first/same.py").write_text(
                     'from airflow.sdk import DAG\nraise ValueError("failed")\n'
@@ -2916,9 +2937,9 @@ other = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)
                 check=True,
                 timeout=90,
             )
-            assert db.execute("SELECT name FROM asset_watcher").fetchall() == (
-                [] if broken else [("ready",)]
-            )
+            assert db.execute(
+                "SELECT name FROM asset_watcher ORDER BY name"
+            ).fetchall() == ([] if broken else [("failed",), ("ready",), ("removed",)])
             assert db.execute(
                 "SELECT name FROM dag_bundle WHERE active AND last_refreshed IS NOT NULL ORDER BY name"
             ).fetchall() == [("empty",), ("first",), ("second",)]
@@ -2926,7 +2947,9 @@ other = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)
                 """SELECT dag_id, bundle_name, relative_fileloc, has_import_errors
                    FROM dag ORDER BY dag_id"""
             ).fetchall() == [
+                ("failed", "first", "failed.py", broken),
                 ("first", "first", "same.py", broken),
+                ("removed", "empty", "removed.py", False),
                 ("second", "second", "same.py", False),
                 ("shared", "second", "same.py", False),
             ]

@@ -415,6 +415,7 @@ pub(crate) fn store_local_scan(
     snapshots: &mut [crate::dag_store::Snapshot],
     scan: &crate::local_dags::BundleRefresh,
     threshold: Option<i32>,
+    keys: &str,
     hash: impl Fn(String) -> Result<String, Error>,
 ) -> Result<(), Error> {
     let mut db = open_database(database)?;
@@ -464,7 +465,7 @@ pub(crate) fn store_local_scan(
         )?;
     }
     // Fresh snapshots reactivate their own IDs, including moves between files.
-    crate::dag_store::store_scan(&tx, snapshots, scan, hash)?;
+    crate::dag_store::store_scan(&tx, snapshots, scan, secret_cipher(keys)?.as_ref(), hash)?;
     tx.commit()?;
     Ok(())
 }
@@ -1008,7 +1009,7 @@ fn read_secret(
         .transpose()
 }
 
-pub(crate) fn secret_cipher(keys: &str) -> Result<Option<fernet::MultiFernet>, Error> {
+fn secret_cipher(keys: &str) -> Result<Option<fernet::MultiFernet>, Error> {
     if keys.is_empty() {
         return Ok(None);
     }

@@ -3,7 +3,6 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 pub(crate) struct Snapshot {
-    pub cipher: Option<fernet::MultiFernet>,
     pub custom: Option<crate::dag_schedule::Schedule>,
     pub id: String,
     pub bundle: String,
@@ -27,17 +26,12 @@ pub(crate) fn store_scan(
     tx: &Transaction<'_>,
     snapshots: &mut [Snapshot],
     scan: &crate::local_dags::BundleRefresh,
+    cipher: Option<&fernet::MultiFernet>,
     hash: impl Fn(String) -> Result<String, crate::dag_test::Error>,
 ) -> Result<(), crate::dag_test::Error> {
     let mut watchers = WatchedAssets::new();
     for snapshot in snapshots.iter_mut() {
         snapshot.write(tx, &scan.version, &hash, &mut watchers)?;
-    }
-    // Eligibility depends on all references after the bundle has been refreshed.
-    let cipher = snapshots.first().and_then(|s| s.cipher.as_ref());
-    let now = scan.started.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
-    for asset in watchers {
-        sync_watchers(tx, asset, &now, cipher)?;
     }
     let files = &scan.files;
     for file @ (bundle, path) in &files.parsed {
@@ -66,6 +60,32 @@ pub(crate) fn store_scan(
                  WHERE bundle_name=?1 AND relative_fileloc=?2",
             [bundle, path],
         )?;
+    }
+    // Eligibility depends on all references after the bundle has been refreshed.
+    let mut stale = tx.prepare("SELECT dag_id FROM dag WHERE bundle_name=? AND is_stale")?;
+    for id in stale.query_map([&scan.name], |row| row.get::<_, String>(0))? {
+        collect_previous_watchers(tx, &id?, &mut watchers)?;
+    }
+    let now = scan.started.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    for asset in watchers {
+        sync_watchers(tx, asset, &now, cipher)?;
+    }
+    Ok(())
+}
+
+fn collect_previous_watchers(
+    tx: &Transaction<'_>,
+    dag_id: &str,
+    collected: &mut WatchedAssets,
+) -> rusqlite::Result<()> {
+    let mut previous_watchers = tx.prepare_cached(
+        "SELECT DISTINCT asset_id FROM asset_watcher WHERE asset_id IN (
+            SELECT asset_id FROM dag_schedule_asset_reference WHERE dag_id=?1
+            UNION SELECT asset_id FROM task_outlet_asset_reference WHERE dag_id=?1
+            UNION SELECT asset_id FROM task_inlet_asset_reference WHERE dag_id=?1)",
+    )?;
+    for id in previous_watchers.query_map([dag_id], |row| row.get::<_, i64>(0))? {
+        collected.insert(id?);
     }
     Ok(())
 }
@@ -393,15 +413,7 @@ impl Snapshot {
             );
             insert.execute(params![self.id, "duplicate dag id", message, now])?;
         }
-        let mut previous_watchers = tx.prepare_cached(
-            "SELECT DISTINCT asset_id FROM asset_watcher WHERE asset_id IN (
-            SELECT asset_id FROM dag_schedule_asset_reference WHERE dag_id=?1
-            UNION SELECT asset_id FROM task_outlet_asset_reference WHERE dag_id=?1
-            UNION SELECT asset_id FROM task_inlet_asset_reference WHERE dag_id=?1)",
-        )?;
-        for id in previous_watchers.query_map([&self.id], |row| row.get::<_, i64>(0))? {
-            collected.insert(id?);
-        }
+        collect_previous_watchers(tx, &self.id, collected)?;
         // Remove references from the previous definition, preserving historical events.
         for table in [
             "dag_schedule_asset_name_reference",

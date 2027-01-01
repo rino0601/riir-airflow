@@ -1213,12 +1213,6 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         };
         let encoded = crate::dag_store::compact(&encoded)?;
         snapshots.push(Snapshot {
-            cipher: crate::dag_test::secret_cipher(
-                &conf
-                    .call_method1("get", ("core", "fernet_key"))?
-                    .extract::<String>()?,
-            )
-            .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid Fernet key"))?,
             id: key.extract()?,
             bundle: dag.getattr("bundle_name")?.extract()?,
             owner: dag.getattr("owner")?.extract()?,

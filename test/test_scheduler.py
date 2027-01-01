@@ -387,7 +387,7 @@ with DAG("composite", schedule="@daily", start_date=pendulum.datetime(2025,1,1),
          on_success_callback=notify) as composite:
     with TaskGroup("process"):
         seed = Work(task_id="seed", item=[1,2], resources={"cpus":2,"ram":512},
-                    on_failure_callback=notify, params={"limit": 5})
+                    on_failure_callback=notify, params={"labels": ["a","b"]})
         Work.partial(task_id="apply", on_retry_callback=notify).expand(item=seed.output)
 with DAG("mapped",schedule=None) as dag:
     source = Work(task_id="source", item=[1, 2])
@@ -497,7 +497,9 @@ with DAG("mapped",schedule=None) as dag:
             == apply["params"]
             == [["batch", dict(batch, source="dag")]]
         )
-        assert dict(seed["params"])["limit"]["source"] == "task"
+        labels = dict(seed["params"])["labels"]
+        assert labels["source"] == "task"
+        assert labels["default"] == (["a", "b"] if stock else ["b", "a"])
         assert apply["partial_kwargs"]["has_on_retry_callback"] is True
         assert (
             apply["expand_input"]["value"]["__var"]["item"]["__var"]["task_id"]

@@ -33,7 +33,27 @@ enum Frequency {
     Simple,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(tag = "__type", rename_all = "snake_case")]
+pub enum Condition {
+    Asset {
+        name: String,
+        uri: String,
+        group: String,
+        extra: Value,
+        #[serde(default)]
+        access_control: Value,
+    },
+    AssetAll {
+        objects: Vec<Condition>,
+    },
+    AssetAny {
+        objects: Vec<Condition>,
+    },
+}
+
 pub struct Schedule {
+    pub condition: Option<Condition>,
     pub name: String,
     pub summary: String,
     pub description: String,
@@ -52,7 +72,18 @@ impl Schedule {
             .next()
             .ok_or(INVALID)?;
         let args = &timetable["__var"];
+        let mut condition = None;
         let (frequency, summary, description) = match name {
+            "AssetTriggeredTimetable" => {
+                condition = Some(
+                    serde_json::from_value(args["asset_condition"].clone()).map_err(|_| INVALID)?,
+                );
+                (
+                    Frequency::Simple,
+                    "Asset".into(),
+                    "Triggered by assets".into(),
+                )
+            }
             "NullTimetable" => (
                 Frequency::Simple,
                 "None".into(),
@@ -140,6 +171,7 @@ impl Schedule {
         };
         let lookback = args.get("interval").map(seconds).transpose()?;
         Ok(Self {
+            condition,
             name: name.into(),
             frequency,
             summary,
@@ -260,7 +292,7 @@ impl Schedule {
         immediate: &Value,
     ) -> Option<(String, String)> {
         let (start, end, check) = match self.name.as_str() {
-            "NullTimetable" => return None,
+            "NullTimetable" | "AssetTriggeredTimetable" => return None,
             "OnceTimetable" if previous.is_some() => return None,
             "OnceTimetable" => {
                 let date = earliest.unwrap_or(now);

@@ -17,6 +17,8 @@ pub(crate) struct Snapshot {
     pub paused: bool,
 }
 
+type Watchers = std::collections::BTreeMap<i64, Vec<serde_json::Value>>;
+
 fn key() -> String {
     Uuid::now_v7().simple().to_string()
 }
@@ -27,9 +29,23 @@ pub(crate) fn store_scan(
     scan: &crate::local_dags::BundleRefresh,
     hash: impl Fn(String) -> Result<String, crate::dag_test::Error>,
 ) -> Result<(), crate::dag_test::Error> {
-    for snapshot in snapshots {
-        snapshot.write(tx, &scan.version, &hash)?;
+    let mut watchers = Watchers::new();
+    for snapshot in snapshots.iter_mut() {
+        snapshot.write(tx, &scan.version, &hash, &mut watchers)?;
     }
+    // Eligibility depends on all references after the bundle has been refreshed.
+    let cipher = snapshots.first().and_then(|s| s.cipher.as_ref());
+    let now = scan.started.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    for (asset, entries) in watchers {
+        sync_watchers(tx, asset, &entries, &now, cipher)?;
+    }
+    tx.execute(
+        "DELETE FROM asset_watcher WHERE NOT EXISTS (
+        SELECT 1 FROM dag_schedule_asset_reference r JOIN dag d USING(dag_id)
+        WHERE r.asset_id=asset_watcher.asset_id AND NOT d.is_paused AND NOT d.is_stale
+    )",
+        [],
+    )?;
     let files = &scan.files;
     for file @ (bundle, path) in &files.parsed {
         let Some(trace) = files.errors.get(file) else {
@@ -89,6 +105,7 @@ fn sync_task_assets(
     dag_id: &str,
     now: &str,
     dag: &serde_json::Value,
+    collected: &mut Watchers,
 ) -> Result<(), crate::dag_test::Error> {
     for task in dag["tasks"].as_array().into_iter().flatten() {
         let task = &task["__var"];
@@ -121,6 +138,10 @@ fn sync_task_assets(
                     &text(&asset["group"])?,
                     &asset["extra"],
                 )?;
+                collected.insert(
+                    id,
+                    asset["watchers"].as_array().cloned().unwrap_or_default(),
+                );
                 let task_id = text(&task["task_id"])?;
                 if field == "outlets" {
                     let ac = &asset["access_control"];
@@ -143,7 +164,7 @@ fn sync_watchers(
     now: &str,
     cipher: Option<&fernet::MultiFernet>,
 ) -> Result<(), crate::dag_test::Error> {
-    let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM dag_schedule_asset_reference JOIN dag USING(dag_id) WHERE asset_id=? AND NOT is_paused AND NOT is_stale)",[asset],|r|r.get(0))?;
+    let active=!watchers.is_empty()&&tx.query_row("SELECT EXISTS(SELECT 1 FROM dag_schedule_asset_reference r JOIN dag d USING(dag_id) JOIN asset a ON r.asset_id=a.id JOIN asset_active active ON active.name=a.name AND active.uri=a.uri WHERE r.asset_id=? AND NOT d.is_paused AND NOT d.is_stale)",[asset],|r|r.get::<_,bool>(0))?;
     let mut keep = Vec::new();
     if active {
         for watcher in watchers {
@@ -159,10 +180,10 @@ fn sync_watchers(
             while let Some(row) = matches.next()? {
                 let text: String = row.get(1)?;
                 let data = match cipher {
-                    Some(c) => c.decrypt(&text).map_err(|_| {
+                    Some(c) if !text.starts_with('{') => c.decrypt(&text).map_err(|_| {
                         crate::dag_test::Error::Invalid("Cannot decrypt watcher arguments")
                     })?,
-                    None => text.into_bytes(),
+                    _ => text.into_bytes(),
                 };
                 if serde_json::from_slice::<serde_json::Value>(&data)
                     .ok()
@@ -193,7 +214,7 @@ fn sync_condition(
     dag_id: &str,
     now: &str,
     condition: &crate::dag_schedule::Condition,
-    cipher: Option<&fernet::MultiFernet>,
+    collected: &mut Watchers,
 ) -> Result<serde_json::Value, crate::dag_test::Error> {
     use crate::dag_schedule::Condition;
     use serde_json::json;
@@ -225,7 +246,7 @@ fn sync_condition(
                 VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(asset_id,dag_id) DO UPDATE SET
                 allow_producer_teams=excluded.allow_producer_teams,allow_global_producers=excluded.allow_global_producers,updated_at=excluded.updated_at",
                 params![id,dag_id,access_control.get("producer_teams").unwrap_or(&json!([])).to_string(),access_control["allow_global"].as_bool().unwrap_or(true),now])?;
-            sync_watchers(tx, id, watchers, now, cipher)?;
+            collected.insert(id, watchers.clone());
             Ok(json!({"asset":{"name":name,"uri":uri,"group":group,"id":id}}))
         }
         Condition::AssetAll { objects } | Condition::AssetAny { objects } => {
@@ -236,7 +257,7 @@ fn sync_condition(
             };
             let children = objects
                 .iter()
-                .map(|child| sync_condition(tx, dag_id, now, child, cipher))
+                .map(|child| sync_condition(tx, dag_id, now, child, collected))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(json!({(key): children}))
         }
@@ -274,6 +295,7 @@ impl Snapshot {
         tx: &Transaction<'_>,
         revision: &crate::local_dags::BundleVersion,
         hash: &impl Fn(String) -> Result<String, crate::dag_test::Error>,
+        collected: &mut Watchers,
     ) -> Result<(), crate::dag_test::Error> {
         let now: String =
             tx.query_row("SELECT strftime('%Y-%m-%d %H:%M:%f000','now')", [], |r| {
@@ -364,14 +386,14 @@ impl Snapshot {
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE dag_id=?1"), [&self.id])?;
         }
-        sync_task_assets(tx, &self.id, &now, dag)?;
         if let Some(condition) = &schedule.condition {
-            let expression = sync_condition(tx, &self.id, &now, condition, self.cipher.as_ref())?;
+            let expression = sync_condition(tx, &self.id, &now, condition, collected)?;
             tx.execute(
                 "UPDATE dag SET asset_expression=?1 WHERE dag_id=?2",
                 params![expression.to_string(), self.id],
             )?;
         }
+        sync_task_assets(tx, &self.id, &now, dag, collected)?;
         tx.execute(
             "INSERT INTO dag_tag(dag_id,name) SELECT ?1,value FROM json_each(?2,'$.dag.tags')",
             params![self.id, self.data],

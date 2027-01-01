@@ -49,8 +49,8 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "Partition mapper that applies multiple mappers to form a composite key.",
     )?;
     let values = PyDict::new(py);
-    values.set_item("delimiter", "str")?;
     values.set_item("mappers", "list[PartitionMapper]")?;
+    values.set_item("delimiter", "str")?;
     namespace.set_item("__annotations__", values)?;
     namespace.set_item(
         "__init__",

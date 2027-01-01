@@ -2852,6 +2852,22 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
             (root / "same.py").write_text(
                 f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n'
             )
+    watched_file = tmp_path / "second/same.py"
+    original = watched_file.read_text()
+    watched_file.write_text("""
+from airflow.sdk import DAG, Asset, AssetWatcher
+from airflow.triggers.base import BaseEventTrigger, TriggerEvent
+
+class Ready(BaseEventTrigger):
+    def serialize(self):
+        return "feed.Ready", {"name": "feed"}
+
+    async def run(self):
+        yield TriggerEvent("ready")
+
+feed = Asset("feed", watchers=[AssetWatcher("ready", Ready())])
+dag = DAG("second", schedule=feed, is_paused_upon_creation=False)
+""")
     env = dict(
         env,
         AIRFLOW_HOME=str(tmp_path),
@@ -2862,6 +2878,7 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
     with closing(sqlite3.connect(database)) as db:
         for broken in (False, True):
             if broken:
+                watched_file.write_text(original)
                 (tmp_path / "first/same.py").write_text(
                     'from airflow.sdk import DAG\nraise ValueError("failed")\n'
                 )
@@ -2871,6 +2888,9 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
                 env=env,
                 check=True,
                 timeout=90,
+            )
+            assert db.execute("SELECT name FROM asset_watcher").fetchall() == (
+                [] if broken else [("ready",)]
             )
             assert db.execute(
                 "SELECT name FROM dag_bundle WHERE active AND last_refreshed IS NOT NULL ORDER BY name"

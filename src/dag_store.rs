@@ -212,7 +212,7 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
         "do_xcom_push":true,"returns_dag_result":false,"email_on_failure":true,"email_on_retry":true,
         "ui_color":"#fff","ui_fgcolor":"#000","template_ext":[],"template_fields_renderers":{},
         "downstream_task_ids":[],"allow_nested_operators":true,"multiple_outputs":false,
-        "start_from_trigger":false,"is_setup":false,"is_teardown":false,"on_failure_fail_dagrun":false,
+        "_is_sensor":false,"start_from_trigger":false,"is_setup":false,"is_teardown":false,"on_failure_fail_dagrun":false,
         "has_on_execute_callback":false,"has_on_failure_callback":false,"has_on_skipped_callback":false,
         "has_on_success_callback":false,"has_on_retry_callback":false,
         "start_date":dag["start_date"],"end_date":dag["end_date"]
@@ -222,6 +222,9 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
         .ok_or(crate::dag_test::Error::Invalid("Invalid DAG tasks"))?
     {
         let op = &mut task["__var"];
+        if let Some(partial) = op.get_mut("partial_kwargs").and_then(Value::as_object_mut) {
+            partial.retain(|key, value| defaults.get(key) != Some(value));
+        }
         let same_name = op["_operator_name"] == op["task_type"];
         if let Some(fields) = op.as_object_mut() {
             fields.retain(|key, value| {

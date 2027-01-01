@@ -38,6 +38,36 @@ fn active(obj: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
     Ok(false)
 }
 
+fn mapped_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = value.py();
+    let (kind, content) = if let Ok(dict) = value.cast::<PyDict>() {
+        let values = PyDict::new(py);
+        for (key, item) in dict.iter() {
+            values.set_item(key, mapped_value(item)?)?;
+        }
+        ("dict", values.into_any())
+    } else if value.is_instance_of::<pyo3::types::PyList>() {
+        let items = pyo3::types::PyList::empty(py);
+        for item in value.try_iter()? {
+            items.append(mapped_value(item?)?)?;
+        }
+        return Ok(items.into_any());
+    } else if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
+        ("timedelta", value.call_method0("total_seconds")?)
+    } else if value.is_instance(
+        &py.import(crate::compat::python::sdk::definitions::xcom_arg::MODULE_PATH)?
+            .getattr("PlainXComArg")?,
+    )? {
+        ("xcomref", value.call_method0("_serialize")?)
+    } else {
+        return Ok(value);
+    };
+    let wrapper = PyDict::new(py);
+    wrapper.set_item("__type", kind)?;
+    wrapper.set_item("__var", content)?;
+    Ok(wrapper.into_any())
+}
+
 fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
     if active(
         task,
@@ -56,11 +86,13 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
             "has_on_failure_callback",
             "has_on_retry_callback",
             "has_on_skipped_callback",
-            "_needs_expansion",
-            "expand_input",
             "start_trigger_args",
         ],
     )? {
+        return Ok(None);
+    }
+    let mapped = active(task, &["_is_mapped"])?;
+    if !mapped && active(task, &["_needs_expansion", "expand_input"])? {
         return Ok(None);
     }
     let py = task.py();
@@ -90,29 +122,62 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
             data.set_item(name, value)?;
         }
     }
-    data.set_item("_needs_expansion", false)?;
-    data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
-    data.set_item("_operator_name", task.getattr("operator_name")?)?;
-    if active(task, &["python_callable"])? {
-        let mut callable = task.getattr("python_callable")?;
-        let partial = py.import("functools")?.getattr("partial")?;
-        while callable.is_instance(&partial)? && !callable.hasattr("__qualname__")? {
-            callable = callable.getattr("func")?;
+    if mapped {
+        let attr = task.getattr("_expand_input_attr")?;
+        if !attr.eq("expand_input")? {
+            return Ok(None);
         }
-        let name = if callable.hasattr("__qualname__")? {
-            callable.getattr("__qualname__")?
-        } else if callable.hasattr("__name__")? {
-            callable.getattr("__name__")?
-        } else {
-            callable.get_type().getattr("__qualname__")?
-        };
-        data.set_item("python_callable_name", name)?;
+        let input = task.getattr("expand_input")?;
+        let expansion = PyDict::new(py);
+        expansion.set_item("type", input.getattr("EXPAND_INPUT_TYPE")?)?;
+        expansion.set_item("value", mapped_value(input.getattr("value")?)?)?;
+        data.set_item(attr, expansion)?;
+        let partial = PyDict::new(py);
+        for (key, value) in task.getattr("partial_kwargs")?.cast::<PyDict>()?.iter() {
+            if value.is_none()
+                || (matches!(
+                    key.extract::<&str>()?,
+                    "inlets"
+                        | "outlets"
+                        | "executor_config"
+                        | "on_execute_callback"
+                        | "on_success_callback"
+                        | "on_failure_callback"
+                        | "on_retry_callback"
+                        | "on_skipped_callback"
+                ) && !value.is_truthy()?)
+            {
+                continue;
+            }
+            partial.set_item(key, mapped_value(value)?)?;
+        }
+        data.set_item("partial_kwargs", partial)?;
+    } else {
+        data.set_item("_needs_expansion", false)?;
+        data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
+        data.set_item("_operator_name", task.getattr("operator_name")?)?;
+        if active(task, &["python_callable"])? {
+            let mut callable = task.getattr("python_callable")?;
+            let partial = py.import("functools")?.getattr("partial")?;
+            while callable.is_instance(&partial)? && !callable.hasattr("__qualname__")? {
+                callable = callable.getattr("func")?;
+            }
+            let name = if callable.hasattr("__qualname__")? {
+                callable.getattr("__qualname__")?
+            } else if callable.hasattr("__name__")? {
+                callable.getattr("__name__")?
+            } else {
+                callable.get_type().getattr("__qualname__")?
+            };
+            data.set_item("python_callable_name", name)?;
+        }
+
+        for field in task.getattr("template_fields")?.try_iter()? {
+            let name = field?.extract::<String>()?;
+            data.set_item(&name, task.getattr(&name)?)?;
+        }
     }
     data.update(fields(task, &["downstream_task_ids"])?.as_mapping())?;
-    for field in task.getattr("template_fields")?.try_iter()? {
-        let name = field?.extract::<String>()?;
-        data.set_item(&name, task.getattr(&name)?)?;
-    }
     let wrapper = PyDict::new(py);
     wrapper.set_item("__type", "operator")?;
     wrapper.set_item("__var", data)?;

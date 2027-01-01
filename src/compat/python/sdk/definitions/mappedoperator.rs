@@ -17,6 +17,40 @@ fn xcom(py: Python<'_>) -> PyResult<Obj<'_>> {
     sym(py, "airflow.sdk.definitions.xcom_arg", "XComArg")
 }
 
+// Standalone OperatorPartial owns its input without registering private SDK modules.
+#[pyclass(frozen)]
+struct MappingInput {
+    #[pyo3(get)]
+    value: Py<PyAny>,
+    #[pyo3(get, name = "EXPAND_INPUT_TYPE")]
+    kind: &'static str,
+}
+
+fn mapping_input(value: Obj<'_>, kwargs: bool) -> PyResult<Obj<'_>> {
+    let py = value.py();
+    if crate::compat::python::api_fastapi::installed(py)? {
+        let class = if kwargs {
+            "ListOfDictsExpandInput"
+        } else {
+            "DictOfListsExpandInput"
+        };
+        return sym(py, INPUT, class)?.call1((value,));
+    }
+    let kind = if kwargs {
+        "list-of-dicts"
+    } else {
+        "dict-of-lists"
+    };
+    Ok(Bound::new(
+        py,
+        MappingInput {
+            value: value.unbind(),
+            kind,
+        },
+    )?
+    .into_any())
+}
+
 pub(super) fn is_expand_input(value: &Obj<'_>) -> PyResult<bool> {
     matches_input(
         value,
@@ -279,7 +313,7 @@ fn input(s: Obj<'_>) -> PyResult<Obj<'_>> {
 #[pyfunction]
 fn dependencies(s: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = s.py();
-    let refs = xcom(py)?.call_method1("iter_xcom_references", (input(s)?,))?;
+    let refs = xcom(py)?.call_method1("iter_xcom_references", (input(s)?.getattr("value")?,))?;
     sym(py, "builtins", "map")?.call1((sym(py, "operator", "itemgetter")?.call1((0,))?, refs))
 }
 #[pyfunction]
@@ -544,13 +578,13 @@ fn expand<'p>(s: Obj<'p>, mapped_kwargs: Option<Dict<'p>>) -> PyResult<Obj<'p>> 
         .ok_or_else(|| PyTypeError::new_err("no arguments to expand against"))?;
     validate_mapping_kwargs(s.getattr("operator_class")?, "expand", args.clone())?;
     prevent_duplicates(s.getattr("kwargs")?, args.clone().into_any(), DUPLICATE)?;
-    let input = sym(s.py(), INPUT, "DictOfListsExpandInput")?.call1((args,))?;
+    let input = mapping_input(args.into_any(), false)?;
     build(s, input, false)
 }
 #[pyfunction(signature=(s,kwargs,*,strict=true))]
 fn expand_kwargs<'p>(s: Obj<'p>, kwargs: Obj<'p>, strict: bool) -> PyResult<Obj<'p>> {
     crate::compat::python::sdk::bases::decorator::validate_expand_kwargs(&kwargs)?;
-    let input = sym(s.py(), INPUT, "ListOfDictsExpandInput")?.call1((kwargs,))?;
+    let input = mapping_input(kwargs, true)?;
     build(s, input, strict)
 }
 
@@ -589,10 +623,14 @@ fn build<'p>(s: Obj<'p>, expand_input: Obj<'p>, strict: bool) -> PyResult<Obj<'p
             "SkipMixin",
         ),
     ] {
-        args.set_item(
-            k,
-            sym(py, "builtins", "issubclass")?.call1((&class, sym(py, module, name)?))?,
-        )?;
+        if expand_input.is_instance_of::<MappingInput>() {
+            args.set_item(k, class.getattr(format!("_{k}"))?)?;
+        } else {
+            args.set_item(
+                k,
+                sym(py, "builtins", "issubclass")?.call1((&class, sym(py, module, name)?))?,
+            )?;
+        }
     }
     let getattr = sym(py, "builtins", "getattr")?;
     for (k, default) in [

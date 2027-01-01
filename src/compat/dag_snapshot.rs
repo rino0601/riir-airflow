@@ -249,7 +249,63 @@ fn timezone<'py>(obj: &Obj<'py>) -> PyResult<Obj<'py>> {
     Ok(zone.str()?.into_any())
 }
 
-fn timetable<'py>(dag: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+fn asset_condition<'py>(
+    asset: &Obj<'py>,
+    dependencies: &mut Vec<(String, String)>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let py = asset.py();
+    let sdk = py.import("airflow.sdk.definitions.asset")?;
+    let ty = asset.get_type();
+    let data = PyDict::new(py);
+    if ty.is(&sdk.getattr("Asset")?) {
+        if asset.getattr("watchers")?.is_truthy()? {
+            return Ok(None);
+        }
+        let identity = fields(asset, &["name", "uri"])?;
+        dependencies.push((
+            asset.getattr("name")?.extract()?,
+            py.import("json")?
+                .call_method1("dumps", (&identity,))?
+                .extract()?,
+        ));
+        data.set_item("__type", "asset")?;
+        data.update(identity.as_mapping())?;
+        data.update(fields(asset, &["group", "extra"])?.as_mapping())?;
+        let ac = asset.getattr("access_control")?;
+        if ac.getattr("producer_teams")?.is_truthy()?
+            || !ac.getattr("consumer_teams")?.is_none()
+            || !ac.getattr("allow_global")?.is_truthy()?
+        {
+            data.set_item(
+                "access_control",
+                fields(&ac, &["producer_teams", "allow_global", "consumer_teams"])?,
+            )?;
+        }
+    } else {
+        let kind = if ty.is(&sdk.getattr("AssetAll")?) {
+            "asset_all"
+        } else if ty.is(&sdk.getattr("AssetAny")?) {
+            "asset_any"
+        } else {
+            return Ok(None);
+        };
+        let mut objects = Vec::new();
+        for item in asset.getattr("objects")?.try_iter()? {
+            let Some(child) = asset_condition(&item?, dependencies)? else {
+                return Ok(None);
+            };
+            objects.push(child);
+        }
+        data.set_item("__type", kind)?;
+        data.set_item("objects", objects)?;
+    }
+    Ok(Some(data))
+}
+
+fn timetable<'py>(
+    dag: &Obj<'py>,
+    dependencies: &mut Vec<(String, String)>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
     use super::python::sdk::definitions::timetables::{interval, trigger};
     let py = dag.py();
     let schedule = dag.getattr("schedule")?;
@@ -257,6 +313,17 @@ fn timetable<'py>(dag: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
     let args = PyDict::new(py);
     let (module, name) = if schedule.is_none() {
         ("simple", "NullTimetable")
+    } else if tt.get_type().is(&py
+        .import("airflow.sdk.definitions.timetables.assets")?
+        .getattr("AssetTriggeredTimetable")?)
+    {
+        let Some(condition) = asset_condition(&tt.getattr("asset_condition")?, dependencies)?
+        else {
+            return Ok(None);
+        };
+        args.set_item("asset_condition", condition)?;
+        args.set_item("batch_asset_events", tt.getattr("batch_asset_events")?)?;
+        ("simple", "AssetTriggeredTimetable")
     } else if schedule.eq("@once")? {
         ("simple", "OnceTimetable")
     } else if schedule.eq("@continuous")? {
@@ -419,13 +486,24 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 data.set_item(name, date.call_method0("timestamp")?)?;
             }
         }
-        let Some(timetable) = timetable(&dag)? else {
+        let mut dependencies = Vec::new();
+        let Some(timetable) = timetable(&dag, &mut dependencies)? else {
             return Ok(None);
         };
         data.set_item("timetable", timetable)?;
-        for name in ["params", "dag_dependencies"] {
-            data.set_item(name, Vec::<String>::new())?;
+        data.set_item("params", Vec::<String>::new())?;
+        dependencies.sort();
+        let mut edges = Vec::new();
+        for (label, id) in dependencies {
+            let edge = PyDict::new(py);
+            edge.set_item("source", "asset")?;
+            edge.set_item("target", &key)?;
+            edge.set_item("label", label)?;
+            edge.set_item("dependency_type", "asset")?;
+            edge.set_item("dependency_id", id)?;
+            edges.push(edge);
         }
+        data.set_item("dag_dependencies", edges)?;
         for name in ["deadline", "allowed_run_types"] {
             data.set_item(name, py.None())?;
         }

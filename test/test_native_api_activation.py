@@ -2681,8 +2681,9 @@ def test_scheduled_bundle(
 from datetime import timedelta
 from dateutil.relativedelta import relativedelta
 import pendulum
-from airflow.sdk import DAG, BaseOperator, TaskGroup
+from airflow.sdk import Asset, DAG, BaseOperator, TaskGroup
 
+a = Asset(name="orders", uri="s3://bucket/orders", extra={"key": 1})
 monthly = DAG("monthly", schedule=relativedelta(months=1), catchup=True,
               start_date=pendulum.datetime(2024, 1, 31))
 """
@@ -2694,6 +2695,8 @@ monthly = DAG("monthly", schedule=relativedelta(months=1), catchup=True,
 if os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] == "True":
     rolling = DAG("rolling", schedule=relativedelta(months=1), catchup=False,
                   start_date=pendulum.datetime(2024, 1, 31))
+assets = DAG("assets", schedule=[a, Asset("b") | Asset("c")])
+direct = DAG("direct", schedule=a)
 with DAG("grouped", schedule=None) as grouped:
     start = BaseOperator(task_id="start")
     with TaskGroup("outer", tooltip="group") as outer:
@@ -2707,7 +2710,8 @@ with DAG("grouped", schedule=None) as grouped:
 
 dates = dict(start_date=pendulum.datetime(2024, 1, 1, 9, 15, tz="Asia/Seoul"),
              end_date=pendulum.datetime(2025, 1, 1), catchup=True)
-dag = DAG("scheduled", schedule="@daily", **dates)
+scheduled = DAG("scheduled", schedule="@daily", **dates)
+dag = assets if os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] == "True" else scheduled
 with DAG("delta", schedule=timedelta(hours=2), **dates) as sibling:
     BaseOperator(task_id="first") >> BaseOperator(task_id="second")
 once = DAG("once", schedule="@once", **dates)
@@ -2744,12 +2748,12 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
         subprocess.run([python, probe], env=env, cwd=home, check=True, timeout=90)
         with closing(sqlite3.connect(database)) as db:
             rows = db.execute("""SELECT s.data,s.dag_hash,v.version_number,v.bundle_name,c.source_code,
-                d.timetable_type,d.timetable_summary,d.timetable_description,d.timetable_periodic,
+                d.timetable_type,d.timetable_summary,d.timetable_description,d.timetable_periodic,d.timetable_asset_gated,
                 d.next_dagrun,d.next_dagrun_create_after,d.next_dagrun_data_interval_start,
                 d.next_dagrun_data_interval_end FROM dag d JOIN serialized_dag s USING(dag_id)
                 JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
                 ORDER BY d.dag_id""").fetchall()
-            assert len(rows) == (1 if single else 8 + interval)
+            assert len(rows) == (1 if single else 10 + interval)
             if not single:
                 assert db.execute(
                     "SELECT next_dagrun, next_dagrun_create_after FROM dag WHERE dag_id='expired'"
@@ -2771,7 +2775,34 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                 "SELECT logical_date,data_interval_start,data_interval_end FROM dag_run"
             ).fetchall()
             assert len(runs) == 1
-            return [(json.loads(data), *metadata) for data, *metadata in rows], runs
+            refs = db.execute("""SELECT r.dag_id,a.name,a.uri,a."group",json(a.extra),
+                json(r.allow_producer_teams),r.allow_global_producers
+                FROM dag_schedule_asset_reference r JOIN asset a ON a.id=r.asset_id
+                ORDER BY r.dag_id,a.name,a.uri""").fetchall()
+
+            def resolve_id(obj):
+                if "asset" in obj:
+                    asset = obj["asset"]
+                    assert db.execute(
+                        'SELECT name,uri,"group" FROM asset WHERE id=?',
+                        (asset.pop("id"),),
+                    ).fetchone() == (asset["name"], asset["uri"], asset["group"])
+                return obj
+
+            expressions = {
+                key: json.loads(expr, object_hook=resolve_id)
+                for key, expr in db.execute(
+                    "SELECT dag_id,asset_expression FROM dag WHERE asset_expression IS NOT NULL"
+                )
+                if expr != "null"
+            }
+            assert len(refs) == (0 if single else 4)
+            return (
+                [(json.loads(data), *metadata) for data, *metadata in rows],
+                runs,
+                refs,
+                expressions,
+            )
 
     expected = collect(False)
     assert collect(True) == expected

@@ -48,6 +48,47 @@ pub(crate) fn store_scan(
     Ok(())
 }
 
+fn sync_condition(
+    tx: &Transaction<'_>,
+    dag_id: &str,
+    now: &str,
+    condition: &crate::dag_schedule::Condition,
+) -> Result<serde_json::Value, crate::dag_test::Error> {
+    use crate::dag_schedule::Condition;
+    use serde_json::json;
+    match condition {
+        Condition::Asset {
+            name,
+            uri,
+            group,
+            extra,
+            access_control,
+        } => {
+            let id:i64=tx.query_row(r#"INSERT INTO asset(name,uri,"group",extra,created_at,updated_at)
+                VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(name,uri) DO UPDATE SET
+                "group"=excluded."group",extra=excluded.extra,updated_at=excluded.updated_at RETURNING id"#,
+                params![name,uri,group,extra.to_string(),now],|row|row.get(0))?;
+            tx.execute("INSERT INTO dag_schedule_asset_reference(asset_id,dag_id,allow_producer_teams,allow_global_producers,created_at,updated_at)
+                VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(asset_id,dag_id) DO UPDATE SET
+                allow_producer_teams=excluded.allow_producer_teams,allow_global_producers=excluded.allow_global_producers,updated_at=excluded.updated_at",
+                params![id,dag_id,access_control.get("producer_teams").unwrap_or(&json!([])).to_string(),access_control["allow_global"].as_bool().unwrap_or(true),now])?;
+            Ok(json!({"asset":{"name":name,"uri":uri,"group":group,"id":id}}))
+        }
+        Condition::AssetAll { objects } | Condition::AssetAny { objects } => {
+            let key = if matches!(condition, Condition::AssetAll { .. }) {
+                "all"
+            } else {
+                "any"
+            };
+            let children = objects
+                .iter()
+                .map(|child| sync_condition(tx, dag_id, now, child))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(json!({(key): children}))
+        }
+    }
+}
+
 impl Snapshot {
     fn write(
         &self,
@@ -86,7 +127,6 @@ impl Snapshot {
         next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
         next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
         params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version])?;
-        // This path accepts only definitions without assets.
         // Remove references from the previous definition, preserving historical events.
         for table in [
             "dag_schedule_asset_name_reference",
@@ -99,6 +139,13 @@ impl Snapshot {
             "dag_tag",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE dag_id=?1"), [&self.id])?;
+        }
+        if let Some(condition) = &schedule.condition {
+            let expression = sync_condition(tx, &self.id, &now, condition)?;
+            tx.execute(
+                "UPDATE dag SET asset_expression=?1 WHERE dag_id=?2",
+                params![expression.to_string(), self.id],
+            )?;
         }
         tx.execute(
             "INSERT INTO dag_tag(dag_id,name) SELECT ?1,value FROM json_each(?2,'$.dag.tags')",

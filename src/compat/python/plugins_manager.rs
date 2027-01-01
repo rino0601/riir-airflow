@@ -225,9 +225,69 @@ fn register_plugins(
     errors.update(discovered_errors.as_mapping())
 }
 
+// Standalone compat has no Core settings or shared plugin loader.
+fn installed_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, PyDict>)> {
+    let log = logger(py)?;
+    let filter = PyDict::new(py);
+    filter.set_item("group", "airflow.plugins")?;
+    let entries =
+        py.import("importlib.metadata")?
+            .call_method("entry_points", (), Some(&filter))?;
+    let discovered = PyList::empty(py);
+    let failures = PyDict::new(py);
+    for entry in entries.try_iter()? {
+        let entry = entry?;
+        let module = entry.getattr("module")?;
+        if let Some(reason) =
+            crate::compat::providers_discovery::incompatibility_reason(&entry.getattr("dist")?)?
+        {
+            failures.set_item(module, reason)?;
+            continue;
+        }
+        let load = || -> PyResult<()> {
+            let plugin = entry.call_method0("load")?;
+            if let Ok(class) = plugin.cast::<PyType>()
+                && class.is_subclass_of::<AirflowPlugin>()?
+                && !class.is(&py.get_type::<AirflowPlugin>())
+            {
+                class.call_method0("validate")?;
+                discovered.append(class.call0()?)?;
+            }
+            Ok(())
+        };
+        match load() {
+            Err(error) if error.is_instance_of::<PyException>(py) => {
+                log_error(&log, "Failed to import plugin %s", &module, &error)?;
+                failures.set_item(module, error.value(py).str()?)?;
+            }
+            result => result?,
+        }
+    }
+    let plugins = PyList::empty(py);
+    let errors = PyDict::new(py);
+    register_plugins(
+        &discovered,
+        &failures,
+        &plugins,
+        &errors,
+        &PySet::empty(py)?,
+        &log,
+    )?;
+    Ok((plugins, errors))
+}
+
 #[pyfunction]
 fn _get_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, PyDict>)> {
-    let settings = py.import("airflow.settings")?;
+    let settings = match py.import("airflow.settings") {
+        Ok(settings) => settings,
+        Err(error)
+            if error.is_instance_of::<pyo3::exceptions::PyModuleNotFoundError>(py)
+                && error.value(py).getattr("name")?.eq("airflow.settings")? =>
+        {
+            return installed_plugins(py);
+        }
+        Err(error) => return Err(error),
+    };
     let folder = settings.getattr("PLUGINS_FOLDER")?;
     if !folder.is_truthy()? {
         return Err(PyValueError::new_err("Plugins folder is not set"));

@@ -11,17 +11,14 @@ import pytest
 
 @pytest.mark.differential
 def test_plugin_timetable(tmp_path, compat_runtime, migrated_db_factory):
-    plugins = tmp_path / "plugins"
-    plugins.mkdir()
-    (plugins / "report_plugin.py").write_text("""
-from airflow.plugins_manager import AirflowPlugin
-from report_schedule import Report
-
-class ReportPlugin(AirflowPlugin):
-    name = "reports"
-    timetables = [Report]
-""")
+    dist = tmp_path / "report_schedule-1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: report-schedule\nVersion: 1.0\n")
+    (dist / "entry_points.txt").write_text(
+        "[airflow.plugins]\nreports = report_schedule:ReportPlugin\n"
+    )
     (tmp_path / "report_schedule.py").write_text("""
+from airflow.plugins_manager import AirflowPlugin
 from airflow.sdk.bases.timetable import BaseTimetable
 from airflow.timetables.base import DataInterval, Timetable
 
@@ -50,6 +47,10 @@ class Report(Timetable, BaseTimetable):
 
     def infer_manual_data_interval(self, *, run_after):
         return DataInterval(run_after.subtract(hours=self.hours), run_after)
+
+class ReportPlugin(AirflowPlugin):
+    name = "reports"
+    timetables = [Report]
 """)
     folder = tmp_path / "dags"
     folder.mkdir()
@@ -78,7 +79,6 @@ dag = DAG("report", schedule=Report(7, ("west", "east")))
             env,
             AIRFLOW_HOME=str(home),
             PYTHONPATH=str(tmp_path),
-            AIRFLOW__CORE__PLUGINS_FOLDER=str(plugins),
             AIRFLOW__CORE__DAGS_FOLDER=str(folder),
             AIRFLOW__CORE__LOAD_EXAMPLES="False",
             AIRFLOW__CORE__EXECUTOR="LocalExecutor",

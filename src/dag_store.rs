@@ -193,7 +193,13 @@ pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
             let value = input.get("value")?;
             match input["type"].as_str()? {
                 "dict-of-lists" if value["__type"] == "dict" && value["__var"].is_object() => (),
-                "list-of-dicts" if value.is_array() || value["__type"] == "xcomref" => (),
+                "list-of-dicts"
+                    if value.is_array()
+                        || value["__type"] == "xcomref"
+                        || value["__type"] == "tuple" =>
+                {
+                    ()
+                }
                 _ => return None,
             }
             let mut pending = vec![value];
@@ -202,6 +208,9 @@ pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
                     Value::Array(items) => pending.extend(items),
                     Value::Object(_) if item["__type"] == "dict" => {
                         pending.extend(item["__var"].as_object()?.values())
+                    }
+                    Value::Object(_) if item["__type"] == "tuple" => {
+                        pending.extend(item["__var"].as_array()?)
                     }
                     Value::Object(_) if item["__type"] == "xcomref" => {
                         references.push((id, item["__var"]["task_id"].as_str()?));
@@ -311,12 +320,19 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
 }
 
 // Airflow hashes the relative path, compares the bundle separately, and sorts
-// string lists and tasks independently of their order in the stored document.
+// metadata lists and tasks. Mapping input order determines map indices.
 pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error> {
     use serde_json::Value;
     fn normalize(value: &mut Value) {
         match value {
-            Value::Object(map) => map.values_mut().for_each(normalize),
+            Value::Object(map) => {
+                let mapped = map.get("_is_mapped") == Some(&Value::Bool(true));
+                for (key, child) in map {
+                    if !mapped || !matches!(key.as_str(), "expand_input" | "partial_kwargs") {
+                        normalize(child);
+                    }
+                }
+            }
             Value::Array(items) => {
                 items.iter_mut().for_each(normalize);
                 if items.iter().all(Value::is_string) {

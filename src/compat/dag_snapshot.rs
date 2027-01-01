@@ -46,12 +46,17 @@ fn mapped_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
             values.set_item(key, mapped_value(item)?)?;
         }
         ("dict", values.into_any())
-    } else if value.is_instance_of::<pyo3::types::PyList>() {
+    } else if value.is_instance_of::<pyo3::types::PyList>()
+        || value.is_instance_of::<pyo3::types::PyTuple>()
+    {
         let items = pyo3::types::PyList::empty(py);
         for item in value.try_iter()? {
             items.append(mapped_value(item?)?)?;
         }
-        return Ok(items.into_any());
+        if value.is_instance_of::<pyo3::types::PyList>() {
+            return Ok(items.into_any());
+        }
+        ("tuple", items.into_any())
     } else if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
         ("timedelta", value.call_method0("total_seconds")?)
     } else if value.is_instance(

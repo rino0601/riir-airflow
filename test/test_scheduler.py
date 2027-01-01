@@ -368,7 +368,8 @@ def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
     database = migrated_db_factory.prepare(tmp_path, env)
     dags = tmp_path / "dags"
     dags.mkdir()
-    (dags / "mapped.py").write_text("""
+    source = dags / "mapped.py"
+    source.write_text("""
 from airflow.sdk import DAG, BaseOperator
 class Work(BaseOperator):
     template_fields = ("item",)
@@ -381,28 +382,49 @@ with DAG("mapped",schedule=None) as dag:
     source = Work(task_id="source", item=[1, 2])
     mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
     mapped >> Work.partial(task_id="end").expand_kwargs([{"item":3},{"item":4}])
+    Work.partial(task_id="other").expand_kwargs((source.output,))
+    Work.partial(task_id="ordered").expand(item=["a","b"])
 """)
     command = (
         [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
         if stock
         else [python, "-m", "riir_airflow._dag_processor"]
     )
-    subprocess.run(
-        command,
-        cwd=tmp_path,
-        env=dict(env, AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__LOAD_EXAMPLES="False"),
-        check=True,
-        timeout=90,
-    )
-    with closing(sqlite3.connect(database)) as db:
-        assert not db.execute("SELECT stacktrace FROM import_error").fetchall()
-        [(raw,)] = db.execute(
-            "SELECT data FROM serialized_dag WHERE dag_id='mapped'"
-        ).fetchall()
-    payload = json.loads(raw)
-    assert payload["__version"] == 3
-    tasks = {t["__var"]["task_id"]: t["__var"] for t in payload["dag"]["tasks"]}
-    assert tasks["source"]["downstream_task_ids"] == ["consume"]
+
+    def refresh():
+        subprocess.run(
+            command,
+            cwd=tmp_path,
+            env=dict(
+                env, AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__LOAD_EXAMPLES="False"
+            ),
+            check=True,
+            timeout=90,
+        )
+        with closing(sqlite3.connect(database)) as db:
+            assert not db.execute("SELECT stacktrace FROM import_error").fetchall()
+            [(raw,)] = db.execute(
+                "SELECT data FROM serialized_dag WHERE dag_id='mapped'"
+            ).fetchall()
+        payload = json.loads(raw)
+        assert payload["__version"] == 3
+        tasks = {t["__var"]["task_id"]: t["__var"] for t in payload["dag"]["tasks"]}
+        return tasks
+
+    tasks = refresh()
+    assert set(tasks["source"]["downstream_task_ids"]) == {"consume", "other"}
+    assert tasks["other"]["expand_input"] == {
+        "type": "list-of-dicts",
+        "value": {
+            "__type": "tuple",
+            "__var": [
+                {
+                    "__type": "xcomref",
+                    "__var": {"task_id": "source", "key": "return_value"},
+                }
+            ],
+        },
+    }
     assert tasks["consume"]["downstream_task_ids"] == ["end"]
     assert tasks["consume"]["partial_kwargs"] == {
         "retries": 2,
@@ -428,3 +450,10 @@ with DAG("mapped",schedule=None) as dag:
         "type": "list-of-dicts",
         "value": [{"__type": "dict", "__var": {"item": i}} for i in (3, 4)],
     }
+    assert tasks["ordered"]["expand_input"]["value"]["__var"]["item"] == ["a", "b"]
+    if not stock:
+        source.write_text(source.read_text().replace('"a","b"', '"b","a"'))
+        assert refresh()["ordered"]["expand_input"]["value"]["__var"]["item"] == [
+            "b",
+            "a",
+        ]

@@ -123,6 +123,35 @@ def test_cli_help(standalone_runtime, tmp_path, args, features):
     assert all(feature in result.stdout for feature in features)
     assert "--native" not in result.stdout
     assert "--no-native" not in result.stdout
+    for name in ("dag-processor", "task-worker", "task-supervisor"):
+        assert name not in result.stdout
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["dag-processor", "extra"],
+        ["task-worker", "db", "1"],
+        ["task-worker", "db", "bad", "0" * 32],
+        ["task-worker", "db", "1", "bad"],
+        ["task-supervisor", "db", "bad", "3"],
+        ["task-supervisor", "db", "0" * 32, "-1"],
+        ["task-supervisor", "db", "0" * 32, "2147483648"],
+    ],
+)
+def test_child_arguments_checked_before_activation(standalone_runtime, tmp_path, args):
+    python, _, env = standalone_runtime
+    result = subprocess.run(
+        [python, "-m", "riir_airflow", *args],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 2
+    assert not result.stdout
+    assert result.stderr.startswith("error:")
 
 
 @pytest.mark.parametrize("mode", ["", "Prod", "staging"])

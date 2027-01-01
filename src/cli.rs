@@ -34,11 +34,29 @@ pub struct Config {
 }
 
 pub enum Subcommand {
+    DagProcessor,
+    TaskWorker {
+        database: String,
+        run: i64,
+        attempt: uuid::Uuid,
+    },
+    TaskSupervisor {
+        database: String,
+        generation: uuid::Uuid,
+        lease_fd: i32,
+    },
     Show,
     Scheduler,
-    Serve { port: Option<u16> },
-    SchedulerStatus { database: OsString },
-    Dags { import_errors: bool, output: String },
+    Serve {
+        port: Option<u16>,
+    },
+    SchedulerStatus {
+        database: OsString,
+    },
+    Dags {
+        import_errors: bool,
+        output: String,
+    },
 }
 
 #[derive(Debug)]
@@ -96,7 +114,42 @@ fn dag_command(name: &'static str, about: &'static str) -> Command {
 }
 
 fn command() -> Command {
+    let database = Arg::new("database")
+        .required(true)
+        .allow_hyphen_values(true)
+        .value_parser(clap::builder::NonEmptyStringValueParser::new());
     Command::new("riir-airflow")
+        .subcommand(Command::new("dag-processor").hide(true))
+        .subcommand(
+            Command::new("task-worker")
+                .hide(true)
+                .arg(database.clone())
+                .arg(
+                    Arg::new("run")
+                        .required(true)
+                        .value_parser(clap::value_parser!(i64)),
+                )
+                .arg(
+                    Arg::new("attempt")
+                        .required(true)
+                        .value_parser(clap::value_parser!(uuid::Uuid)),
+                ),
+        )
+        .subcommand(
+            Command::new("task-supervisor")
+                .hide(true)
+                .arg(database)
+                .arg(
+                    Arg::new("generation")
+                        .required(true)
+                        .value_parser(clap::value_parser!(uuid::Uuid)),
+                )
+                .arg(
+                    Arg::new("lease_fd")
+                        .required(true)
+                        .value_parser(clap::value_parser!(i32).range(0..)),
+                ),
+        )
         .about("riir-airflow CLI")
         .version(env!("CARGO_PKG_VERSION"))
         .disable_help_subcommand(true)
@@ -190,6 +243,17 @@ pub fn parse(args: Vec<OsString>, program: &str) -> Result<Config, CliExit> {
     }
 
     let command = match matches.remove_subcommand() {
+        Some((name, _)) if name == "dag-processor" => Subcommand::DagProcessor,
+        Some((name, mut args)) if name == "task-worker" => Subcommand::TaskWorker {
+            database: args.remove_one("database").unwrap(),
+            run: args.remove_one("run").unwrap(),
+            attempt: args.remove_one("attempt").unwrap(),
+        },
+        Some((name, mut args)) if name == "task-supervisor" => Subcommand::TaskSupervisor {
+            database: args.remove_one("database").unwrap(),
+            generation: args.remove_one("generation").unwrap(),
+            lease_fd: args.remove_one("lease_fd").unwrap(),
+        },
         Some((name, _)) if name == "show" => Subcommand::Show,
         Some((name, _)) if name == "scheduler" => Subcommand::Scheduler,
         Some((name, mut args)) if name == "scheduler-status" => Subcommand::SchedulerStatus {

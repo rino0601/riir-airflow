@@ -2791,7 +2791,7 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
                     'from airflow.sdk import DAG\nraise ValueError("failed")\n'
                 )
             subprocess.run(
-                [python, "-m", "riir_airflow._dag_processor"],
+                [python, "-m", "riir_airflow", "dag-processor"],
                 cwd=tmp_path,
                 env=env,
                 check=True,
@@ -2860,7 +2860,7 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
             if selected:
                 command.extend(["-B", "a"])
         else:
-            command = [python, "-m", "riir_airflow._dag_processor"]
+            command = [python, "-m", "riir_airflow", "dag-processor"]
             if selected:
                 settings["AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"] = json.dumps(
                     bundles[:1]
@@ -2932,7 +2932,7 @@ def test_processor_unreadable_archive(tmp_path, compat_runtime):
                         f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n',
                     )
         subprocess.run(
-            [python, "-m", "riir_airflow._dag_processor"],
+            [python, "-m", "riir_airflow", "dag-processor"],
             cwd=tmp_path,
             env=env,
             check=True,
@@ -2972,7 +2972,7 @@ def test_external_bundle_refresh(tmp_path, compat_runtime, migrated_db_factory, 
     command = (
         [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
         if stock
-        else [python, "-m", "riir_airflow._dag_processor"]
+        else [python, "-m", "riir_airflow", "dag-processor"]
     )
     with closing(sqlite3.connect(database)) as db:
         history = None

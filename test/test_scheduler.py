@@ -399,7 +399,7 @@ with DAG("mapped",schedule=None) as dag:
     command = (
         [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
         if stock
-        else [python, "-m", "riir_airflow._dag_processor"]
+        else [python, "-m", "riir_airflow", "dag-processor"]
     )
 
     def refresh():

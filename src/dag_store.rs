@@ -58,10 +58,15 @@ fn store_asset(
     group: &str,
     extra: &serde_json::Value,
 ) -> rusqlite::Result<i64> {
-    tx.query_row(r#"INSERT INTO asset(name,uri,"group",extra,created_at,updated_at)
+    let id = tx.query_row(r#"INSERT INTO asset(name,uri,"group",extra,created_at,updated_at)
                 VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(name,uri) DO UPDATE SET
                 "group"=excluded."group",extra=excluded.extra,updated_at=excluded.updated_at RETURNING id"#,
-                params![name,uri,group,extra.to_string(),now],|row|row.get(0))
+                params![name,uri,group,extra.to_string(),now],|row|row.get(0))?;
+    tx.execute(
+        "INSERT INTO asset_active(name,uri) VALUES(?,?) ON CONFLICT DO NOTHING",
+        [name, uri],
+    )?;
+    Ok(id)
 }
 
 fn sync_task_assets(

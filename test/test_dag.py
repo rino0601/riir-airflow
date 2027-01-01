@@ -53,7 +53,7 @@ def test_manual_run_options(tmp_path, migrated_db_factory, mode, filename):
         with closing(sqlite3.connect(database)) as db:
             assert (
                 db.execute("""SELECT r.dag_id,r.task_id,a.name FROM task_outlet_asset_reference r
-                JOIN asset a ON a.id=r.asset_id ORDER BY r.dag_id,a.name""").fetchall()
+                JOIN asset a ON a.id=r.asset_id JOIN asset_active USING(name,uri) ORDER BY r.dag_id,a.name""").fetchall()
                 == [
                     ("produce", "generate", "report"),
                     ("publish", "publish", "archive"),

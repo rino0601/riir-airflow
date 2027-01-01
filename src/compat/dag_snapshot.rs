@@ -106,6 +106,28 @@ fn params<'py>(owner: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
     Ok(result)
 }
 
+fn hook_source<'py>(hook: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = hook.py();
+    let inspect = py.import("inspect")?;
+    let function = if hook.is_instance(&py.import("functools")?.getattr("partial")?)? {
+        hook.getattr("func")?
+    } else {
+        hook.clone()
+    };
+    for target in [function.clone(), function.getattr("__call__")?] {
+        match inspect.call_method1("getsource", (target,)) {
+            Ok(source) => return Ok(source),
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => (),
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(pyo3::types::PyString::new(
+        py,
+        &format!("No source code available for {}", function.get_type()),
+    )
+    .into_any())
+}
+
 fn expansion(input: Obj<'_>) -> PyResult<Bound<'_, PyDict>> {
     let data = PyDict::new(input.py());
     data.set_item("type", input.getattr("EXPAND_INPUT_TYPE")?)?;
@@ -149,6 +171,9 @@ fn operator<'py>(
         let value = task.getattr(&name)?;
         if !value.is_none() {
             let value = match name.as_str() {
+                "_pre_execute_hook" | "_post_execute_hook" if value.is_callable() => {
+                    hook_source(&value)?
+                }
                 "resources" => value.call_method0("to_dict")?,
                 "start_date" | "end_date" => value.call_method0("timestamp")?,
                 "retry_delay" | "max_retry_delay" => value.call_method0("total_seconds")?,

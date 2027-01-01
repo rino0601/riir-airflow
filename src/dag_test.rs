@@ -574,6 +574,22 @@ pub(crate) fn run_tasks<R: Runtime>(
                             continue;
                         }
                     }
+                    // Once a group parent has expanded, apply its skip decisions
+                    // to matching indices, never to the entire child placeholder.
+                    if slot.index < 0
+                        && task.group.is_some()
+                        && slots.iter().any(|parent| {
+                            parent.index >= 0
+                                && task.parents.contains(&parent.task)
+                                && graph
+                                    .get(&parent.task)
+                                    .is_some_and(|source| source.group == task.group)
+                        })
+                    {
+                        expand(&tx, run, runtime.expand_input(&slot.task)?, slot)?;
+                        changed = true;
+                        continue;
+                    }
                     if let Some(state) = slot.next(&graph, &slots)? {
                         if state == "queued" && task.mapped && slot.index < 0 {
                             expand(&tx, run, runtime.expand_input(&slot.task)?, slot)?;

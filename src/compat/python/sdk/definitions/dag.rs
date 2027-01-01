@@ -1470,6 +1470,55 @@ fn mapping_input(value: &Obj<'_>) -> PyResult<Input> {
     Ok(Input::Literal(value.len()?))
 }
 
+#[pyfunction]
+#[pyo3(signature=(database,run,state=None))]
+fn task_instances<'p>(
+    py: Python<'p>,
+    database: &str,
+    run: i64,
+    state: Option<Obj<'p>>,
+) -> PyResult<Bound<'p, PyList>> {
+    let rows = py
+        .import("json")?
+        .call_method1("loads", (dag_test::inline_tasks(database, run)?,))?;
+    let namespace = attr(py, "types", "SimpleNamespace")?;
+    let result = PyList::empty(py);
+    for row in rows.try_iter()? {
+        let row = row?;
+        if let Some(filter) = &state {
+            let current = row.get_item("state")?;
+            if !(if filter.is_instance_of::<PyString>() {
+                filter.eq(&current)?
+            } else {
+                filter.contains(&current)?
+            }) {
+                continue;
+            }
+        }
+        result.append(namespace.call((), Some(row.cast::<PyDict>()?))?)?;
+    }
+    Ok(result)
+}
+
+fn callbacks(callbacks: Obj<'_>, context: &Bound<'_, PyDict>) -> PyResult<()> {
+    if callbacks.is_none() {
+        return Ok(());
+    }
+    let call = |callback: Obj<'_>| {
+        if let Err(err) = callback.call1((context,)) {
+            err.print(callback.py());
+        }
+    };
+    if callbacks.is_callable() {
+        call(callbacks);
+    } else {
+        for callback in callbacks.try_iter()? {
+            call(callback?);
+        }
+    }
+    Ok(())
+}
+
 fn run_view(py: Python<'_>, database: &str, run: i64) -> PyResult<Py<PyAny>> {
     let fields = py
         .import("json")?
@@ -1487,6 +1536,14 @@ fn run_view(py: Python<'_>, database: &str, run: i64) -> PyResult<Py<PyAny>> {
         let value = fields.as_any().get_item(name)?;
         fields.set_item(name, datetime(py, value.extract()?)?)?;
     }
+    fields.set_item(
+        "get_task_instances",
+        attr(py, "functools", "partial")?.call1((
+            wrap_pyfunction!(task_instances, py)?,
+            database,
+            run,
+        ))?,
+    )?;
     Ok(attr(py, "types", "SimpleNamespace")?
         .call((), Some(&fields))?
         .unbind())
@@ -1581,6 +1638,7 @@ impl InlineTaskInstance {
 }
 
 fn execute_inline(
+    can_retry: bool,
     database: &str,
     dag: &Obj<'_>,
     run: &Obj<'_>,
@@ -1682,6 +1740,7 @@ fn execute_inline(
         )?;
         task.call_method1("render_template_fields", (&context,))?;
         task.call_method1("pre_execute", (&context,))?;
+        callbacks(task.getattr("on_execute_callback")?, &context)?;
         let value = task.call_method("execute", (), Some(&kwargs))?;
         task.call_method1("post_execute", (&context, &value))?;
         if value.is_none() || !task.getattr("do_xcom_push")?.is_truthy()? {
@@ -1697,7 +1756,7 @@ fn execute_inline(
         Ok(InlineOutcome::Success(outputs))
     })();
     scope.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-    match result {
+    let outcome = match result {
         Err(e)
             if e.is_instance(
                 py,
@@ -1731,11 +1790,31 @@ fn execute_inline(
             Ok(InlineOutcome::Skipped)
         }
         Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => {
+            context.set_item("exception", e.value(py))?;
+            let retry = !e.is_instance(
+                py,
+                &attr(py, "airflow.sdk.exceptions", "AirflowFailException")?,
+            ) && can_retry;
             e.print(py);
-            Ok(InlineOutcome::Failed)
+            Ok(if retry {
+                InlineOutcome::Retry
+            } else {
+                InlineOutcome::Failed
+            })
         }
         other => other,
-    }
+    }?;
+    let (state, callback) = match &outcome {
+        InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_) => {
+            ("success", "on_success_callback")
+        }
+        InlineOutcome::Failed => ("failed", "on_failure_callback"),
+        InlineOutcome::Retry => ("up_for_retry", "on_retry_callback"),
+        InlineOutcome::Skipped => ("skipped", "on_skipped_callback"),
+    };
+    ti.setattr("state", state)?;
+    callbacks(task.getattr(callback)?, &context)?;
+    Ok(outcome)
 }
 
 #[pyfunction]
@@ -1755,8 +1834,8 @@ pub(crate) fn _execute_local_task(
     let target: String = fields.as_any().get_item("dag_id")?.extract()?;
     let dag = crate::compat::local_dags::worker_dag(py, bundle, &path, &target)?;
     let view = run_view(py, database, run)?;
-    dag_test::run_inline(database, id, || {
-        execute_inline(database, &dag, view.bind(py), &fields)
+    dag_test::run_inline(database, id, |can_retry| {
+        execute_inline(can_retry, database, &dag, view.bind(py), &fields)
     })
 }
 
@@ -1848,8 +1927,8 @@ impl Runtime for TestRuntime<'_, '_> {
                 return Ok(py.detach(|| dag_test::run_worker(database, run, &id, &python))?);
             }
             let run = run_view(py, self.database, self.run)?;
-            return dag_test::run_inline(self.database, &id, || {
-                execute_inline(self.database, self.dag, run.bind(py), &fields)
+            return dag_test::run_inline(self.database, &id, |can_retry| {
+                execute_inline(can_retry, self.database, self.dag, run.bind(py), &fields)
             });
         }
         self.queue.call1((self.executor, payload, path, bundle))?;
@@ -1947,7 +2026,22 @@ pub(crate) fn _run_test_tasks(
         },
     )?;
     if queue.is_none() {
-        return run_view(dag.py(), database, run);
+        let py = dag.py();
+        let view = run_view(py, database, run)?;
+        let success = view.bind(py).getattr("state")?.eq("success")?;
+        let callback = dag.getattr(if success {
+            "on_success_callback"
+        } else {
+            "on_failure_callback"
+        })?;
+        if callback.is_truthy()? {
+            let context = PyDict::new(py);
+            context.set_item("dag", dag)?;
+            context.set_item("run_id", view.bind(py).getattr("run_id")?)?;
+            context.set_item("reason", if success { "success" } else { "task_failure" })?;
+            callbacks(callback, &context)?;
+        }
+        return Ok(view);
     }
     Ok(dag.py().None())
 }

@@ -252,19 +252,23 @@ fn expand(db: &Connection, run: i64, input: Input, slot: &Slot) -> Result<(), Er
         "UPDATE task_instance SET region_index=0 WHERE id=?",
         [&slot.id],
     )?;
-    let mut insert = db.prepare(
+    for index in 1..count {
+        copy_instance(db, &slot.id, index as i64, false)?;
+    }
+    Ok(())
+}
+
+fn copy_instance(db: &Connection, id: &str, index: i64, retry: bool) -> Result<(), Error> {
+    db.execute(
         "INSERT INTO task_instance
  (id,region_index,task_id,dag_id,run_id,region_id,try_number,max_tries,working_set,
      hostname,unixname,pool,pool_slots,queue,priority_weight,operator,custom_operator_name,
-     is_stub,executor,executor_config,updated_at,context_carrier,task_display_name,dag_version_id)
- SELECT ?,?,task_id,dag_id,run_id,region_id,try_number,max_tries,working_set,
+     is_stub,executor,executor_config,updated_at,context_carrier,task_display_name,dag_version_id,state)
+ SELECT ?1,?2,task_id,dag_id,run_id,region_id,try_number+?3,max_tries,1,
      hostname,unixname,pool,pool_slots,queue,priority_weight,operator,custom_operator_name,
-     is_stub,executor,executor_config,CURRENT_TIMESTAMP,context_carrier,task_display_name,dag_version_id
- FROM task_instance WHERE id=?")?;
-    for index in 1..count {
-        let id = uuid::Uuid::now_v7().simple().to_string();
-        insert.execute(params![id, index, slot.id])?;
-    }
+     is_stub,executor,executor_config,CURRENT_TIMESTAMP,context_carrier,task_display_name,dag_version_id,
+     CASE WHEN ?3 THEN 'up_for_retry' END
+ FROM task_instance WHERE id=?4", params![uuid::Uuid::now_v7().simple().to_string(),index,retry,id])?;
     Ok(())
 }
 
@@ -705,7 +709,19 @@ pub(crate) enum InlineOutcome {
     Success(Vec<(String, String)>),
     SkipDownstream(Vec<(String, Option<i64>)>),
     Failed,
+    Retry,
     Skipped,
+}
+
+pub(crate) fn inline_tasks(database: &str, run: i64) -> Result<String, Error> {
+    Ok(open_database(database)?.query_row(
+        "SELECT json_group_array(json_object('id',t.id,'task_id',t.task_id,'dag_id',t.dag_id,
+          'run_id',t.run_id,'try_number',t.try_number,'max_tries',t.max_tries,'state',t.state,
+          'map_index',t.region_index)) FROM task_instance t JOIN dag_run r USING(dag_id,run_id)
+          WHERE r.id=? AND t.working_set",
+        [run],
+        |r| r.get(0),
+    )?)
 }
 
 pub(crate) fn inline_run(database: &str, run: i64) -> Result<String, Error> {
@@ -725,7 +741,7 @@ pub(crate) fn inline_run(database: &str, run: i64) -> Result<String, Error> {
 pub(crate) fn run_inline<E: From<Error>>(
     database: &str,
     id: &str,
-    execute: impl FnOnce() -> Result<InlineOutcome, E>,
+    execute: impl FnOnce(bool) -> Result<InlineOutcome, E>,
 ) -> Result<(), E> {
     let mut db = open_database(database)?;
     if db.execute("UPDATE task_instance SET state='running',start_date=strftime('%Y-%m-%d %H:%M:%f','now'),
@@ -737,7 +753,14 @@ pub(crate) fn run_inline<E: From<Error>>(
         return Err(Error::Invalid("inactive inline task").into());
     }
     // User code must run outside the SQLite write transaction.
-    let outcome = execute();
+    let can_retry = db
+        .query_row(
+            "SELECT try_number<=max_tries FROM task_instance WHERE id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(Error::Sql)?;
+    let outcome = execute(can_retry);
     let state = match &outcome {
         Ok(InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_)) => "success",
         Ok(InlineOutcome::Skipped) => "skipped",
@@ -750,6 +773,17 @@ pub(crate) fn run_inline<E: From<Error>>(
         duration=max(0,unixepoch('now','subsec')-unixepoch(start_date,'subsec')),updated_at=CURRENT_TIMESTAMP
         WHERE id=? AND working_set AND state='running'",params![state,id]).map_err(Error::Sql)? != 1 {
         return Err(Error::Invalid("inline attempt no longer running").into());
+    }
+    if let Ok(InlineOutcome::Retry) = &outcome {
+        let index = tx
+            .query_row(
+                "UPDATE task_instance SET working_set=NULL,archived_reason='retry'
+             WHERE id=? RETURNING region_index",
+                [id],
+                |r| r.get(0),
+            )
+            .map_err(Error::Sql)?;
+        copy_instance(&tx, id, index, true)?;
     }
     if let Ok(InlineOutcome::SkipDownstream(tasks)) = &outcome {
         for (task, index) in tasks {

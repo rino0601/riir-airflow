@@ -43,7 +43,7 @@ impl TaskDecoratorCollection {
         args: &Bound<'py, PyTuple>,
         kwargs: Option<&Bound<'py, PyDict>>,
     ) -> PyResult<Bound<'py, PyAny>> {
-        Self::__getattr__(slf, "python")?.call(args, kwargs)
+        slf.getattr("python")?.call(args, kwargs)
     }
 }
 
@@ -86,6 +86,11 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         py.import(task_group::MODULE_PATH)?.getattr("task_group")?,
     )?;
     let class = py.get_type::<TaskDecoratorCollection>();
+    class.setattr(
+        "python",
+        py.import("builtins")?
+            .call_method1("staticmethod", (base.getattr("python_task")?,))?,
+    )?;
     for name in ["run_if", "skip_if"] {
         let function = condition.getattr(name)?;
         m.add(name, &function)?;

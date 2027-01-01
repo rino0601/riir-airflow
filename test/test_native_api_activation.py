@@ -1431,35 +1431,6 @@ print(json.dumps({
     assert all(report.values()), report
 
 
-def _install_task_provider(tmp_path):
-    providers = tmp_path / "airflow" / "providers"
-    providers.mkdir(parents=True)
-    dist = tmp_path / "example-1.dist-info"
-    dist.mkdir()
-    (dist / "METADATA").write_text("Name: example\nVersion: 1\n")
-    (dist / "entry_points.txt").write_text(
-        "[apache_airflow_provider]\ninfo = airflow.providers.example:info\n"
-    )
-    (providers / "example.py").write_text("""
-def info():
-    return {
-        "name": "example", "package-name": "example", "description": "TaskFlow",
-        "task-decorators": [{"name": "python", "class-name": __name__ + ".python_task"}],
-    }
-
-def python_task(fn):
-    from airflow.sdk.bases.decorator import DecoratedOperator, task_decorator_factory
-    class ExampleOperator(DecoratedOperator):
-        def execute(self, context):
-            from airflow.sdk import get_current_context
-            assert get_current_context() is context
-            assert context["ti"].task is self
-            return self.python_callable(*self.op_args, **self.op_kwargs)
-
-    return task_decorator_factory(fn, decorated_operator_class=ExampleOperator)
-""")
-
-
 def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
     import sqlite3
     from contextlib import closing
@@ -1473,7 +1444,6 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         DAG_TEST_NATIVE="True",
     )
     database = migrated_db_factory.prepare(tmp_path, env)
-    _install_task_provider(tmp_path)
     source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
     folder = tmp_path / "dags"
     folder.mkdir()
@@ -1734,7 +1704,6 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-@pytest.mark.parametrize("provider", [False, True])
 @pytest.mark.parametrize(
     "first_import",
     [
@@ -1746,7 +1715,7 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         "airflow.sdk.definitions.decorators",
     ],
 )
-def test_standalone_airflow_packages(tmp_path, provider, first_import):
+def test_standalone_airflow_packages(tmp_path, first_import):
     import importlib.util
     from pathlib import Path
 
@@ -1768,10 +1737,8 @@ def test_standalone_airflow_packages(tmp_path, provider, first_import):
     (tmp_path / "airflow.cfg").write_text(
         "[core]\nparallelism = 17\n[blue=core]\nparallelism = 19\n"
     )
-    if provider:
-        _install_task_provider(tmp_path)
-        probe = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
-        (tmp_path / probe.name).write_bytes(probe.read_bytes())
+    probe = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
+    (tmp_path / probe.name).write_bytes(probe.read_bytes())
     subprocess.run(
         [
             sys.executable,
@@ -1788,7 +1755,7 @@ sys.path.insert(0, sys.argv[1])
 from riir_airflow import _bootstrap
 _bootstrap.activate()
 from importlib import import_module
-first = import_module(sys.argv[3])
+first = import_module(sys.argv[2])
 from airflow.sdk import importers
 from airflow.sdk.importers import python_importer
 importer_type = importers.PythonDagImporter
@@ -2047,16 +2014,16 @@ else:
 from airflow.sdk import conf
 from airflow.sdk import configuration as sdk
 assert sdk.conf is conf
-assert first is import_module(sys.argv[3])
-if sys.argv[3] == "airflow.sdk.configuration":
+assert first is import_module(sys.argv[2])
+if sys.argv[2] == "airflow.sdk.configuration":
     assert first.conf is conf
-elif sys.argv[3] == "airflow.sdk.definitions.xcom_arg":
+elif sys.argv[2] == "airflow.sdk.definitions.xcom_arg":
     assert first.XComArg is XComArg
-elif sys.argv[3] == "airflow.sdk.bases.operator":
+elif sys.argv[2] == "airflow.sdk.bases.operator":
     assert first.BaseOperator is BaseOperator
-elif sys.argv[3] == "airflow.sdk.definitions.mappedoperator":
+elif sys.argv[2] == "airflow.sdk.definitions.mappedoperator":
     assert first.MappedOperator is MappedOperator
-elif sys.argv[3] == "airflow.sdk.definitions.decorators":
+elif sys.argv[2] == "airflow.sdk.definitions.decorators":
     from airflow.sdk.definitions.context import get_current_context
     assert airflow.sdk.get_current_context is get_current_context
     for name in ("task", "task_group", "result", "setup", "teardown"):
@@ -2085,53 +2052,35 @@ except sdk.AirflowConfigException:
 else:
     raise AssertionError("missing option accepted")
 assert TaskInstanceState.SUCCESS == "success"
-if sys.argv[2] == "True":
-    from airflow.providers.example import python_task
-    assert airflow.sdk.task.python is python_task
-    from airflow.sdk import setup, teardown
-    with DAG("lifecycle", schedule=None) as lifecycle:
-        @setup
-        def prepare():
-            return 42
+from airflow.sdk import setup, teardown
+with DAG("lifecycle", schedule=None) as lifecycle:
+    @setup
+    def prepare():
+        return 42
 
-        @teardown(on_failure_fail_dagrun=True)
-        def cleanup(value):
-            pass
-
-        cleanup(prepare())
-    assert lifecycle.get_task("prepare").is_setup
-    end = lifecycle.get_task("cleanup")
-    assert end.is_teardown and end.on_failure_fail_dagrun
-    assert end.trigger_rule == "all_done_setup_success"
-    assert end.upstream_task_ids == {"prepare"}
-    os.environ["DAG_TEST_NATIVE"] = "True"
-    os.environ["AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"] = "0"
-    probe = importers.FilesystemDagDefinition(bundle.path / "bundle_test_probe.py")
-    parsed = importer.import_definition(probe, bundle)
-    assert parsed.success, parsed.errors
-    dags = {d.dag_id: d for d in parsed.dags}
-    assert set(dags) == {"bundle_target", "bundle_sibling"}
-    target = dags["bundle_target"]
-    target.validate()
-    assert set(target.task_ids) == {"run"}
-    assert target.get_task("run").python_callable() == 42
-else:
-    try:
-        airflow.sdk.task.python
-    except AttributeError:
+    @teardown(on_failure_fail_dagrun=True)
+    def cleanup(value):
         pass
-    else:
-        raise AssertionError("unexpected Python task provider")
-    for decorate in (airflow.sdk.setup, airflow.sdk.teardown):
-        try:
-            decorate(lambda: None)
-        except ModuleNotFoundError:
-            pass
-        else:
-            raise AssertionError("missing Python task provider accepted")
+
+    cleanup(prepare())
+assert lifecycle.get_task("prepare").is_setup
+end = lifecycle.get_task("cleanup")
+assert end.is_teardown and end.on_failure_fail_dagrun
+assert end.trigger_rule == "all_done_setup_success"
+assert end.upstream_task_ids == {"prepare"}
+os.environ["DAG_TEST_NATIVE"] = "True"
+os.environ["AIRFLOW__CORE__DAGBAG_IMPORT_TIMEOUT"] = "0"
+probe = importers.FilesystemDagDefinition(bundle.path / "bundle_test_probe.py")
+parsed = importer.import_definition(probe, bundle)
+assert parsed.success, parsed.errors
+dags = {d.dag_id: d for d in parsed.dags}
+assert set(dags) == {"bundle_target", "bundle_sibling"}
+target = dags["bundle_target"]
+target.validate()
+assert set(target.task_ids) == {"run"}
+assert target.get_task("run").python_callable() == 42
 """,
             str(tmp_path),
-            str(provider),
             first_import,
         ],
         check=True,
@@ -2157,7 +2106,6 @@ def test_local_executor_worker(tmp_path, compat_runtime, migrated_db_factory):
         DAG_TEST_NATIVE="True",
     )
     database = migrated_db_factory.prepare(tmp_path, env)
-    _install_task_provider(tmp_path)
     source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
     folder = tmp_path / "dags"
     folder.mkdir()
@@ -2309,9 +2257,7 @@ def test_sdk_secret_task(tmp_path, compat_runtime, migrated_db_factory, mode):
     key = Fernet.generate_key()
 
     python, _, env = compat_runtime
-    if mode == "wheel":
-        _install_task_provider(tmp_path)
-    else:
+    if mode != "wheel":
         python = sys.executable
         env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
     folder = tmp_path / "dags"
@@ -2453,7 +2399,6 @@ def test_local_test_initializes_sqlite(
             AIRFLOW__LOGGING__LOG_FILENAME_TEMPLATE="custom.log",
         )
     reference = migrated_db_factory.template_for(env)
-    _install_task_provider(tmp_path)
     source = Path(__file__).parent / "probes/dags/bundle_test_probe.py"
     probe = tmp_path / source.name
     probe.write_bytes(source.read_bytes())
@@ -2537,7 +2482,6 @@ def test_configured_local_bundles(tmp_path, compat_runtime, migrated_db_factory,
 
     if mode == "compat":
         python, _, env = compat_runtime
-        _install_task_provider(tmp_path)
     else:
         python = sys.executable
         env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
@@ -3059,7 +3003,6 @@ def test_external_bundle_worker(tmp_path, compat_runtime):
     from pathlib import Path
 
     python, _, env = compat_runtime
-    _install_task_provider(tmp_path)
     probes = Path(__file__).parent / "probes"
     probe = tmp_path / "manual.py"
     probe.write_text(

@@ -300,6 +300,7 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         unwrap_callable,
         is_async_callable,
         determine_kwargs,
+        python_task,
         task_decorator_factory,
         is_decorated_task
     );
@@ -360,6 +361,39 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "DecoratedOperator",
         class("DecoratedOperator", sym(py, OP, "BaseOperator")?, ns)?,
+    )?;
+    // DecoratedOperator delegates to the next execute method in the MRO.
+    let ns = namespace(py)?;
+    ns.set_item("execute", wrap_pyfunction!(python_execute, m)?)?;
+    let constructor =
+        sym(py, "functools", "partial")?.call1((wrap_pyfunction!(python_init, m)?,))?;
+    constructor.setattr("__globals__", m.dict())?;
+    constructor.setattr("__name__", "__init__")?;
+    ns.set_item("__init__", constructor)?;
+    let runner = class("_PythonCallable", sym(py, OP, "BaseOperator")?, ns)?;
+    m.add("_PythonCallable", &runner)?;
+    let ns = namespace(py)?;
+    ns.set_item("custom_operator_name", "@task")?;
+    ns.set_item(
+        "template_fields",
+        ("templates_dict", "op_args", "op_kwargs"),
+    )?;
+    ns.set_item(
+        "template_fields_renderers",
+        [
+            ("templates_dict", "json"),
+            ("op_args", "py"),
+            ("op_kwargs", "py"),
+        ]
+        .into_py_dict(py)?,
+    )?;
+    m.add(
+        "PythonTaskOperator",
+        sym(py, "builtins", "type")?.call1((
+            "PythonTaskOperator",
+            (m.getattr("DecoratedOperator")?, runner),
+            ns,
+        ))?,
     )?;
     let ns = namespace(py)?;
     for k in [
@@ -1107,6 +1141,56 @@ fn defaults<'p>(
 #[pyfunction]
 fn asynchronous(s: Obj<'_>) -> PyResult<bool> {
     is_async_callable(s.getattr("python_callable")?)
+}
+
+#[pyfunction(signature=(python_callable=None,multiple_outputs=None,**kwargs))]
+fn python_task<'p>(
+    py: Python<'p>,
+    python_callable: Option<Obj<'p>>,
+    multiple_outputs: Option<Obj<'p>>,
+    kwargs: Option<Dict<'p>>,
+) -> PyResult<Obj<'p>> {
+    task_decorator_factory(
+        python_callable,
+        multiple_outputs,
+        local(py, "PythonTaskOperator")?,
+        kwargs,
+    )
+}
+
+#[pyfunction(text_signature="(self, *, templates_dict=None, templates_exts=None, show_return_value_in_logs=True, **kwargs)",signature=(s,*,templates_dict=None,templates_exts=None,show_return_value_in_logs=true,**kwargs))]
+fn python_init(
+    s: Obj<'_>,
+    templates_dict: Option<Obj<'_>>,
+    templates_exts: Option<Obj<'_>>,
+    show_return_value_in_logs: bool,
+    kwargs: Option<Dict<'_>>,
+) -> PyResult<()> {
+    parent(&s, "_PythonCallable")?.call_method("__init__", (), kwargs.as_ref())?;
+    s.setattr("templates_dict", templates_dict)?;
+    if let Some(exts) = templates_exts {
+        s.setattr("template_ext", exts)?;
+    }
+    s.setattr("show_return_value_in_logs", show_return_value_in_logs)
+}
+
+#[pyfunction]
+fn python_execute<'p>(s: Obj<'p>, context: Obj<'p>) -> PyResult<Obj<'p>> {
+    context.call_method1("update", (s.getattr("op_kwargs")?,))?;
+    context.set_item("templates_dict", s.getattr("templates_dict")?)?;
+    let kwargs = s.call_method1("determine_kwargs", (context,))?;
+    let kwargs = s
+        .py()
+        .get_type::<PyDict>()
+        .call1((kwargs,))?
+        .cast_into::<PyDict>()?;
+    s.setattr("op_kwargs", &kwargs)?;
+    let args = s
+        .py()
+        .get_type::<PyTuple>()
+        .call1((s.getattr("op_args")?,))?
+        .cast_into::<PyTuple>()?;
+    s.getattr("python_callable")?.call(args, Some(&kwargs))
 }
 
 #[pyfunction]

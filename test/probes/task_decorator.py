@@ -15,7 +15,6 @@ import airflow.decorators as legacy
 import airflow.decorators.base as legacy_base
 from airflow.providers.common.compat import sdk
 from airflow.providers.standard.decorators.bash import bash_task
-from airflow.providers.standard.decorators.python import python_task
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import (
@@ -198,7 +197,7 @@ assert decorators.result is result
 assert task.run_if is TaskDecoratorCollection.run_if is run_if
 assert task.skip_if is TaskDecoratorCollection.skip_if is skip_if
 
-assert task.python is python_task
+assert callable(task.python)
 assert TaskDecoratorCollection().bash is bash_task
 with pytest.raises(AttributeError):
     _ = task.__missing__
@@ -316,7 +315,6 @@ with DAG("decorator_probe", schedule=None):
     ).expand(op_args=[[2], [3]])
     op = add(1, y=2).operator
     assert isinstance(op, decorator.DecoratedOperator)
-    assert isinstance(op, PythonOperator)
     assert op.multiple_outputs and op.doc_md == "Add two values."
     assert op.task_id == "add"
     assert add(2, 3).operator.task_id == "add__1"

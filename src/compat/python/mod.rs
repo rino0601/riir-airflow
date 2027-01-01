@@ -1,5 +1,6 @@
 pub(crate) mod api_fastapi;
 pub(crate) mod configuration;
+pub(crate) mod dag_processing;
 pub(crate) mod exceptions;
 pub(crate) mod executors;
 pub(crate) mod hooks;

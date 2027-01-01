@@ -3,36 +3,51 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+pub(crate) fn lock_bundle(path: &Path) -> std::io::Result<std::fs::File> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = std::fs::File::create(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct LocalBundle {
+pub(crate) struct BundleConfig {
     pub name: String,
-    classpath: String,
-    kwargs: LocalOptions,
+    pub classpath: String,
+    pub kwargs: serde_json::Map<String, serde_json::Value>,
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LocalOptions {
-    path: Option<std::path::PathBuf>,
-}
+impl BundleConfig {
+    pub fn local(&self) -> bool {
+        self.classpath == "airflow.dag_processing.bundles.local.LocalDagBundle"
+    }
 
-impl LocalBundle {
-    pub fn root(&self, default: &Path) -> std::path::PathBuf {
-        self.kwargs.path.as_deref().unwrap_or(default).to_owned()
+    pub fn root(&self, default: &Path) -> PathBuf {
+        self.kwargs
+            .get("path")
+            .and_then(|p| p.as_str())
+            .map_or_else(|| default.to_owned(), PathBuf::from)
     }
 }
 
-// Only reconcile a complete, ordered configuration of unversioned local bundles.
-// Leave extension options, team ownership and importer overrides to their manager.
-pub(crate) fn local_bundles(config: &str) -> Option<Vec<LocalBundle>> {
-    let bundles: Vec<LocalBundle> = serde_json::from_str(config).ok()?;
+// Only the processor owns the lifecycle of external bundles. A targeted
+// DAG.test or scheduler lookup must never reconcile a partial configuration.
+pub(crate) fn configured_bundles(config: &str, processor: bool) -> Option<Vec<BundleConfig>> {
+    let bundles: Vec<BundleConfig> = serde_json::from_str(config).ok()?;
     let mut names = BTreeSet::new();
     for bundle in &bundles {
-        if bundle.classpath != "airflow.dag_processing.bundles.local.LocalDagBundle"
-            || bundle.name.is_empty()
+        if bundle.name.is_empty()
             || bundle.name == "example_dags"
             || !names.insert(&bundle.name)
+            || (!processor && !bundle.local())
+            || (bundle.local()
+                && bundle
+                    .kwargs
+                    .iter()
+                    .any(|(key, value)| key != "path" || !(value.is_null() || value.is_string())))
         {
             return None;
         }
@@ -95,7 +110,14 @@ impl FileParse {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct BundleVersion {
+    pub version: Option<String>,
+    pub data: Option<String>,
+}
+
 pub(crate) struct BundleRefresh {
+    pub(crate) version: BundleVersion,
     pub(crate) name: String,
     pub(crate) started: chrono::DateTime<chrono::Utc>,
     pub(crate) inventory: Inventory,

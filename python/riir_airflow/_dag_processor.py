@@ -1,4 +1,4 @@
-"""Internal worker for one refresh of configured local DAG bundles."""
+"""Internal worker for one refresh of configured DAG bundles."""
 
 from riir_airflow import _bootstrap, _lowlevel
 

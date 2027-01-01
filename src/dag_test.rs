@@ -341,12 +341,12 @@ fn connect(database: &str, flags: OpenFlags) -> Result<Connection, Error> {
     Ok(db)
 }
 
-pub(crate) fn sync_local_bundles(
+pub(crate) fn sync_bundles(
     database: &str,
     defaults: &crate::sqlite::Defaults,
-    mut bundles: Vec<crate::local_dags::LocalBundle>,
+    mut bundles: Vec<crate::local_dags::BundleConfig>,
     target: Option<&str>,
-) -> Result<Vec<crate::local_dags::LocalBundle>, Error> {
+) -> Result<Vec<crate::local_dags::BundleConfig>, Error> {
     let mut db = connect(
         database,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -414,15 +414,16 @@ pub(crate) fn store_local_scan(
             deactivate.execute([id])?;
         }
         tx.execute(
-            "UPDATE dag_bundle SET last_refreshed=? WHERE name=?",
+            "UPDATE dag_bundle SET last_refreshed=?,version=coalesce(?,version) WHERE name=?",
             params![
                 scan.started.format("%Y-%m-%d %H:%M:%S%.6f").to_string(),
+                scan.version.version,
                 scan.name
             ],
         )?;
     }
     // Fresh snapshots reactivate their own IDs, including moves between files.
-    crate::dag_store::store_scan(&tx, snapshots, &scan.files)?;
+    crate::dag_store::store_scan(&tx, snapshots, scan)?;
     tx.commit()?;
     Ok(())
 }

@@ -15,6 +15,9 @@ api_fastapi/auth/managers/models/resource_details.py
 api_fastapi/common/__init__.py
 api_fastapi/common/types.py
 configuration.py
+dag_processing/__init__.py
+dag_processing/bundles/__init__.py
+dag_processing/bundles/base.py
 exceptions.py
 executors/__init__.py
 executors/base_executor.py

@@ -782,10 +782,11 @@ impl ManualRun {
         )?;
         let mut insert=tx.prepare("INSERT INTO task_instance(id,dag_id,run_id,dag_version_id,task_id,
             try_number,max_tries,working_set,hostname,unixname,queue,pool,pool_slots,priority_weight,
-            operator,custom_operator_name,is_stub,executor_config,task_display_name)
+            operator,custom_operator_name,is_stub,executor,executor_config,task_display_name)
             VALUES(?1,?2,?3,?4,?5,0,coalesce(?6->>'$.retries',0),1,'',?7,coalesce(?6->>'$.queue','default'),?9,
             coalesce(?6->>'$.pool_slots',1),coalesce(?6->>'$.priority_weight',1),?6->>'$.task_type',?6->>'$._operator_name',
-            0,?8,coalesce(?6->>'$.task_display_name',?5))")?;
+            coalesce(?6->>'$.is_stub',0),coalesce(?6->>'$.executor',?6->>'$.partial_kwargs.executor'),
+            ?8,coalesce(?6->>'$._task_display_name',?5))")?;
         for row in tasks.query_map([data], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })? {

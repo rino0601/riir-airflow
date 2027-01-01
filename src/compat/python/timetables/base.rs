@@ -698,12 +698,6 @@ fn compute_rollup_fingerprint<'py>(timetable: &Bound<'py, PyAny>) -> PyResult<Bo
         return Ok(entries);
     }
 
-    let assets = py.import("airflow.serialization.definitions.assets")?;
-    let name_ref = assets.getattr("SerializedAssetNameRef")?;
-    let uri_ref = assets.getattr("SerializedAssetUriRef")?;
-    let encode = py
-        .import("airflow.serialization.encoders")?
-        .getattr("encode_partition_mapper")?;
     let condition = timetable.getattr("asset_condition")?;
 
     for asset in condition.call_method0("iter_assets")?.try_iter()? {
@@ -714,16 +708,19 @@ fn compute_rollup_fingerprint<'py>(timetable: &Bound<'py, PyAny>) -> PyResult<Bo
         kwargs.set_item("name", &name)?;
         kwargs.set_item("uri", &uri)?;
         let mapper = timetable.call_method("get_partition_mapper", (), Some(&kwargs))?;
-        entries.set_item(format!("{name}|{uri}"), encode.call1((mapper,))?)?;
+        entries.set_item(
+            format!("{name}|{uri}"),
+            crate::compat::dag_snapshot::mapper(mapper)?,
+        )?;
     }
     for asset in condition.call_method0("iter_asset_refs")?.try_iter()? {
         let asset = asset?;
         let kwargs = PyDict::new(py);
-        let key = if asset.is_instance(&name_ref)? {
+        let key = if asset.hasattr("name")? {
             let name = asset.getattr("name")?;
             kwargs.set_item("name", &name)?;
             format!("{name}|")
-        } else if asset.is_instance(&uri_ref)? {
+        } else if asset.hasattr("uri")? {
             let uri = asset.getattr("uri")?;
             kwargs.set_item("uri", &uri)?;
             format!("|{uri}")
@@ -731,7 +728,7 @@ fn compute_rollup_fingerprint<'py>(timetable: &Bound<'py, PyAny>) -> PyResult<Bo
             continue;
         };
         let mapper = timetable.call_method("get_partition_mapper", (), Some(&kwargs))?;
-        entries.set_item(key, encode.call1((mapper,))?)?;
+        entries.set_item(key, crate::compat::dag_snapshot::mapper(mapper)?)?;
     }
 
     let sorted = py

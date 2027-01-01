@@ -152,18 +152,7 @@ fn _trigger_repr<'py>(
 #[pyfunction(name = "hash")]
 fn _event_trigger_hash(classpath: &Bound<'_, PyAny>, kwargs: &Bound<'_, PyAny>) -> PyResult<isize> {
     let py = classpath.py();
-    let trigger = PyDict::new(py);
-    trigger.set_item("classpath", classpath)?;
-    trigger.set_item("kwargs", kwargs)?;
-    let normalized = py
-        .import("airflow.serialization.encoders")?
-        .getattr("encode_trigger")?
-        .call1((trigger,))?
-        .get_item("kwargs")?;
-    let serialized = py
-        .import("airflow.serialization.serialized_objects")?
-        .getattr("BaseSerialization")?
-        .call_method1("serialize", (normalized,))?;
+    let serialized = crate::compat::dag_snapshot::trigger_hash_input(kwargs)?;
     let encoded = py
         .import("json")?
         .call_method1("dumps", (serialized,))?

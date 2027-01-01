@@ -446,7 +446,7 @@ impl Snapshot {
         )?;
         let latest = tx
             .query_row(
-                "SELECT v.id,v.version_number,s.dag_hash,v.bundle_name,
+                "SELECT v.id,v.version_number,s.dag_hash,v.bundle_name,s.data,
             EXISTS(SELECT 1 FROM task_instance WHERE dag_id=v.dag_id AND dag_version_id=v.id)
             FROM dag_version v LEFT JOIN serialized_dag s ON s.dag_version_id=v.id
             WHERE v.dag_id=?1 ORDER BY v.version_number DESC LIMIT 1",
@@ -457,7 +457,8 @@ impl Snapshot {
                         r.get::<_, i64>(1)?,
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, Option<String>>(3)?,
-                        r.get::<_, bool>(4)?,
+                        r.get::<_, bool>(5)?,
+                        r.get::<_, Option<String>>(4)?,
                     ))
                 },
             )
@@ -510,10 +511,16 @@ impl Snapshot {
                 stored["dag"]["deadline"] = serde_json::json!(ids);
                 self.data = stored.to_string();
             }
-            self.hash = hash(canonical(&self.data)?)?;
-            let same = latest.as_ref().is_some_and(|(_, _, old, bundle, _)| {
-                old.as_ref() == Some(&self.hash) && bundle.as_ref() == Some(&self.bundle)
-            });
+            self.hash = hash(canonical(&self.data, false)?.to_string())?;
+            // Equal hashes can hide a change in the order of mapped inputs or user values.
+            let same = match &latest {
+                Some((_, _, Some(old), bundle, _, Some(data)))
+                    if old == &self.hash && bundle.as_ref() == Some(&self.bundle) =>
+                {
+                    canonical(data, true)? == canonical(&self.data, true)?
+                }
+                _ => false,
+            };
             if reuse && !same && latest.as_ref().is_some_and(|v| v.4) {
                 reuse = false;
                 continue;
@@ -522,7 +529,7 @@ impl Snapshot {
         };
         // Once a task instance references a version its serialized definition is historical.
         let version = match latest {
-            Some((id, _, _, _, used)) if unchanged || !used => {
+            Some((id, _, _, _, used, _)) if unchanged || !used => {
                 tx.execute("UPDATE dag_version SET bundle_name=?3,bundle_version=?4,version_data=?5,last_updated=?2
                     WHERE id=?1 AND (bundle_name IS NOT ?3 OR bundle_version IS NOT ?4 OR version_data IS NOT ?5)",params![id,now,self.bundle,revision.version,revision.data])?;
                 id
@@ -538,7 +545,7 @@ impl Snapshot {
         tx.execute("INSERT INTO serialized_dag(id,dag_id,dag_version_id,data,dag_hash,created_at,last_updated)
         VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(dag_version_id) DO UPDATE SET
         data=excluded.data,data_compressed=NULL,dag_hash=excluded.dag_hash,last_updated=excluded.last_updated
-        WHERE dag_hash!=excluded.dag_hash OR data->>'$.dag.bundle_name' IS NOT excluded.data->>'$.dag.bundle_name'",params![key(),self.id,version,self.data,self.hash,now])?;
+        WHERE NOT ?7",params![key(),self.id,version,self.data,self.hash,now,unchanged])?;
         if !reuse && !unchanged {
             tx.execute("DELETE FROM deadline_alert WHERE serialized_dag_id=(SELECT id FROM serialized_dag WHERE dag_version_id=?)",[&version])?;
         }
@@ -835,27 +842,41 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
 
 // Airflow hashes the relative path, compares the bundle separately, and sorts
 // metadata lists and tasks. Param values and mapping inputs are ordered data.
-pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error> {
+fn canonical(
+    encoded: &str,
+    preserve_inputs: bool,
+) -> Result<serde_json::Value, crate::dag_test::Error> {
     use serde_json::Value;
-    fn normalize(value: &mut Value) {
+    fn normalize(value: &mut Value, preserve_inputs: bool) {
         match value {
             Value::Object(map) => {
-                let mapped = map.get("_is_mapped") == Some(&Value::Bool(true))
-                    || map.get("is_mapped") == Some(&Value::Bool(true));
                 for (key, child) in map {
-                    match key.as_str() {
-                        "params" | "executor_config" | "start_trigger_args" => (),
-                        "expand_input" | "op_kwargs_expand_input" | "partial_kwargs" if mapped => {
-                            ()
-                        }
-                        _ => normalize(child),
+                    if preserve_inputs
+                        && matches!(
+                            key.as_str(),
+                            "params"
+                                | "executor_config"
+                                | "start_trigger_args"
+                                | "expand_input"
+                                | "op_kwargs_expand_input"
+                                | "partial_kwargs"
+                        )
+                    {
+                        continue;
                     }
+                    normalize(child, preserve_inputs);
                 }
             }
             Value::Array(items) => {
-                items.iter_mut().for_each(normalize);
+                items.iter_mut().for_each(|v| normalize(v, preserve_inputs));
                 if items.iter().all(Value::is_string) {
                     items.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+                } else if items.iter().all(|v| v["__var"]["task_id"].is_string()) {
+                    items.sort_by(|a, b| {
+                        a["__var"]["task_id"]
+                            .as_str()
+                            .cmp(&b["__var"]["task_id"].as_str())
+                    });
                 }
             }
             _ => {}
@@ -864,16 +885,9 @@ pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error>
     let mut payload: Value = serde_json::from_str(encoded)
         .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
     if let Some(dag) = payload["dag"].as_object_mut() {
-        if let Some(tasks) = dag.get_mut("tasks").and_then(Value::as_array_mut) {
-            tasks.sort_by(|a, b| {
-                a["__var"]["task_id"]
-                    .as_str()
-                    .cmp(&b["__var"]["task_id"].as_str())
-            });
-        }
         dag.remove("fileloc");
         dag.remove("bundle_name");
     }
-    normalize(&mut payload);
-    Ok(payload.to_string())
+    normalize(&mut payload, preserve_inputs);
+    Ok(payload)
 }

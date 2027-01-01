@@ -1640,13 +1640,14 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         (folder / probe.name).write_text(
             pipeline.replace(
                 "run.override(",
-                "run.override(executor_config={'tags': {'a', 'b'}, 'cpu': 2}, ",
+                "run.override(executor='LocalExecutor', executor_config={'tags': {'a', 'b'}, 'cpu': 2}, ",
             )
         )
         parse()
-        [(config,)] = db.execute(
-            "SELECT executor_config FROM task_instance WHERE task_id='outer.inner.run'"
+        [(executor, config)] = db.execute(
+            "SELECT executor,executor_config FROM task_instance WHERE task_id='outer.inner.run'"
         ).fetchall()
+        assert executor == "LocalExecutor"
         assert pickle.loads(config) == {"tags": {"a", "b"}, "cpu": 2}
         [(consumer,)] = db.execute(
             "SELECT executor_config FROM task_instance WHERE task_id='consume'"

@@ -192,7 +192,12 @@ from types import SimpleNamespace
 from riir_airflow._bootstrap import activate
 
 activate()
-from airflow.triggers.base import BaseTrigger, StartTriggerArgs, TriggerEvent
+from airflow.triggers.base import BaseEventTrigger, BaseTrigger, StartTriggerArgs, TriggerEvent
+from datetime import timedelta
+
+assert BaseEventTrigger.hash("example.Wait", {"delay": timedelta(seconds=5)}) == (
+    BaseEventTrigger.hash("example.Wait", {"delay": {"__type": "timedelta", "__var": 5.0}})
+)
 
 class Wait(BaseTrigger):
     def serialize(self):

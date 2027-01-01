@@ -285,3 +285,60 @@ pub(crate) fn dag_module_name(reference: &str) -> String {
         .replace(['.', '-'], "_");
     format!("unusual_prefix_{hash:x}_{stem}")
 }
+
+// DAG collection validates names without loading executor implementations.
+pub(crate) fn executor_names(
+    config: &str,
+    multi_team: bool,
+    team: Option<&str>,
+) -> Result<BTreeSet<String>, &'static str> {
+    let mut names = BTreeSet::new();
+    let mut teams = BTreeSet::new();
+    for group in config.split(';') {
+        let (owner, entries) = match group.split_once('=') {
+            Some(("", entries)) => (None, entries),
+            Some((name, entries)) if multi_team => (Some(name), entries),
+            Some(_) => continue,
+            None => (None, group),
+        };
+        if !teams.insert(owner) {
+            return Err("Duplicate executor team");
+        }
+        let mut modules = BTreeSet::new();
+        for entry in entries.split(',').map(str::trim) {
+            let (alias, target) = entry.split_once(':').unwrap_or(("", entry));
+            let path = match target {
+                "LocalExecutor" => "airflow.executors.local_executor.LocalExecutor",
+                "CeleryExecutor" => {
+                    "airflow.providers.celery.executors.celery_executor.CeleryExecutor"
+                }
+                "KubernetesExecutor" => {
+                    "airflow.providers.cncf.kubernetes.executors.kubernetes_executor.KubernetesExecutor"
+                }
+                _ if target.is_empty()
+                    || target.contains(':')
+                    || (entry.contains(':') && !target.contains('.')) =>
+                {
+                    return Err("Invalid executor configuration");
+                }
+                _ => target,
+            };
+            if !modules.insert(path) {
+                return Err("Duplicate executor module");
+            }
+            if owner.is_none() || owner == team {
+                names.insert(path.to_owned());
+                if let Some((_, class)) = path.rsplit_once('.') {
+                    names.insert(class.to_owned());
+                }
+                if !alias.is_empty() {
+                    names.insert(alias.to_owned());
+                }
+            }
+        }
+    }
+    if !teams.contains(&None) {
+        return Err("Missing global executor");
+    }
+    Ok(names)
+}

@@ -7,6 +7,8 @@ pub(crate) struct Snapshot {
     pub bundle: String,
     pub data: String,
     pub hash: String,
+    pub language: String,
+    pub warnings: Vec<(String, String)>,
     pub source: String,
     pub source_hash: String,
     pub owner: String,
@@ -89,6 +91,31 @@ fn sync_condition(
     }
 }
 
+fn dag_warning(kind: &str) -> bool {
+    if matches!(
+        kind,
+        "non-existent pool"
+            | "task group cycle"
+            | "runtime varying value"
+            | "duplicate dag id"
+            | "asset conflict"
+    ) {
+        return true;
+    }
+    let Some((namespace, code)) = kind.split_once(':') else {
+        return false;
+    };
+    let valid = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+    kind.len() <= 50
+        && namespace
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_lowercase)
+        && namespace.bytes().all(valid)
+        && !code.is_empty()
+        && code.bytes().all(|c| valid(c) || matches!(c, b'.' | b'-'))
+}
+
 impl Snapshot {
     fn write(
         &self,
@@ -107,6 +134,19 @@ impl Snapshot {
             WHERE dag_id=? AND run_type IN ('scheduled','backfill') AND data_interval_end IS NOT NULL
             ORDER BY logical_date DESC LIMIT 1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let (start, end) = schedule.next(dag, &now, previous)?.unzip();
+        let duplicate = tx
+            .query_row(
+                "SELECT relative_fileloc,bundle_name FROM dag WHERE dag_id=?1 AND is_stale=0
+            AND (bundle_name IS NOT ?2 OR relative_fileloc IS NOT (?3->>'$.dag.relative_fileloc'))",
+                params![self.id, self.bundle, self.data],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()?;
         tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,bundle_version,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
@@ -127,6 +167,25 @@ impl Snapshot {
         next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
         next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
         params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version])?;
+        tx.execute(
+            "DELETE FROM dag_warning WHERE dag_id=? AND warning_type!='asset conflict'",
+            [&self.id],
+        )?;
+        let mut insert = tx.prepare("INSERT INTO dag_warning(dag_id,warning_type,message,timestamp) VALUES(?,?,?,?)
+            ON CONFLICT(dag_id,warning_type) DO UPDATE SET message=excluded.message,timestamp=excluded.timestamp")?;
+        for (kind, message) in &self.warnings {
+            if dag_warning(kind) {
+                insert.execute(params![self.id, kind, message, now])?;
+            }
+        }
+        if let Some((path, bundle)) = duplicate {
+            let message = format!(
+                "Also registered from '{}' (bundle: '{}'), which is now overwritten by this file. See the FAQ on duplicate dag_id warnings for details.",
+                path.as_deref().unwrap_or("None"),
+                bundle.as_deref().unwrap_or("None")
+            );
+            insert.execute(params![self.id, "duplicate dag id", message, now])?;
+        }
         // Remove references from the previous definition, preserving historical events.
         for table in [
             "dag_schedule_asset_name_reference",
@@ -193,12 +252,12 @@ impl Snapshot {
         VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(dag_version_id) DO UPDATE SET
         data=excluded.data,data_compressed=NULL,dag_hash=excluded.dag_hash,last_updated=excluded.last_updated
         WHERE dag_hash!=excluded.dag_hash OR data->>'$.dag.bundle_name' IS NOT excluded.data->>'$.dag.bundle_name'",params![key(),self.id,version,self.data,self.hash,now])?;
-        tx.execute("INSERT INTO dag_code(id,dag_id,dag_version_id,fileloc,source_code,source_code_hash,created_at,last_updated)
-        VALUES(?1,?2,?3,?4->>'$.dag.fileloc',?5,?6,?7,?7) ON CONFLICT(dag_version_id) DO UPDATE SET
+        tx.execute("INSERT INTO dag_code(id,dag_id,dag_version_id,fileloc,source_code,source_code_hash,created_at,last_updated,language)
+        VALUES(?1,?2,?3,?4->>'$.dag.fileloc',?5,?6,?7,?7,?8) ON CONFLICT(dag_version_id) DO UPDATE SET
         fileloc=excluded.fileloc,source_code=excluded.source_code,source_code_hash=excluded.source_code_hash,
         language=excluded.language,last_updated=excluded.last_updated
-        WHERE source_code_hash!=excluded.source_code_hash OR fileloc!=excluded.fileloc",
-        params![key(),self.id,version,self.data,self.source,self.source_hash,now])?;
+        WHERE source_code_hash!=excluded.source_code_hash OR fileloc!=excluded.fileloc OR language!=excluded.language",
+        params![key(),self.id,version,self.data,self.source,self.source_hash,now,self.language])?;
         Ok(())
     }
 }

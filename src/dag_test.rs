@@ -365,6 +365,11 @@ pub(crate) fn sync_bundles(
              ON CONFLICT(name) DO UPDATE SET active=1, signed_url_template=NULL, template_params='{}'",
             [&bundle.name],
         )?;
+        if let Some(team) = &bundle.team_name {
+            if tx.execute("INSERT INTO dag_bundle_team(dag_bundle_name,team_name) SELECT ?1,name FROM team WHERE name=?2",params![bundle.name,team])? == 0 {
+                return Err(Error::Invalid("Unknown bundle team"));
+            }
+        }
     }
     tx.execute(
         "DELETE FROM import_error WHERE bundle_name IN (SELECT name FROM dag_bundle WHERE active=0)",
@@ -619,7 +624,7 @@ pub(crate) fn run_tasks<R: Runtime>(
 
 pub(crate) struct ManualRun {
     pub dag: String,
-    pub tasks: HashSet<String>,
+    pub tasks: HashMap<String, String>,
     pub hash: String,
     pub bundle: String,
     pub start: String,
@@ -674,16 +679,16 @@ impl ManualRun {
         let mut insert=tx.prepare("INSERT INTO task_instance(id,dag_id,run_id,dag_version_id,task_id,
             try_number,max_tries,working_set,hostname,unixname,queue,pool,pool_slots,priority_weight,
             operator,custom_operator_name,is_stub,executor_config,task_display_name)
-            VALUES(?1,?2,?3,?4,?5,0,coalesce(?6->>'$.retries',0),1,'',?7,coalesce(?6->>'$.queue','default'),coalesce(?6->>'$.pool','default_pool'),
+            VALUES(?1,?2,?3,?4,?5,0,coalesce(?6->>'$.retries',0),1,'',?7,coalesce(?6->>'$.queue','default'),?9,
             coalesce(?6->>'$.pool_slots',1),coalesce(?6->>'$.priority_weight',1),?6->>'$.task_type',?6->>'$._operator_name',
             0,?8,coalesce(?6->>'$.task_display_name',?5))")?;
         for row in tasks.query_map([data], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
         })? {
             let (task, fields) = row?;
-            if !expected.remove(&task) {
+            let Some(pool) = expected.remove(&task) else {
                 return Err(Error::Invalid("unexpected task in stored DAG"));
-            }
+            };
             insert.execute(params![
                 uuid::Uuid::now_v7().simple().to_string(),
                 self.dag,
@@ -692,7 +697,8 @@ impl ManualRun {
                 task,
                 fields,
                 self.user,
-                crate::scheduler::EMPTY_EXECUTOR_CONFIG
+                crate::scheduler::EMPTY_EXECUTOR_CONFIG,
+                pool
             ])?;
         }
         if !expected.is_empty() {

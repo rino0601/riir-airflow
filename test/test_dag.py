@@ -76,10 +76,10 @@ def test_execution_enums(tmp_path):
     ).read_text()
 
 
-@pytest.mark.differential
-@pytest.mark.parametrize("mode", ["airflow", "riir"])
+@pytest.mark.parametrize("mode", ["airflow", "compat"])
 @pytest.mark.parametrize("team", [None, "blue"])
-def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team):
+def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team):
+    python, _, env = compat_runtime
     bundles = []
     for name in ("empty", "selected", "later"):
         root = tmp_path / name
@@ -94,7 +94,7 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
     bundles[1]["importers"] = [
         {"classpath": "bundle_importer.BundleImporter", "extensions": ["sample"]}
     ]
-    (tmp_path / "selected/extra.sample").touch()
+    (tmp_path / "selected/extra.sample").write_text("warn")
     (tmp_path / "bundle_importer.py").write_bytes(
         (Path(__file__).parent / "probes/bundle_importer.py").read_bytes()
     )
@@ -110,7 +110,7 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
         "from airflow.sdk import DAG\nfrom pathlib import Path\n"
         'Path("later-loaded").touch()\ndag = DAG("bundle_target", schedule=None)\n'
     )
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env = env.copy()
     env.update(
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
@@ -119,7 +119,7 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
             {"node": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator"}}
         ),
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
-        DAG_TEST_NATIVE=str(mode == "riir"),
+        DAG_TEST_NATIVE=str(mode == "compat"),
     )
     database = migrated_db_factory.prepare(tmp_path, env)
     if team:
@@ -129,18 +129,25 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
         with closing(sqlite3.connect(database)) as db:
             db.execute("INSERT INTO team(name) VALUES (?)", (team,))
             db.commit()
-    if mode == "riir":
-        # Airflow ORM setup and standard providers still import DagBag.
-        # Expose that real class alone in the isolated installation.
-        original, dagbag = isolated_airflow("dag_processing/dagbag.py")
-        dagbag.with_name("installed.py").symlink_to(original)
-        dagbag.write_text("from .installed import DagBag\n")
     env["PYTHONPATH"] = os.pathsep.join((str(tmp_path), env.get("PYTHONPATH", "")))
     subprocess.run(
-        [sys.executable, str(probe)], env=env, cwd=tmp_path, check=True, timeout=90
+        [sys.executable if mode == "airflow" else python, str(probe)],
+        env=env,
+        cwd=tmp_path,
+        check=True,
+        timeout=90,
     )
     assert not (tmp_path / "later-loaded").exists()
     with closing(sqlite3.connect(database)) as db:
+        assert db.execute(
+            "SELECT dag_bundle_name, team_name FROM dag_bundle_team"
+        ).fetchall() == ([("selected", team)] if team else [])
+        assert db.execute(
+            "SELECT dag_id, warning_type, message FROM dag_warning"
+        ).fetchall() == [("selected_extra", "sample:field", "check field")]
+        assert db.execute(
+            "SELECT language FROM dag_code WHERE dag_id='selected_extra'"
+        ).fetchone() == ("text",)
         (data,) = db.execute(
             "SELECT data FROM serialized_dag WHERE dag_id = 'bundle_target'"
         ).fetchone()
@@ -167,6 +174,16 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, isolated_airflow, team)
         ).fetchall() == [(str(probe), probe.read_text())] * 2 + [
             (str(tmp_path / "selected/extra.sample"), "source of selected_extra")
         ]
+
+        (tmp_path / "selected/extra.sample").write_text("")
+        subprocess.run(
+            [sys.executable if mode == "airflow" else python, str(probe)],
+            env=env,
+            cwd=tmp_path,
+            check=True,
+            timeout=90,
+        )
+        assert db.execute("SELECT dag_id FROM dag_warning").fetchall() == []
 
 
 @pytest.mark.parametrize("mode", ["airflow", "riir"])

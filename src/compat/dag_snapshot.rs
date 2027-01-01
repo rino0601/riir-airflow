@@ -457,13 +457,30 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         {
             return Ok(None);
         }
-        if !scan.as_any().get_item("cycles")?.get_item(&key)?.is_none() {
-            return Ok(None);
+        let mut warnings = Vec::new();
+        if let Some(message) = scan
+            .as_any()
+            .get_item("cycles")?
+            .get_item(&key)?
+            .extract::<Option<String>>()?
+        {
+            warnings.push(("task group cycle".to_owned(), message));
+        }
+        let by_path = scan.as_any().get_item("warnings")?;
+        if let Some(items) = by_path
+            .cast::<PyDict>()?
+            .get_item(dag.getattr("fileloc")?)?
+        {
+            for item in items.try_iter()? {
+                let item = item?;
+                warnings.push((
+                    item.getattr("warning_type")?.extract()?,
+                    item.getattr("message")?.extract()?,
+                ));
+            }
         }
         let source = sources.get_item(&key)?;
-        if !source.getattr("language")?.eq("python")? {
-            return Ok(None);
-        }
+        let language = source.getattr("language")?.extract()?;
         let source: String = source.getattr("source_code")?.extract()?;
         let mut tasks = Vec::new();
         let Some(root) = task_group(&dag.getattr("task_group")?, &dag.getattr("task_dict")?)?
@@ -572,6 +589,8 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             owner: dag.getattr("owner")?.extract()?,
             paused,
             hash: digest(py, &text)?,
+            language,
+            warnings,
             source_hash: digest(py, &source)?,
             source,
             data: encoded,

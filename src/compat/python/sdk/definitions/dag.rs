@@ -2013,7 +2013,6 @@ pub(crate) fn _run_test_tasks(
     wait: &Bound<'_, PyAny>,
     pattern: &Bound<'_, PyAny>,
     separate: bool,
-    native_run: bool,
 ) -> PyResult<Py<PyAny>> {
     let mut graph = HashMap::new();
     for task in dag.getattr("tasks")?.try_iter()? {
@@ -2056,7 +2055,7 @@ pub(crate) fn _run_test_tasks(
             pattern,
         },
     )?;
-    if native_run {
+    {
         let py = dag.py();
         let view = run_view(py, database, run)?;
         let success = view.bind(py).getattr("state")?.eq("success")?;
@@ -2084,9 +2083,8 @@ pub(crate) fn _run_test_tasks(
             context.set_item("reason", if success { "success" } else { "task_failure" })?;
             callbacks(callback, &context)?;
         }
-        return Ok(view);
+        Ok(view)
     }
-    Ok(dag.py().None())
 }
 
 #[pyfunction]
@@ -2130,9 +2128,15 @@ pub(crate) fn _create_manual_run(
     Ok(dag_test::ManualRun {
         dag: dag.getattr("dag_id")?.extract()?,
         tasks: dag
-            .getattr("task_ids")?
+            .getattr("tasks")?
             .try_iter()?
-            .map(|v| v?.extract())
+            .map(|v| {
+                let task = v?;
+                Ok((
+                    task.getattr("task_id")?.extract()?,
+                    task.getattr("pool")?.extract()?,
+                ))
+            })
             .collect::<PyResult<_>>()?,
         hash: stored.0,
         bundle: stored.1,

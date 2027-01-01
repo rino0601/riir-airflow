@@ -2682,6 +2682,7 @@ from datetime import timedelta
 from dateutil.relativedelta import relativedelta
 import pendulum
 from airflow.sdk import Asset, DAG, BaseOperator, TaskGroup
+from airflow.sdk import ExceptionRetryPolicy, RetryAction, RetryRule
 
 a = Asset(name="orders", uri="s3://bucket/orders", extra={"key": 1})
 monthly = DAG("monthly", schedule=relativedelta(months=1), catchup=True,
@@ -2713,7 +2714,11 @@ dates = dict(start_date=pendulum.datetime(2024, 1, 1, 9, 15, tz="Asia/Seoul"),
 scheduled = DAG("scheduled", schedule="@daily", **dates)
 dag = assets if os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] == "True" else scheduled
 with DAG("delta", schedule=timedelta(hours=2), **dates) as sibling:
-    BaseOperator(task_id="first") >> BaseOperator(task_id="second")
+    policy = ExceptionRetryPolicy(rules=[RetryRule(
+        exception="builtins.RuntimeError", action=RetryAction.RETRY,
+        retry_delay=timedelta(seconds=120),
+    )])
+    BaseOperator(task_id="first", retries=1, retry_policy=policy) >> BaseOperator(task_id="second")
 once = DAG("once", schedule="@once", **dates)
 fixed = DAG("fixed", schedule="@daily", catchup=True,
             start_date=pendulum.datetime(2024, 1, 1, 10, tz=pendulum.fixed_timezone(19800)))

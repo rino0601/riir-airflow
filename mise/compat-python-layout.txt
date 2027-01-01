@@ -44,8 +44,6 @@ sdk/configuration.py
 sdk/coordinators/__init__.py
 sdk/coordinators/node/__init__.py
 sdk/definitions/__init__.py
-sdk/definitions/_internal/__init__.py
-sdk/definitions/_internal/types.py
 sdk/definitions/asset/__init__.py
 sdk/definitions/asset/decorators.py
 sdk/definitions/asset/metadata.py
@@ -103,6 +101,4 @@ timetables/base.py
 triggers/__init__.py
 triggers/base.py
 utils/__init__.py
-utils/file.py
-utils/hashlib_wrapper.py
 utils/state.py

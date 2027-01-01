@@ -1094,6 +1094,20 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
     Ok(())
 }
 
+#[pyfunction]
+pub(crate) fn standalone(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = module.py();
+    let sentinel = create_class(
+        module,
+        "ArgNotSet",
+        vec![],
+        namespace(py, "Missing argument.")?,
+    )?;
+    module.add("NOTSET", sentinel.call0()?)?;
+    module.add("ArgNotSet", sentinel)?;
+    _riir_exec_module(module)
+}
+
 pub fn module(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     Ok(MODULE
         .get_or_try_init(py, || {

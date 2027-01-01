@@ -358,9 +358,17 @@ pub(crate) fn _prepare_local_bundle(
                 bundle.name
             ))
         })?;
-        crate::dag_test::store_local_scan(database, &mut snapshots, &refresh, threshold, |text| {
-            super::dag_snapshot::dag_hash(py, text)
-        })?;
+        let keys: String = conf
+            .call_method1("get", ("core", "fernet_key"))?
+            .extract()?;
+        crate::dag_test::store_local_scan(
+            database,
+            &mut snapshots,
+            &refresh,
+            threshold,
+            &keys,
+            |text| super::dag_snapshot::dag_hash(py, text),
+        )?;
         if let Some(target) = target
             && let Some(snapshot) = snapshots.into_iter().find(|s| s.id == target)
         {

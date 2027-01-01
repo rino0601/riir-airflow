@@ -61,6 +61,37 @@ fn __getattr__(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
         "get_current_context" => py.import("airflow.sdk.definitions.context")?,
         "TaskGroup" => py.import(definitions::taskgroup::MODULE_PATH)?,
         "Label" | "EdgeModifier" => py.import(definitions::edges::MODULE_PATH)?,
+        "AssetAlias" | "AssetRef" | "AssetAll" | "AssetAny" | "AssetWatcher" => {
+            py.import("airflow.sdk.definitions.asset")?
+        }
+        "EventsTimetable" => py.import("airflow.sdk.definitions.timetables.events")?,
+        "PartitionedAtRuntime"
+        | "PartitionedAssetTimetable"
+        | "AssetTriggeredTimetable"
+        | "AssetOrTimeSchedule"
+        | "AssetAndTimeSchedule" => py.import("airflow.sdk.definitions.timetables.assets")?,
+        "AllowedKeyMapper" => py.import("airflow.sdk.definitions.partition_mappers.allowed_key")?,
+        "FixedKeyMapper" => py.import("airflow.sdk.definitions.partition_mappers.fixed_key")?,
+        "ChainMapper" => py.import("airflow.sdk.definitions.partition_mappers.chain")?,
+        "ProductMapper" => py.import("airflow.sdk.definitions.partition_mappers.product")?,
+        "IdentityMapper" => py.import("airflow.sdk.definitions.partition_mappers.identity")?,
+        "RollupMapper" | "PartitionMapper" => {
+            py.import("airflow.sdk.definitions.partition_mappers.base")?
+        }
+        "WaitForAll" | "MinimumCount" => {
+            py.import("airflow.sdk.definitions.partition_mappers.wait_policy")?
+        }
+        "DayWindow" | "HourWindow" | "WeekWindow" | "MonthWindow" | "YearWindow"
+        | "QuarterWindow" | "SegmentWindow" => {
+            py.import("airflow.sdk.definitions.partition_mappers.window")?
+        }
+        "StartOfHourMapper"
+        | "StartOfDayMapper"
+        | "StartOfWeekMapper"
+        | "StartOfMonthMapper"
+        | "StartOfQuarterMapper"
+        | "StartOfYearMapper"
+        | "FanOutMapper" => py.import("airflow.sdk.definitions.partition_mappers.temporal")?,
         "Asset" | "AssetAccessControl" => py.import("airflow.sdk.definitions.asset")?,
         "XComArg" => py.import("airflow.sdk.definitions.xcom_arg")?,
         _ => return Err(pyo3::exceptions::PyAttributeError::new_err(name.to_owned())),

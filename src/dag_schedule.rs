@@ -1,6 +1,6 @@
 //! Read the v3 timetable for bundle synchronization and DAG.test intervals.
 use crate::dag_test::Error;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
 
@@ -21,6 +21,113 @@ fn seconds(v: &Value) -> Result<Duration> {
     ))
 }
 
+// Calendar fields replace components before the signed relative shift.
+// Weekday selection is applied last, including when subtracting an interval.
+struct Relative(Value);
+
+impl Relative {
+    fn summary(&self) -> Result<String> {
+        let mut parts = Vec::new();
+        for key in [
+            "years",
+            "months",
+            "days",
+            "leapdays",
+            "hours",
+            "minutes",
+            "seconds",
+            "microseconds",
+            "year",
+            "month",
+            "day",
+            "weekday",
+            "hour",
+            "minute",
+            "second",
+            "microsecond",
+        ] {
+            let Some(value) = self.0.get(key) else {
+                continue;
+            };
+            let text = if key == "weekday" {
+                let name = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+                    .get(value[0].as_u64().ok_or(INVALID)? as usize)
+                    .ok_or(INVALID)?;
+                if let Some(n) = value[1].as_i64() {
+                    format!("{name}({n:+})")
+                } else {
+                    name.to_string()
+                }
+            } else if key.ends_with('s') {
+                format!("{:+}", value.as_f64().ok_or(INVALID)?)
+            } else {
+                value.to_string()
+            };
+            parts.push(format!("{key}={text}"));
+        }
+        Ok(format!("relativedelta({})", parts.join(", ")))
+    }
+
+    fn duration(&self) -> Duration {
+        let n = |key: &str| self.0[key].as_f64().unwrap_or_default();
+        seconds(&Value::from(
+            n("days") * 86400.
+                + n("hours") * 3600.
+                + n("minutes") * 60.
+                + n("seconds")
+                + n("microseconds") / 1e6,
+        ))
+        .unwrap_or_default()
+    }
+
+    fn shift(&self, date: Date, forward: bool) -> Option<Date> {
+        let n = |key: &str| self.0[key].as_i64().unwrap_or_default();
+        let field = |key: &str, default: u32| self.0[key].as_u64().map_or(default, |v| v as u32);
+        let sign = if forward { 1 } else { -1 };
+        let months = sign * (12 * n("years") + n("months"));
+        let mut d = date
+            .with_day(1)?
+            .with_year(field("year", date.year() as u32) as i32)?
+            .with_month(field("month", date.month()))?;
+        let count = chrono::Months::new(months.unsigned_abs().try_into().ok()?);
+        d = if months >= 0 {
+            d.checked_add_months(count)?
+        } else {
+            d.checked_sub_months(count)?
+        };
+        let last = d
+            .checked_add_months(chrono::Months::new(1))?
+            .date_naive()
+            .pred_opt()?
+            .day();
+        d = d
+            .with_day(field("day", date.day()).min(last))?
+            .with_hour(field("hour", date.hour()))?
+            .with_minute(field("minute", date.minute()))?
+            .with_second(field("second", date.second()))?
+            .with_nanosecond(field("microsecond", date.nanosecond() / 1000) * 1000)?;
+        if d.month() > 2 && d.date_naive().leap_year() {
+            d = d.checked_add_signed(Duration::try_days(n("leapdays"))?)?;
+        }
+        d = d.checked_add_signed(if forward {
+            self.duration()
+        } else {
+            -self.duration()
+        })?;
+        if let Some(day) = self.0["weekday"][0].as_i64() {
+            let nth = self.0["weekday"][1].as_i64().unwrap_or(1);
+            let diff = day - i64::from(d.weekday().num_days_from_monday());
+            let jump = if nth < 0 {
+                -(-diff).rem_euclid(7) + 7 * (nth + 1)
+            } else {
+                diff.rem_euclid(7) + 7 * (nth - 1)
+            };
+            d = d.checked_add_signed(Duration::try_days(jump)?)?;
+        }
+        Some(d)
+    }
+}
+
 enum Zone {
     Named(Tz),
     Fixed(chrono::FixedOffset),
@@ -29,7 +136,9 @@ enum Zone {
 enum Frequency {
     Cron(Box<croner::Cron>, Zone),
     Delta(Duration),
-    Calendar(chrono::Months),
+    Calendar(Relative),
+    Events(Vec<Date>, bool),
+    Multiple(Vec<Schedule>),
     Simple,
     Plugin(bool),
 }
@@ -45,6 +154,14 @@ pub enum Condition {
         #[serde(default)]
         access_control: Value,
     },
+    AssetAlias {
+        name: String,
+        group: String,
+    },
+    AssetRef {
+        name: Option<String>,
+        uri: Option<String>,
+    },
     AssetAll {
         objects: Vec<Condition>,
     },
@@ -53,7 +170,61 @@ pub enum Condition {
     },
 }
 
+fn mapper_info(args: &Value) -> Value {
+    fn keys<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+        match node["__type"].as_str() {
+            Some("asset" | "asset_ref") => out.push(node),
+            _ => {
+                for child in node["objects"].as_array().into_iter().flatten() {
+                    keys(child, out);
+                }
+            }
+        }
+    }
+    let mut mapping = std::collections::HashMap::new();
+    for pair in args["partition_mapper_config"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let mut assets = Vec::new();
+        keys(&pair[0], &mut assets);
+        for asset in assets {
+            for key in ["name", "uri"] {
+                if let Some(value) = asset[key].as_str() {
+                    mapping.insert((key, value), &pair[1]);
+                }
+            }
+        }
+    }
+    let mut assets = Vec::new();
+    keys(&args["asset_condition"], &mut assets);
+    assets.sort_by_key(|asset| asset["__type"] == "asset_ref");
+    Value::Array(
+        assets
+            .into_iter()
+            .map(|asset| {
+                let mut entry = serde_json::json!({});
+                let mut mapper = None;
+                for key in ["name", "uri"] {
+                    if let Some(value) = asset[key].as_str() {
+                        entry[key] = value.into();
+                        mapper = mapper.or_else(|| mapping.get(&(key, value)).copied());
+                    }
+                }
+                entry["is_rollup"] = (mapper.unwrap_or(&args["default_partition_mapper"])["__type"]
+                    == "airflow.partition_mappers.base.RollupMapper")
+                    .into();
+                entry
+            })
+            .collect(),
+    )
+}
+
 pub struct Schedule {
+    pub partitioned: bool,
+    pub gated: bool,
+    pub mappers: Value,
     pub condition: Option<Condition>,
     pub name: String,
     pub summary: String,
@@ -61,6 +232,7 @@ pub struct Schedule {
     frequency: Frequency,
     // Trigger timetables use an independent lookback, including zero.
     lookback: Option<Duration>,
+    relative_interval: Option<Relative>,
 }
 
 impl Schedule {
@@ -70,12 +242,20 @@ impl Schedule {
             summary,
             description,
             frequency: Frequency::Plugin(periodic),
+            partitioned: false,
+            gated: false,
+            mappers: serde_json::json!([]),
             condition: None,
             lookback: None,
+            relative_interval: None,
         }
     }
 
     pub fn read(dag: &Value) -> Result<Self> {
+        Self::with_plugin(dag, None)
+    }
+
+    pub fn with_plugin(dag: &Value, plugin: Option<Self>) -> Result<Self> {
         let timetable = &dag["timetable"];
         let name = timetable["__type"]
             .as_str()
@@ -84,16 +264,97 @@ impl Schedule {
             .next()
             .ok_or(INVALID)?;
         let args = &timetable["__var"];
-        let mut condition = None;
+        if !crate::scheduler::is_core_scheduling_class(timetable["__type"].as_str().ok_or(INVALID)?)
+        {
+            return plugin.ok_or(INVALID);
+        }
+        let condition = args
+            .get("asset_condition")
+            .map(|v| serde_json::from_value(v.clone()).map_err(|_| INVALID))
+            .transpose()?;
+        if matches!(name, "AssetOrTimeSchedule" | "AssetAndTimeSchedule") {
+            let mut inner = Self::with_plugin(args, plugin)?;
+            inner.partitioned = false;
+            inner.mappers = serde_json::json!([]);
+            inner.gated = name == "AssetAndTimeSchedule";
+            let op = if inner.gated { "and" } else { "or" };
+            inner.summary = format!("Asset {op} {}", inner.summary);
+            inner.description = format!("Triggered by assets {op} {}", inner.description);
+            inner.name = name.into();
+            inner.condition = condition;
+            return Ok(inner);
+        }
         let (frequency, summary, description) = match name {
-            "AssetTriggeredTimetable" => {
-                condition = Some(
-                    serde_json::from_value(args["asset_condition"].clone()).map_err(|_| INVALID)?,
-                );
+            "PartitionedAtRuntime" => (
+                Frequency::Simple,
+                name.into(),
+                "Never, partition key(s) set at runtime".into(),
+            ),
+            "AssetTriggeredTimetable" | "PartitionedAssetTimetable" => (
+                Frequency::Simple,
+                if name == "PartitionedAssetTimetable" {
+                    "Partitioned Asset"
+                } else {
+                    "Asset"
+                }
+                .into(),
+                "Triggered by assets".into(),
+            ),
+            "EventsTimetable" => {
+                let dates = args["event_dates"].as_array().ok_or(INVALID)?;
+                let summary = args["description"]
+                    .as_str()
+                    .map_or_else(|| format!("{} events", dates.len()), str::to_owned);
+                let description = if let Some(text) = args["description"].as_str() {
+                    text.to_owned()
+                } else if dates.is_empty() {
+                    "No events".into()
+                } else {
+                    format!(
+                        "{} events between {} and {}",
+                        dates.len(),
+                        dates[0].as_str().ok_or(INVALID)?,
+                        dates[dates.len() - 1].as_str().ok_or(INVALID)?
+                    )
+                };
+                let mut events = dates
+                    .iter()
+                    .map(|v| {
+                        DateTime::parse_from_rfc3339(v.as_str().ok_or(INVALID)?)
+                            .map(|date| date.to_utc())
+                            .map_err(|_| INVALID)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                events.sort();
                 (
-                    Frequency::Simple,
-                    "Asset".into(),
-                    "Triggered by assets".into(),
+                    Frequency::Events(events, args["restrict_to_events"] == true),
+                    summary,
+                    description,
+                )
+            }
+            "MultipleCronTriggerTimetable" => {
+                let expressions = args["expressions"]
+                    .as_array()
+                    .ok_or(INVALID)?
+                    .iter()
+                    .map(|v| v.as_str().ok_or(INVALID))
+                    .collect::<Result<Vec<_>>>()?;
+                let options = cronspeak::Options::new().time_format(cronspeak::TimeFormat::H24);
+                let descriptions = expressions
+                    .iter()
+                    .map(|expr| cronspeak::describe_with(expr, &options).unwrap_or_default())
+                    .collect::<Vec<_>>();
+                let mut schedules = Vec::new();
+                for expression in &expressions {
+                    let mut single = timetable.clone();
+                    single["__type"] = "airflow.timetables.trigger.CronTriggerTimetable".into();
+                    single["__var"]["expression"] = (*expression).into();
+                    schedules.push(Self::read(&serde_json::json!({"timetable":single}))?);
+                }
+                (
+                    Frequency::Multiple(schedules),
+                    expressions.join(", "),
+                    descriptions.join(", "),
                 )
             }
             "NullTimetable" => (
@@ -111,7 +372,7 @@ impl Schedule {
                 "@continuous".into(),
                 "As frequently as possible, but only one run at a time.".into(),
             ),
-            "CronTriggerTimetable" | "CronDataIntervalTimetable" => {
+            "CronPartitionTimetable" | "CronTriggerTimetable" | "CronDataIntervalTimetable" => {
                 let expression = args["expression"].as_str().ok_or(INVALID)?;
                 let zone = match &args["timezone"] {
                     Value::String(name) => Zone::Named(name.parse().map_err(|_| INVALID)?),
@@ -132,30 +393,9 @@ impl Schedule {
                 )
             }
             "DeltaTriggerTimetable" | "DeltaDataIntervalTimetable" if args["delta"].is_object() => {
-                let mut months = 0u32;
-                let mut parts = Vec::new();
-                let fields = args["delta"].as_object().ok_or(INVALID)?;
-                for (key, scale) in [("years", 12), ("months", 1)] {
-                    if let Some(value) = fields.get(key) {
-                        let n = value
-                            .as_u64()
-                            .and_then(|v| u32::try_from(v).ok())
-                            .ok_or(INVALID)?;
-                        months = n
-                            .checked_mul(scale)
-                            .and_then(|m| months.checked_add(m))
-                            .ok_or(INVALID)?;
-                        parts.push(format!("{key}=+{n}"));
-                    }
-                }
-                if months == 0 || parts.len() != fields.len() {
-                    return Err(INVALID);
-                }
-                (
-                    Frequency::Calendar(chrono::Months::new(months)),
-                    format!("relativedelta({})", parts.join(", ")),
-                    String::new(),
-                )
+                let delta = Relative(args["delta"].clone());
+                let summary = delta.summary()?;
+                (Frequency::Calendar(delta), summary, String::new())
             }
             "DeltaTriggerTimetable" | "DeltaDataIntervalTimetable" => {
                 let delta = seconds(&args["delta"])?;
@@ -181,14 +421,28 @@ impl Schedule {
             }
             _ => return Err(INVALID),
         };
-        let lookback = args.get("interval").map(seconds).transpose()?;
+        let lookback = if name == "CronPartitionTimetable" || args["interval"].is_object() {
+            Some(Duration::zero())
+        } else {
+            args.get("interval").map(seconds).transpose()?
+        };
         Ok(Self {
+            partitioned: matches!(name, "CronPartitionTimetable" | "PartitionedAssetTimetable"),
+            gated: false,
+            mappers: if name == "PartitionedAssetTimetable" {
+                mapper_info(args)
+            } else {
+                serde_json::json!([])
+            },
             condition,
             name: name.into(),
             frequency,
             summary,
             description,
             lookback,
+            relative_interval: args["interval"]
+                .is_object()
+                .then(|| Relative(args["interval"].clone())),
         })
     }
 
@@ -221,13 +475,7 @@ impl Schedule {
                     Zone::Fixed(tz) => at(cron, date.with_timezone(tz), forward, inclusive),
                 }
             }
-            Frequency::Calendar(months) if !inclusive => {
-                if forward {
-                    date.checked_add_months(*months)
-                } else {
-                    date.checked_sub_months(*months)
-                }
-            }
+            Frequency::Calendar(delta) if !inclusive => delta.shift(date, forward),
             Frequency::Delta(d) if !inclusive => {
                 date.checked_add_signed(if forward { *d } else { -*d })
             }
@@ -235,10 +483,51 @@ impl Schedule {
         }
     }
 
+    pub fn partition(&self, args: &Value, run: &str) -> Result<(String, String)> {
+        let mut date = parse(run)?;
+        let offset = args["run_offset"].as_i64().unwrap_or_default();
+        for _ in 0..offset.unsigned_abs() {
+            date = self.boundary(date, offset > 0, false).ok_or(INVALID)?;
+        }
+        let format = args["key_format"].as_str().ok_or(INVALID)?;
+        if chrono::format::StrftimeItems::new(format)
+            .any(|item| matches!(item, chrono::format::Item::Error))
+        {
+            return Err(INVALID);
+        }
+        let key = match &self.frequency {
+            Frequency::Cron(_, Zone::Named(tz)) => {
+                date.with_timezone(tz).format(format).to_string()
+            }
+            Frequency::Cron(_, Zone::Fixed(tz)) => {
+                date.with_timezone(tz).format(format).to_string()
+            }
+            _ => return Err(INVALID),
+        };
+        Ok((key, date.format(FORMAT).to_string()))
+    }
+
+    fn interval_start(&self, date: Date) -> Option<Date> {
+        if let Some(delta) = &self.relative_interval {
+            delta.shift(date, false)
+        } else {
+            date.checked_sub_signed(self.lookback?)
+        }
+    }
+
     pub fn manual(&self, logical: &str) -> Result<(String, String)> {
         let date = parse(logical)?;
-        let (start, end) = if let Some(offset) = self.lookback {
-            (date.checked_sub_signed(offset).ok_or(INVALID)?, date)
+        let (start, end) = if let Frequency::Events(events, true) = &self.frequency {
+            let event = events
+                .iter()
+                .rev()
+                .find(|d| **d <= date)
+                .or(events.first())
+                .copied()
+                .unwrap_or(date);
+            (event, event)
+        } else if self.lookback.is_some() {
+            (self.interval_start(date).ok_or(INVALID)?, date)
         } else {
             let end = self.boundary(date, false, true).ok_or(INVALID)?;
             (self.boundary(end, false, false).ok_or(INVALID)?, end)
@@ -292,13 +581,17 @@ impl Schedule {
         let catchup = dag["catchup"].as_bool().ok_or(INVALID)?;
         // A valid timetable may have no remaining occurrence. Keep the
         // definition and clear the next-run columns in that case.
+        let mut args = &dag["timetable"]["__var"];
+        if let Some(nested) = args.get("timetable") {
+            args = &nested["__var"];
+        }
         Ok(self.next_interval(
             now,
             earliest,
             latest,
             previous,
             catchup,
-            &dag["timetable"]["__var"]["run_immediately"],
+            &args["run_immediately"],
         ))
     }
 
@@ -311,8 +604,29 @@ impl Schedule {
         catchup: bool,
         immediate: &Value,
     ) -> Option<(String, String)> {
+        if let Frequency::Events(events, _) = &self.frequency {
+            let event = events.iter().find(|d| {
+                (catchup || **d >= now)
+                    && earliest.is_none_or(|start| **d >= start)
+                    && previous.is_none_or(|(_, end)| **d > end)
+                    && latest.is_none_or(|end| **d <= end)
+            })?;
+            let text = event.format(FORMAT).to_string();
+            return Some((text.clone(), text));
+        }
+        if let Frequency::Multiple(items) = &self.frequency {
+            return items
+                .iter()
+                .filter_map(|schedule| {
+                    schedule.next_interval(now, earliest, latest, previous, catchup, immediate)
+                })
+                .min();
+        }
         let (start, end, check) = match self.name.as_str() {
-            "NullTimetable" | "AssetTriggeredTimetable" => return None,
+            "NullTimetable"
+            | "AssetTriggeredTimetable"
+            | "PartitionedAssetTimetable"
+            | "PartitionedAtRuntime" => return None,
             "OnceTimetable" if previous.is_some() => return None,
             "OnceTimetable" => {
                 let date = earliest.unwrap_or(now);
@@ -335,7 +649,9 @@ impl Schedule {
                     } else {
                         ((future - past) / 10).max(Duration::minutes(5))
                     };
-                    if immediate.as_bool() == Some(true) || now - past <= buffer {
+                    if immediate.as_bool() == Some(true)
+                        || (immediate != false && now - past <= buffer)
+                    {
                         past
                     } else {
                         future
@@ -347,7 +663,7 @@ impl Schedule {
                         end = end.max(self.boundary(date, true, true)?);
                     }
                 }
-                (end.checked_sub_signed(self.lookback?)?, end, end)
+                (self.interval_start(end)?, end, end)
             }
             _ => {
                 let mut start = match earliest {
@@ -356,15 +672,26 @@ impl Schedule {
                 };
                 if !catchup {
                     let end = match self.frequency {
-                        Frequency::Calendar(months) => {
-                            // Month-end clamping carries into each subsequent boundary.
-                            let mut end = earliest.unwrap_or(now);
-                            while let Some(next) =
-                                end.checked_add_months(months).filter(|next| *next <= now)
+                        Frequency::Calendar(ref delta) => {
+                            if delta.0.get("years").is_none()
+                                && delta.0.get("months").is_none()
+                                && delta.duration() > Duration::zero()
                             {
-                                end = next;
+                                let step = delta.duration().num_microseconds()?;
+                                Date::from_timestamp_micros(
+                                    now.timestamp_micros().div_euclid(step) * step,
+                                )?
+                            } else {
+                                // Month-end clamping carries into each subsequent boundary.
+                                let mut end = earliest.unwrap_or(now);
+                                while let Some(next) = delta
+                                    .shift(end, true)
+                                    .filter(|next| *next > end && *next <= now)
+                                {
+                                    end = next;
+                                }
+                                end
                             }
-                            end
                         }
                         Frequency::Delta(d) => {
                             let step = d.num_microseconds()?;

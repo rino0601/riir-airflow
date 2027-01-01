@@ -1,5 +1,9 @@
+pub(crate) mod allowed_key;
 pub(crate) mod base;
 pub(crate) mod chain;
+pub(crate) mod fixed_key;
 pub(crate) mod identity;
+pub(crate) mod product;
+pub(crate) mod temporal;
 pub(crate) mod wait_policy;
 pub(crate) mod window;

@@ -415,6 +415,7 @@ pub(crate) fn store_local_scan(
     snapshots: &mut [crate::dag_store::Snapshot],
     scan: &crate::local_dags::BundleRefresh,
     threshold: Option<i32>,
+    keys: &str,
     hash: impl Fn(String) -> Result<String, Error>,
 ) -> Result<(), Error> {
     let mut db = open_database(database)?;
@@ -464,7 +465,7 @@ pub(crate) fn store_local_scan(
         )?;
     }
     // Fresh snapshots reactivate their own IDs, including moves between files.
-    crate::dag_store::store_scan(&tx, snapshots, scan, hash)?;
+    crate::dag_store::store_scan(&tx, snapshots, scan, secret_cipher(keys)?.as_ref(), hash)?;
     tx.commit()?;
     Ok(())
 }
@@ -705,7 +706,16 @@ impl ManualRun {
         let payload: Value =
             serde_json::from_str(&data).map_err(|_| Error::Invalid("Invalid serialized DAG"))?;
         let dag = &payload["dag"];
-        let tt = &dag["timetable"];
+        let mut tt = &dag["timetable"];
+        if matches!(
+            tt["__type"].as_str(),
+            Some(
+                "airflow.timetables.assets.AssetAndTimeSchedule"
+                    | "airflow.timetables.assets.AssetOrTimeSchedule"
+            )
+        ) {
+            tt = &tt["__var"]["timetable"];
+        }
         let path = tt["__type"]
             .as_str()
             .ok_or(Error::Invalid("Invalid timetable"))?;

@@ -16,6 +16,8 @@ pub(crate) struct Snapshot {
     pub paused: bool,
 }
 
+type WatchedAssets = std::collections::BTreeSet<i64>;
+
 fn key() -> String {
     Uuid::now_v7().simple().to_string()
 }
@@ -24,10 +26,12 @@ pub(crate) fn store_scan(
     tx: &Transaction<'_>,
     snapshots: &mut [Snapshot],
     scan: &crate::local_dags::BundleRefresh,
+    cipher: Option<&fernet::MultiFernet>,
     hash: impl Fn(String) -> Result<String, crate::dag_test::Error>,
 ) -> Result<(), crate::dag_test::Error> {
-    for snapshot in snapshots {
-        snapshot.write(tx, &scan.version, &hash)?;
+    let mut watchers = WatchedAssets::new();
+    for snapshot in snapshots.iter_mut() {
+        snapshot.write(tx, &scan.version, &hash, &mut watchers)?;
     }
     let files = &scan.files;
     for file @ (bundle, path) in &files.parsed {
@@ -57,6 +61,32 @@ pub(crate) fn store_scan(
             [bundle, path],
         )?;
     }
+    // Eligibility depends on all references after the bundle has been refreshed.
+    let mut stale = tx.prepare("SELECT dag_id FROM dag WHERE bundle_name=? AND is_stale")?;
+    for id in stale.query_map([&scan.name], |row| row.get::<_, String>(0))? {
+        collect_previous_watchers(tx, &id?, &mut watchers)?;
+    }
+    let now = scan.started.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+    for asset in watchers {
+        sync_watchers(tx, asset, &now, cipher)?;
+    }
+    Ok(())
+}
+
+fn collect_previous_watchers(
+    tx: &Transaction<'_>,
+    dag_id: &str,
+    collected: &mut WatchedAssets,
+) -> rusqlite::Result<()> {
+    let mut previous_watchers = tx.prepare_cached(
+        "SELECT DISTINCT asset_id FROM asset_watcher WHERE asset_id IN (
+            SELECT asset_id FROM dag_schedule_asset_reference WHERE dag_id=?1
+            UNION SELECT asset_id FROM task_outlet_asset_reference WHERE dag_id=?1
+            UNION SELECT asset_id FROM task_inlet_asset_reference WHERE dag_id=?1)",
+    )?;
+    for id in previous_watchers.query_map([dag_id], |row| row.get::<_, i64>(0))? {
+        collected.insert(id?);
+    }
     Ok(())
 }
 
@@ -79,17 +109,27 @@ fn store_asset(
     Ok(id)
 }
 
+fn store_alias(tx: &Transaction<'_>, name: &str, group: &str) -> rusqlite::Result<i64> {
+    tx.query_row(r#"INSERT INTO asset_alias(name,"group") VALUES(?,?) ON CONFLICT(name) DO UPDATE SET "group"=excluded."group" RETURNING id"#,[name,group],|row|row.get(0))
+}
+
 fn sync_task_assets(
     tx: &Transaction<'_>,
     dag_id: &str,
     now: &str,
     dag: &serde_json::Value,
+    collected: &mut WatchedAssets,
 ) -> Result<(), crate::dag_test::Error> {
     for task in dag["tasks"].as_array().into_iter().flatten() {
         let task = &task["__var"];
+        let ports = if task["_is_mapped"] == true {
+            &task["partial_kwargs"]
+        } else {
+            task
+        };
         for field in ["inlets", "outlets"] {
-            for item in task[field].as_array().into_iter().flatten() {
-                if item["__type"] == "asset_ref" {
+            for item in ports[field].as_array().into_iter().flatten() {
+                if !matches!(item["__type"].as_str(), Some("asset" | "asset_alias")) {
                     continue;
                 }
                 let asset = &item["__var"];
@@ -99,6 +139,10 @@ fn sync_task_assets(
                         .map(str::to_owned)
                         .ok_or(crate::dag_test::Error::Invalid("Invalid task asset"))
                 };
+                if item["__type"] == "asset_alias" {
+                    store_alias(tx, &text(&asset["name"])?, &text(&asset["group"])?)?;
+                    continue;
+                }
                 let id = store_asset(
                     tx,
                     now,
@@ -107,6 +151,7 @@ fn sync_task_assets(
                     &text(&asset["group"])?,
                     &asset["extra"],
                 )?;
+                collected.insert(id);
                 let task_id = text(&task["task_id"])?;
                 if field == "outlets" {
                     let ac = &asset["access_control"];
@@ -122,27 +167,126 @@ fn sync_task_assets(
     Ok(())
 }
 
+fn sync_watchers(
+    tx: &Transaction<'_>,
+    asset: i64,
+    now: &str,
+    cipher: Option<&fernet::MultiFernet>,
+) -> Result<(), crate::dag_test::Error> {
+    // A watcher belongs to the asset. A scan can cover just one of its DAGs.
+    // Read only the latest definition of each referencing DAG, never historical versions.
+    let mut declarations=tx.prepare(r#"
+        WITH RECURSIVE owners AS (
+            SELECT dag_id FROM dag_schedule_asset_reference WHERE asset_id=?1
+            UNION SELECT dag_id FROM task_outlet_asset_reference WHERE asset_id=?1
+            UNION SELECT dag_id FROM task_inlet_asset_reference WHERE asset_id=?1
+        ), definitions AS (
+            SELECT d.dag_id, s.data->'$.dag' AS dag FROM owners JOIN dag d USING(dag_id)
+            JOIN serialized_dag s ON s.dag_version_id=(
+                SELECT id FROM dag_version v WHERE v.dag_id=d.dag_id ORDER BY version_number DESC LIMIT 1
+            ) WHERE NOT d.is_stale
+        ), conditions(dag_id,node) AS (
+            SELECT dag_id,dag->'$.timetable.__var.asset_condition' FROM definitions
+            UNION ALL
+            SELECT c.dag_id,j.value FROM conditions c,json_each(c.node,'$.objects') j
+            WHERE c.node->>'$.__type' IN ('asset_all','asset_any')
+        ), tasks AS (
+            SELECT d.dag_id,coalesce(j.value->'$.__var.partial_kwargs',j.value->'$.__var') AS task
+            FROM definitions d,json_each(d.dag,'$.tasks') j
+        ), assets(dag_id,node) AS (
+            SELECT dag_id,node FROM conditions WHERE node->>'$.__type'='asset'
+            UNION ALL SELECT dag_id,j.value->'$.__var' FROM tasks,json_each(task,'$.inlets') j WHERE j.value->>'$.__type'='asset'
+            UNION ALL SELECT dag_id,j.value->'$.__var' FROM tasks,json_each(task,'$.outlets') j WHERE j.value->>'$.__type'='asset'
+        )
+        SELECT w.value FROM assets x JOIN asset a ON a.id=?1
+            AND a.name=x.node->>'$.name' AND a.uri=x.node->>'$.uri'
+        JOIN asset_active active ON active.name=a.name AND active.uri=a.uri
+        JOIN json_each(x.node,'$.watchers') w
+        WHERE EXISTS(SELECT 1 FROM dag_schedule_asset_reference r JOIN dag d USING(dag_id)
+            WHERE r.asset_id=?1 AND NOT d.is_paused AND NOT d.is_stale)
+        ORDER BY x.dag_id,w.key"#)?;
+    let mut keep = Vec::new();
+    for row in declarations.query_map([asset], |r| r.get::<_, String>(0))? {
+        let watcher: serde_json::Value = serde_json::from_str(&row?)
+            .map_err(|_| crate::dag_test::Error::Invalid("Invalid watcher"))?;
+        let trigger = &watcher["trigger"];
+        let class = trigger["classpath"]
+            .as_str()
+            .ok_or(crate::dag_test::Error::Invalid("Missing trigger class"))?;
+        let kwargs = &trigger["kwargs"];
+        let queue = trigger["queue"].as_str();
+        let mut existing=tx.prepare("SELECT DISTINCT t.id,t.kwargs FROM trigger t JOIN asset_watcher w ON t.id=w.trigger_id WHERE t.classpath=? AND t.queue IS ?")?;
+        let mut matches = existing.query(params![class, queue])?;
+        let mut id = None;
+        while let Some(row) = matches.next()? {
+            let text: String = row.get(1)?;
+            let data = match cipher {
+                Some(c) if !text.starts_with('{') => c.decrypt(&text).map_err(|_| {
+                    crate::dag_test::Error::Invalid("Cannot decrypt watcher arguments")
+                })?,
+                _ => text.into_bytes(),
+            };
+            if serde_json::from_slice::<serde_json::Value>(&data)
+                .ok()
+                .as_ref()
+                == Some(kwargs)
+            {
+                id = Some(row.get::<_, i64>(0)?);
+                break;
+            }
+        }
+        let id = if let Some(id) = id {
+            id
+        } else {
+            let text = kwargs.to_string();
+            let payload = cipher.map_or_else(|| text.clone(), |c| c.encrypt(text.as_bytes()));
+            tx.query_row("INSERT INTO trigger(classpath,kwargs,queue,created_date) VALUES(?,?,?,?) RETURNING id",params![class,payload,queue,now],|r|r.get(0))?
+        };
+        tx.execute("INSERT INTO asset_watcher(asset_id,trigger_id,name) VALUES(?,?,?) ON CONFLICT(asset_id,trigger_id) DO UPDATE SET name=excluded.name",params![asset,id,watcher["name"].as_str()])?;
+        keep.push(id);
+    }
+    tx.execute("DELETE FROM asset_watcher WHERE asset_id=? AND trigger_id NOT IN (SELECT value FROM json_each(?))",params![asset,serde_json::json!(keep).to_string()])?;
+    Ok(())
+}
+
 fn sync_condition(
     tx: &Transaction<'_>,
     dag_id: &str,
     now: &str,
     condition: &crate::dag_schedule::Condition,
+    collected: &mut WatchedAssets,
 ) -> Result<serde_json::Value, crate::dag_test::Error> {
     use crate::dag_schedule::Condition;
     use serde_json::json;
     match condition {
+        Condition::AssetAlias { name, group } => {
+            let id = store_alias(tx, name, group)?;
+            tx.execute("INSERT INTO dag_schedule_asset_alias_reference(alias_id,dag_id,created_at,updated_at) VALUES(?1,?2,?3,?3) ON CONFLICT DO NOTHING",params![id,dag_id,now])?;
+            Ok(json!({"alias":{"name":name,"group":group}}))
+        }
+        Condition::AssetRef { name, uri } => {
+            let (field, value) = match (name, uri) {
+                (Some(v), None) => ("name", v),
+                (None, Some(v)) => ("uri", v),
+                _ => return Err(crate::dag_test::Error::Invalid("Invalid asset reference")),
+            };
+            tx.execute(&format!("INSERT INTO dag_schedule_asset_{field}_reference({field},dag_id,created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING"),[value.as_str(),dag_id,now])?;
+            Ok(json!({"asset_ref":{(field):value}}))
+        }
         Condition::Asset {
             name,
             uri,
             group,
             extra,
             access_control,
+            ..
         } => {
             let id = store_asset(tx, now, name, uri, group, extra)?;
             tx.execute("INSERT INTO dag_schedule_asset_reference(asset_id,dag_id,allow_producer_teams,allow_global_producers,created_at,updated_at)
                 VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(asset_id,dag_id) DO UPDATE SET
                 allow_producer_teams=excluded.allow_producer_teams,allow_global_producers=excluded.allow_global_producers,updated_at=excluded.updated_at",
                 params![id,dag_id,access_control.get("producer_teams").unwrap_or(&json!([])).to_string(),access_control["allow_global"].as_bool().unwrap_or(true),now])?;
+            collected.insert(id);
             Ok(json!({"asset":{"name":name,"uri":uri,"group":group,"id":id}}))
         }
         Condition::AssetAll { objects } | Condition::AssetAny { objects } => {
@@ -153,7 +297,7 @@ fn sync_condition(
             };
             let children = objects
                 .iter()
-                .map(|child| sync_condition(tx, dag_id, now, child))
+                .map(|child| sync_condition(tx, dag_id, now, child, collected))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(json!({(key): children}))
         }
@@ -191,6 +335,7 @@ impl Snapshot {
         tx: &Transaction<'_>,
         revision: &crate::local_dags::BundleVersion,
         hash: &impl Fn(String) -> Result<String, crate::dag_test::Error>,
+        collected: &mut WatchedAssets,
     ) -> Result<(), crate::dag_test::Error> {
         let now: String =
             tx.query_row("SELECT strftime('%Y-%m-%d %H:%M:%f000','now')", [], |r| {
@@ -199,18 +344,20 @@ impl Snapshot {
         let payload: serde_json::Value = serde_json::from_str(&self.data)
             .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
         let dag = &payload["dag"];
-        let builtin;
-        let schedule = match &self.custom {
-            Some(tt) => tt,
-            None => {
-                builtin = crate::dag_schedule::Schedule::read(dag)?;
-                &builtin
-            }
-        };
+        let schedule = crate::dag_schedule::Schedule::with_plugin(dag, self.custom.take())?;
         let previous=tx.query_row("SELECT data_interval_start,data_interval_end FROM dag_run
             WHERE dag_id=? AND run_type IN ('scheduled','backfill') AND data_interval_end IS NOT NULL
             ORDER BY logical_date DESC LIMIT 1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let (start, end) = schedule.next(dag, &now, previous)?.unzip();
+        let (partition_key, partition_date) = if schedule.name == "CronPartitionTimetable" {
+            end.as_deref()
+                .map(|run| schedule.partition(&dag["timetable"]["__var"], run))
+                .transpose()?
+                .unzip()
+        } else {
+            (None, None)
+        };
+        let start = start.filter(|_| partition_key.is_none());
         let duplicate = tx
             .query_row(
                 "SELECT relative_fileloc,bundle_name FROM dag WHERE dag_id=?1 AND is_stale=0
@@ -227,26 +374,26 @@ impl Snapshot {
         tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,bundle_version,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
-        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,deadline,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end)
+        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,deadline,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end,next_dagrun_partition_key,next_dagrun_partition_date)
         VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?12,?5,?4->>'$.dag.dag_display_name',
-        ?4->>'$.dag.description',?6,?7,?8,0,?9,0,'[]',
+        ?4->>'$.dag.description',?6,?7,?8,?13,?9,?14,?15,
         ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
         EXISTS(SELECT 1 FROM json_each(?4,'$.dag.tasks') WHERE
             value->>'$.__var.max_active_tis_per_dag' IS NOT NULL OR value->>'$.__var.max_active_tis_per_dagrun' IS NOT NULL OR
             value->>'$.__var.partial_kwargs.max_active_tis_per_dag' IS NOT NULL OR value->>'$.__var.partial_kwargs.max_active_tis_per_dagrun' IS NOT NULL),
-        0,coalesce(?4->>'$.dag.fail_fast',0),?4->'$.dag.allowed_run_types',?4->>'$.dag.deadline',?10,?11,?10,?11)
+        0,coalesce(?4->>'$.dag.fail_fast',0),?4->'$.dag.allowed_run_types',?4->>'$.dag.deadline',?10,?11,?10,CASE WHEN ?16 IS NULL THEN ?11 END,?16,?17)
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
         bundle_version=excluded.bundle_version,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
         asset_expression=NULL,deadline=excluded.deadline,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
         timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
-        timetable_partitioned=0,timetable_periodic=excluded.timetable_periodic,timetable_asset_gated=0,partition_mapper_info='[]',
+        timetable_partitioned=excluded.timetable_partitioned,timetable_periodic=excluded.timetable_periodic,timetable_asset_gated=excluded.timetable_asset_gated,partition_mapper_info=excluded.partition_mapper_info,
         max_active_tasks=excluded.max_active_tasks,max_active_runs=excluded.max_active_runs,
         max_consecutive_failed_dag_runs=excluded.max_consecutive_failed_dag_runs,has_task_concurrency_limits=excluded.has_task_concurrency_limits,
         has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types=excluded.allowed_run_types,next_dagrun=excluded.next_dagrun,
         next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
-        next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
-        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version])?;
+        next_dagrun_partition_key=excluded.next_dagrun_partition_key,next_dagrun_partition_date=excluded.next_dagrun_partition_date",
+        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version,schedule.partitioned,schedule.gated,schedule.mappers.to_string(),partition_key,partition_date])?;
         tx.execute(
             "DELETE FROM dag_warning WHERE dag_id=? AND warning_type!='asset conflict'",
             [&self.id],
@@ -266,6 +413,7 @@ impl Snapshot {
             );
             insert.execute(params![self.id, "duplicate dag id", message, now])?;
         }
+        collect_previous_watchers(tx, &self.id, collected)?;
         // Remove references from the previous definition, preserving historical events.
         for table in [
             "dag_schedule_asset_name_reference",
@@ -279,14 +427,14 @@ impl Snapshot {
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE dag_id=?1"), [&self.id])?;
         }
-        sync_task_assets(tx, &self.id, &now, dag)?;
         if let Some(condition) = &schedule.condition {
-            let expression = sync_condition(tx, &self.id, &now, condition)?;
+            let expression = sync_condition(tx, &self.id, &now, condition, collected)?;
             tx.execute(
                 "UPDATE dag SET asset_expression=?1 WHERE dag_id=?2",
                 params![expression.to_string(), self.id],
             )?;
         }
+        sync_task_assets(tx, &self.id, &now, dag, collected)?;
         tx.execute(
             "INSERT INTO dag_tag(dag_id,name) SELECT ?1,value FROM json_each(?2,'$.dag.tags')",
             params![self.id, self.data],

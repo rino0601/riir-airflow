@@ -47,6 +47,11 @@ macro_rules! catalog {
         $add!(timetables::trigger::module, "airflow.sdk.definitions.timetables.trigger" =>
             &["airflow.sdk.bases.timetable"],
             &[]);
+        $add!(partition_mappers::allowed_key::module, "airflow.sdk.definitions.partition_mappers.allowed_key" => &["airflow.sdk.definitions.partition_mappers.base"], &[]);
+        $add!(partition_mappers::fixed_key::module, "airflow.sdk.definitions.partition_mappers.fixed_key" => &["airflow.sdk.definitions.partition_mappers.base"], &[]);
+        $add!(partition_mappers::temporal::module, "airflow.sdk.definitions.partition_mappers.temporal" => &["airflow.sdk.definitions.partition_mappers.base"], &[]);
+        $add!(timetables::events::module, "airflow.sdk.definitions.timetables.events" => &["airflow.sdk.bases.timetable"], &[]);
+        $add!(partition_mappers::product::module, "airflow.sdk.definitions.partition_mappers.product" => &["airflow.sdk.definitions.partition_mappers.base"], &[]);
         $add!(timetables::assets::module, "airflow.sdk.definitions.timetables.assets" =>
             &["airflow.sdk.bases.timetable",
               "airflow.sdk.definitions.partition_mappers.identity",

@@ -26,6 +26,7 @@ use super::python::sdk::definitions::decorators;
 use super::python::sdk::definitions::edges;
 use super::python::sdk::definitions::mappedoperator;
 use super::python::sdk::definitions::param;
+use super::python::sdk::definitions::partition_mappers;
 use super::python::sdk::definitions::partition_mappers::base as partition_mapper;
 use super::python::sdk::definitions::partition_mappers::chain as chain_mapper;
 use super::python::sdk::definitions::partition_mappers::identity as identity_mapper;

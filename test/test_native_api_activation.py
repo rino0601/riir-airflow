@@ -2657,6 +2657,34 @@ if os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] == "True":
                   start_date=pendulum.datetime(2024, 1, 31))
 assets = DAG("assets", schedule=[a, Asset("b") | Asset("c")])
 direct = DAG("direct", schedule=a)
+import airflow.sdk as sdk
+from airflow.triggers.base import BaseEventTrigger, TriggerEvent
+
+class WatchTrigger(BaseEventTrigger):
+    def serialize(self):
+        return "__main__.WatchTrigger", {"poll": 3}
+
+    async def run(self):
+        yield TriggerEvent("ready")
+
+alias = sdk.AssetAlias("feed")
+watched = Asset("watched", watchers=[sdk.AssetWatcher("signal", WatchTrigger())])
+by_name = Asset.ref(name="orders")
+by_uri = Asset.ref(uri="s3://bucket/orders")
+lookup = DAG("lookup", is_paused_upon_creation=False, schedule=(alias | by_name) & (by_uri | watched))
+rollup = sdk.RollupMapper(upstream_mapper=sdk.StartOfDayMapper(), window=sdk.DayWindow())
+partitioned = DAG("partitioned", schedule=sdk.PartitionedAssetTimetable(
+    a & by_name, partition_mapper_config={a: rollup}))
+runtime_keys = DAG("runtime_keys", schedule=sdk.PartitionedAtRuntime())
+if os.environ["DAG_TEST_NATIVE"] == "True":
+    # Stock 3.4.0 omits _summary when encoding SDK events but requires it on read.
+    events = DAG("events", schedule=sdk.EventsTimetable([pendulum.datetime(2030, 3, 1), pendulum.datetime(2030, 2, 1)]))
+    midnight = DAG("midnight", schedule=relativedelta(months=1, hour=0),
+                   start_date=pendulum.datetime(2024, 1, 31, 12), catchup=True)
+with DAG("lineage", schedule=None) as lineage:
+    BaseOperator(task_id="publish", outlets=[alias], inlets=[by_name])
+
+
 with DAG("grouped", schedule=None) as grouped:
     start = BaseOperator(task_id="start")
     with TaskGroup("outer", tooltip="group") as outer:
@@ -2671,6 +2699,12 @@ with DAG("grouped", schedule=None) as grouped:
 dates = dict(start_date=pendulum.datetime(2024, 1, 1, 9, 15, tz="Asia/Seoul"),
              end_date=pendulum.datetime(2025, 1, 1), catchup=True)
 scheduled = DAG("scheduled", schedule="@daily", **dates)
+mixed = DAG("mixed", schedule=relativedelta(months=1, days=2, hours=3), **dates)
+cron = sdk.CronTriggerTimetable("0 3 * * *", timezone="UTC")
+either = DAG("either", schedule=sdk.AssetOrTimeSchedule(assets=a, timetable=cron), **dates)
+both = DAG("both", schedule=sdk.AssetAndTimeSchedule(assets=a, timetable=cron), **dates)
+keyed = DAG("keyed", schedule=sdk.CronPartitionTimetable("0 3 * * *", timezone="UTC", run_offset=-1), **dates)
+multi = DAG("multi", schedule=sdk.MultipleCronTriggerTimetable("0 3 * * *", "0 7 * * *", timezone="UTC"), **dates)
 dag = assets if os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] == "True" else scheduled
 with DAG("delta", schedule=timedelta(hours=2), **dates) as sibling:
     policy = ExceptionRetryPolicy(rules=[RetryRule(
@@ -2717,7 +2751,34 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                 d.next_dagrun_data_interval_end FROM dag d JOIN serialized_dag s USING(dag_id)
                 JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
                 ORDER BY d.dag_id""").fetchall()
-            assert len(rows) == (1 if single else 10 + interval)
+            if native and not single:
+                event = next(
+                    row
+                    for row in rows
+                    if json.loads(row[0])["dag"]["dag_id"] == "events"
+                )
+                assert event[6] == "2 events"
+                assert event[7].startswith("2 events between 2030-02-01")
+                assert event[-1] == "2030-02-01 00:00:00.000000"
+                rows.remove(event)
+                midnight = next(
+                    row
+                    for row in rows
+                    if json.loads(row[0])["dag"]["dag_id"] == "midnight"
+                )
+                assert (
+                    json.loads(midnight[0])["dag"]["timetable"]["__var"]["delta"][
+                        "hour"
+                    ]
+                    == 0
+                )
+                assert midnight[-1] == (
+                    "2024-02-29 00:00:00.000000"
+                    if interval
+                    else "2024-01-31 12:00:00.000000"
+                )
+                rows.remove(midnight)
+            assert len(rows) == (1 if single else 19 + interval)
             if not single:
                 assert db.execute(
                     "SELECT next_dagrun, next_dagrun_create_after FROM dag WHERE dag_id='expired'"
@@ -2760,8 +2821,27 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                 )
                 if expr != "null"
             }
-            assert len(refs) == (0 if single else 4)
+            assert len(refs) == (0 if single else 8)
+            mappings = [
+                (key, json.loads(info), *flags)
+                for key, info, *flags in db.execute(
+                    "SELECT dag_id,partition_mapper_info,timetable_partitioned,next_dagrun_partition_key,next_dagrun_partition_date FROM dag WHERE dag_id NOT IN ('events','midnight') ORDER BY dag_id"
+                )
+            ]
+            references = db.execute("""
+                SELECT dag_id,name FROM dag_schedule_asset_name_reference
+                UNION ALL SELECT dag_id,uri FROM dag_schedule_asset_uri_reference
+                UNION ALL SELECT dag_id,name FROM dag_schedule_asset_alias_reference JOIN asset_alias ON alias_id=id
+                ORDER BY 1,2""").fetchall()
+            watchers = db.execute("""
+                SELECT a.name,w.name,t.classpath,t.queue FROM asset_watcher w
+                JOIN trigger t ON w.trigger_id=t.id JOIN asset a ON a.id=w.asset_id
+                ORDER BY 1,2""").fetchall()
+            assert len(watchers) == (0 if single else 1)
             return (
+                mappings,
+                watchers,
+                references,
                 [(json.loads(data), *metadata) for data, *metadata in rows],
                 runs,
                 refs,
@@ -2792,9 +2872,49 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
             (root / "same.py").write_text(
                 f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n'
             )
+    (tmp_path / "first/same.py").write_text(
+        'from airflow.sdk import Asset, DAG\ndag = DAG("first", schedule=Asset("feed"), is_paused_upon_creation=False)\n'
+    )
+    watched_file = tmp_path / "second/same.py"
+    original = (
+        watched_file.read_text()
+        + 'from airflow.sdk import Asset\nother = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)\n'
+    )
+    watcher_source = """
+from airflow.sdk import DAG, Asset, AssetWatcher
+from airflow.triggers.base import BaseEventTrigger, TriggerEvent
+
+class Ready(BaseEventTrigger):
+    def serialize(self):
+        return "feed.Ready", {"name": "feed"}
+
+    async def run(self):
+        yield TriggerEvent("ready")
+
+"""
+    watched_file.write_text(
+        watcher_source
+        + """
+feed = Asset("feed", watchers=[AssetWatcher("ready", Ready())])
+dag = DAG("second", schedule=feed, is_paused_upon_creation=False)
+other = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)
+"""
+    )
+
+    def watched_dag(name):
+        return (
+            watcher_source
+            + f'feed = Asset("{name}", watchers=[AssetWatcher("{name}", Ready())])\ndag = DAG("{name}", schedule=feed, is_paused_upon_creation=False)\n'
+        )
+
+    failed_file = tmp_path / "first/failed.py"
+    removed_file = tmp_path / "empty/removed.py"
+    failed_file.write_text(watched_dag("failed"))
+    removed_file.write_text(watched_dag("removed"))
     env = dict(
         env,
         AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__DAG_PROCESSOR__STALE_DAG_THRESHOLD="0",
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
     )
@@ -2802,6 +2922,11 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
     with closing(sqlite3.connect(database)) as db:
         for broken in (False, True):
             if broken:
+                failed_file.write_text(
+                    'from airflow.sdk import DAG\nraise ValueError("failed")\n'
+                )
+                removed_file.unlink()
+                watched_file.write_text(original)
                 (tmp_path / "first/same.py").write_text(
                     'from airflow.sdk import DAG\nraise ValueError("failed")\n'
                 )
@@ -2813,14 +2938,20 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
                 timeout=90,
             )
             assert db.execute(
+                "SELECT name FROM asset_watcher ORDER BY name"
+            ).fetchall() == ([] if broken else [("failed",), ("ready",), ("removed",)])
+            assert db.execute(
                 "SELECT name FROM dag_bundle WHERE active AND last_refreshed IS NOT NULL ORDER BY name"
             ).fetchall() == [("empty",), ("first",), ("second",)]
             assert db.execute(
                 """SELECT dag_id, bundle_name, relative_fileloc, has_import_errors
                    FROM dag ORDER BY dag_id"""
             ).fetchall() == [
+                ("failed", "first", "failed.py", broken),
                 ("first", "first", "same.py", broken),
+                ("removed", "empty", "removed.py", False),
                 ("second", "second", "same.py", False),
+                ("shared", "second", "same.py", False),
             ]
             assert db.execute("SELECT count(*) FROM dag_run").fetchone() == (0,)
 

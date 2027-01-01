@@ -10,7 +10,8 @@ import pytest
 
 
 @pytest.mark.differential
-def test_plugin_timetable(tmp_path, compat_runtime, migrated_db_factory):
+@pytest.mark.parametrize("combined", [False, True])
+def test_plugin_timetable(tmp_path, compat_runtime, migrated_db_factory, combined):
     dist = tmp_path / "report_schedule-1.0.dist-info"
     dist.mkdir()
     (dist / "METADATA").write_text("Name: report-schedule\nVersion: 1.0\n")
@@ -60,7 +61,11 @@ class ReportPlugin(AirflowPlugin):
         source[: source.index("with DAG")]
         + """
 from report_schedule import Report
-dag = DAG("report", schedule=Report(7, ("west", "east")))
+from airflow.sdk import Asset, AssetOrTimeSchedule
+schedule = Report(7, ("west", "east"))
+if os.environ["COMBINED"] == "True":
+    schedule = AssetOrTimeSchedule(assets=Asset("report-input"), timetable=schedule)
+dag = DAG("report", schedule=schedule)
 """
         + source[source.index("if __name__") :].replace(
             "dag.test(**options)",
@@ -83,6 +88,7 @@ dag = DAG("report", schedule=Report(7, ("west", "east")))
             AIRFLOW__CORE__LOAD_EXAMPLES="False",
             AIRFLOW__CORE__EXECUTOR="LocalExecutor",
             DAG_TEST_NATIVE=str(native),
+            COMBINED=str(combined),
             BUNDLE_TEST_DATE="2024-03-02T12:34:00+00:00",
         )
         database = migrated_db_factory.prepare(home, env)

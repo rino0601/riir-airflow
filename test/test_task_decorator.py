@@ -62,6 +62,12 @@ def test_task_decorator(tmp_path, migrated_db_factory, mode):
     ):
         assert message in result.stdout, result.stdout
     with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
+        assert (
+            db.execute("""SELECT task.value->>'$.__var.partial_kwargs.python_callable_name'
+            FROM serialized_dag, json_each(data, '$.dag.tasks') task
+            WHERE dag_id='decorator_probe' AND task.value->>'$.__var.task_id'='bound_sum'""").fetchone()
+            == ("sum_values",)
+        )
         assert dict(
             db.execute(
                 "SELECT task_id, state FROM task_instance WHERE dag_id = 'conditions' AND working_set IS TRUE"

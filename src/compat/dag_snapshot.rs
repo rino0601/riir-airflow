@@ -135,6 +135,22 @@ fn expansion(input: Obj<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(data)
 }
 
+fn callable_name(mut callable: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = callable.py();
+    let partial = py.import("functools")?.getattr("partial")?;
+    while callable.is_instance(&partial)? && !callable.hasattr("__qualname__")? {
+        callable = callable.getattr("func")?;
+    }
+    let name = if callable.hasattr("__qualname__")? {
+        callable.getattr("__qualname__")?
+    } else if callable.hasattr("__name__")? {
+        callable.getattr("__name__")?
+    } else {
+        callable.get_type().getattr("__qualname__")?
+    };
+    Ok(name)
+}
+
 fn operator<'py>(
     task: &Obj<'py>,
     products: &mut Vec<(String, String)>,
@@ -235,7 +251,7 @@ fn operator<'py>(
         for (key, value) in task.getattr("partial_kwargs")?.cast::<PyDict>()?.iter() {
             let name = key.extract::<&str>()?;
             if name == "python_callable" && value.is_callable() {
-                partial.set_item("python_callable_name", value.getattr("__qualname__")?)?;
+                partial.set_item("python_callable_name", callable_name(value)?)?;
                 continue;
             }
             if matches!(
@@ -268,18 +284,7 @@ fn operator<'py>(
         data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
         data.set_item("_operator_name", task.getattr("operator_name")?)?;
         if active(task, &["python_callable"])? {
-            let mut callable = task.getattr("python_callable")?;
-            let partial = py.import("functools")?.getattr("partial")?;
-            while callable.is_instance(&partial)? && !callable.hasattr("__qualname__")? {
-                callable = callable.getattr("func")?;
-            }
-            let name = if callable.hasattr("__qualname__")? {
-                callable.getattr("__qualname__")?
-            } else if callable.hasattr("__name__")? {
-                callable.getattr("__name__")?
-            } else {
-                callable.get_type().getattr("__qualname__")?
-            };
+            let name = callable_name(task.getattr("python_callable")?)?;
             data.set_item("python_callable_name", name)?;
         }
 
@@ -363,7 +368,7 @@ fn template_field(value: Obj<'_>) -> PyResult<Obj<'_>> {
         return Ok(values.into_any());
     }
     if value.is_callable() {
-        let name = value.getattr("__qualname__")?;
+        let name = callable_name(value)?;
         return Ok(PyString::new(py, &format!("<callable {name}>")).into_any());
     }
     let ty = value.get_type();

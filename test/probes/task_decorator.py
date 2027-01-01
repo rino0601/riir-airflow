@@ -290,7 +290,14 @@ def add(x, y, *, ti) -> dict[str, int]:
     return {"total": x + y}
 
 
+def sum_values(x, y):
+    return x + y
+
+
 with DAG("decorator_probe", schedule=None):
+    PythonOperator.partial(
+        task_id="bound_sum", python_callable=partial(sum_values, 1)
+    ).expand(op_args=[[2], [3]])
     op = add(1, y=2).operator
     assert isinstance(op, decorator.DecoratedOperator)
     assert isinstance(op, PythonOperator)

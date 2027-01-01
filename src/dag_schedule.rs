@@ -31,6 +31,7 @@ enum Frequency {
     Delta(Duration),
     Calendar(chrono::Months),
     Simple,
+    Plugin(bool),
 }
 
 #[derive(serde::Deserialize)]
@@ -63,6 +64,17 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    pub fn plugin(name: String, summary: String, description: String, periodic: bool) -> Self {
+        Self {
+            name,
+            summary,
+            description,
+            frequency: Frequency::Plugin(periodic),
+            condition: None,
+            lookback: None,
+        }
+    }
+
     pub fn read(dag: &Value) -> Result<Self> {
         let timetable = &dag["timetable"];
         let name = timetable["__type"]
@@ -181,7 +193,11 @@ impl Schedule {
     }
 
     pub fn periodic(&self) -> bool {
-        !matches!(self.frequency, Frequency::Simple)
+        match self.frequency {
+            Frequency::Simple => false,
+            Frequency::Plugin(periodic) => periodic,
+            _ => true,
+        }
     }
 
     fn boundary(&self, date: Date, forward: bool, inclusive: bool) -> Option<Date> {
@@ -239,6 +255,10 @@ impl Schedule {
         now: &str,
         last: Option<(String, String)>,
     ) -> Result<Option<(String, String)>> {
+        // A plugin's periodic flag is metadata, not a built-in recurrence rule.
+        if matches!(self.frequency, Frequency::Plugin(_)) {
+            return Ok(None);
+        }
         let now = parse(now)?;
         let timestamp = |value: &Value| -> Result<Option<Date>> {
             if value.is_null() {

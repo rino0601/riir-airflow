@@ -686,24 +686,52 @@ pub(crate) struct ManualRun {
 }
 
 impl ManualRun {
-    pub fn create(self, database: &str) -> Result<i64, Error> {
-        let mut db = open_database(database)?;
-        db.pragma_update(None, "foreign_keys", true)?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // A concurrent parse may have superseded the snapshot since bundle sync.
-        let (version, data): (String,String) = tx.query_row(
+    fn stored(&self, db: &Connection) -> Result<(String, String), Error> {
+        Ok(db.query_row(
             "SELECT v.id,s.data FROM dag_version v JOIN serialized_dag s ON s.dag_version_id=v.id
              WHERE v.dag_id=?1 AND v.version_number=(SELECT max(version_number) FROM dag_version WHERE dag_id=?1)
-             AND s.dag_hash=?2 AND v.bundle_name=?3",params![self.dag,self.hash,self.bundle],|r|Ok((r.get(0)?,r.get(1)?)))?;
+             AND s.dag_hash=?2 AND v.bundle_name=?3",params![self.dag,self.hash,self.bundle],|r|Ok((r.get(0)?,r.get(1)?)))?)
+    }
+
+    pub fn create(
+        self,
+        database: &str,
+        plugin_interval: impl FnOnce(&str, &Value, &str) -> pyo3::PyResult<(String, String)>,
+    ) -> pyo3::PyResult<i64> {
+        let db = open_database(database)?;
+        let (version, data) = self.stored(&db)?;
         let payload: Value =
             serde_json::from_str(&data).map_err(|_| Error::Invalid("Invalid serialized DAG"))?;
-        let schedule = crate::dag_schedule::Schedule::read(&payload["dag"])?;
-        let (interval_start, interval_end) = self
-            .logical
-            .as_deref()
-            .map(|d| schedule.manual(d))
-            .transpose()?
-            .unzip();
+        let dag = &payload["dag"];
+        let tt = &dag["timetable"];
+        let path = tt["__type"]
+            .as_str()
+            .ok_or(Error::Invalid("Invalid timetable"))?;
+        let interval = match self.logical.as_deref() {
+            None => None,
+            Some(logical) if crate::scheduler::is_core_scheduling_class(path) => {
+                Some(crate::dag_schedule::Schedule::read(dag)?.manual(logical)?)
+            }
+            Some(logical) => Some(plugin_interval(path, &tt["__var"], logical)?),
+        };
+        Ok(self.insert(db, version, data, interval)?)
+    }
+
+    fn insert(
+        self,
+        mut db: Connection,
+        version: String,
+        data: String,
+        interval: Option<(String, String)>,
+    ) -> Result<i64, Error> {
+        db.pragma_update(None, "foreign_keys", true)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Plugin code runs without holding a write lock. Reject concurrent reparses.
+        let current = self.stored(&tx)?;
+        if current.0 != version || current.1 != data {
+            return Err(Error::Invalid("DAG changed during manual run creation"));
+        }
+        let (interval_start, interval_end) = interval.unzip();
         let run = if self.logical.is_some() {
             // The FK cascade also removes the old working set. A later failure
             // rolls back the replacement including all dependent rows.

@@ -3,6 +3,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 pub(crate) struct Snapshot {
+    pub custom: Option<crate::dag_schedule::Schedule>,
     pub id: String,
     pub bundle: String,
     pub data: String,
@@ -196,7 +197,14 @@ impl Snapshot {
         let payload: serde_json::Value = serde_json::from_str(&self.data)
             .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
         let dag = &payload["dag"];
-        let schedule = crate::dag_schedule::Schedule::read(dag)?;
+        let builtin;
+        let schedule = match &self.custom {
+            Some(tt) => tt,
+            None => {
+                builtin = crate::dag_schedule::Schedule::read(dag)?;
+                &builtin
+            }
+        };
         let previous=tx.query_row("SELECT data_interval_start,data_interval_end FROM dag_run
             WHERE dag_id=? AND run_type IN ('scheduled','backfill') AND data_interval_end IS NOT NULL
             ORDER BY logical_date DESC LIMIT 1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;

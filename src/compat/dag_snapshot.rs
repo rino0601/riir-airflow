@@ -224,7 +224,6 @@ fn operator<'py>(
             "executor_config",
             "max_active_tis_per_dag",
             "max_active_tis_per_dagrun",
-            "has_retry_policy",
             "start_trigger_args",
         ],
     )? {

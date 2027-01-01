@@ -297,10 +297,30 @@ fn timetable<'py>(dag: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         for (key, required) in [("delta", !cron), ("interval", trigger)] {
             if required {
                 let value = tt.getattr(key)?;
-                if !value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
+                if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
+                    args.set_item(key, value.call_method0("total_seconds")?)?;
+                } else if key == "delta"
+                    && value.is_instance(
+                        &py.import("dateutil.relativedelta")?
+                            .getattr("relativedelta")?,
+                    )?
+                {
+                    let parts = PyDict::new(py);
+                    for (field, part) in value.getattr("__dict__")?.cast::<PyDict>()?.iter() {
+                        let name = field.extract::<String>()?;
+                        if !name.starts_with('_') && part.is_truthy()? {
+                            if !matches!(name.as_str(), "months" | "years")
+                                || part.extract::<i64>()? < 0
+                            {
+                                return Ok(None);
+                            }
+                            parts.set_item(field, part)?;
+                        }
+                    }
+                    args.set_item(key, parts)?;
+                } else {
                     return Ok(None);
                 }
-                args.set_item(key, value.call_method0("total_seconds")?)?;
             }
         }
         (module, name)

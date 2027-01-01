@@ -58,10 +58,10 @@ const NATIVE_TASK_REQUIREMENTS: &str = "NOT coalesce(d.has_task_concurrency_limi
     AND t.region_index = -1 AND r.backfill_id IS NULL
     AND (r.run_type = 'manual' OR (
         r.run_type = 'scheduled' AND r.triggered_by = 'TIMETABLE'
-        AND d.timetable_type IN ('CronDataIntervalTimetable', 'CronTriggerTimetable',
+        AND (coalesce(r.bundle_version,'') != '' OR (d.timetable_type IN ('CronDataIntervalTimetable', 'CronTriggerTimetable',
             'DeltaDataIntervalTimetable', 'DeltaTriggerTimetable')
         AND d.timetable_partitioned = 0 AND d.timetable_asset_gated = 0
-        AND d.asset_expression IS NULL AND d.deadline IS NULL
+        AND d.asset_expression IS NULL AND d.deadline IS NULL))
     ))
     AND coalesce(t.operator, '') != 'LoopGateOperator'
     AND t.queue = 'default' AND t.external_executor_id IS NULL
@@ -1303,12 +1303,18 @@ impl NativeScheduler {
 }
 
 impl Run {
+    fn pinned(&self) -> bool {
+        self.bundle_version
+            .as_deref()
+            .is_some_and(|v| !v.is_empty())
+    }
+
     fn claimable(&self) -> bool {
         self.backfill_id.is_none()
             && (self.run_type == "manual"
                 || (self.run_type == "scheduled"
                     && self.triggered_by.as_deref() == Some("TIMETABLE")
-                    && self.timetable.periodic()))
+                    && (self.pinned() || self.timetable.periodic())))
     }
 }
 
@@ -1648,7 +1654,7 @@ fn prepare_scheduled_run(
         return Err(invalid());
     }
     let d = &candidate.dates;
-    let logical = d.next_dagrun.as_deref().ok_or_else(invalid)?;
+    let run_after = date(d.next_dagrun_create_after.as_deref().ok_or_else(invalid)?)?;
     let start = d
         .next_dagrun_data_interval_start
         .clone()
@@ -1693,7 +1699,14 @@ fn prepare_scheduled_run(
     let run = if existing.is_none() {
         Some(format!(
             "scheduled__{}",
-            date(logical)?.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, false)
+            run_after.to_rfc3339_opts(
+                if run_after.timestamp_subsec_micros() == 0 {
+                    chrono::SecondsFormat::Secs
+                } else {
+                    chrono::SecondsFormat::Micros
+                },
+                false
+            )
         ))
     } else {
         None
@@ -1715,13 +1728,14 @@ fn dependency_graph(
         return Ok(None);
     };
     if !run.claimable()
-        || !(run.timetable.periodic()
+        || !(run.pinned()
+            || run.timetable.periodic()
             || (run.timetable.plain()
                 && run.timetable.timetable_type.as_deref() == Some("NullTimetable")))
     {
         return Ok(None);
     }
-    if run.bundle_version.as_deref().is_none_or(str::is_empty) {
+    if !run.pinned() {
         let latest: Option<String> = db
             .query_row(
                 "SELECT id FROM dag_version WHERE dag_id=?1 ORDER BY version_number DESC LIMIT 1",
@@ -1737,7 +1751,11 @@ fn dependency_graph(
     let Some(dag) = inputs.load_dag(db, version)? else {
         return Ok(None);
     };
-    if !dag.matches(&run.dag_id, &run.timetable) {
+    // A versioned run can outlive the timetable in the current dag row.
+    if dag.dag["dag_id"] != run.dag_id
+        || !(dag.schedule.periodic()
+            || (run.run_type == "manual" && dag.schedule.name == "NullTimetable"))
+    {
         return Err(invalid());
     }
     if let Some(logical) = run.logical_date.as_deref() {

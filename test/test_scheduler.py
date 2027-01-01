@@ -371,7 +371,8 @@ def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
     source = dags / "mapped.py"
     source.write_text("""
 import pendulum
-from airflow.sdk import DAG, BaseOperator, Param, TaskGroup
+from datetime import timedelta
+from airflow.sdk import DAG, BaseOperator, CronTriggerTimetable, Param, TaskGroup
 class Work(BaseOperator):
     template_fields = ("item",)
     def __init__(self, *, item=None, **kwargs):
@@ -382,7 +383,8 @@ class Work(BaseOperator):
 
 def notify(context):
     pass
-with DAG("composite", schedule="@daily", start_date=pendulum.datetime(2025,1,1),
+with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=timedelta(hours=2)),
+         start_date=pendulum.datetime(2025,1,1),
          params={"batch": Param(3, type="integer", minimum=1)},
          on_success_callback=notify) as composite:
     with TaskGroup("process"):

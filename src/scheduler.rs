@@ -3,7 +3,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::compat::scheduler::{Inputs, LoadedDag, RunFields, TaskFields};
+use crate::compat::scheduler::Inputs;
 use crate::executor::{self, Executor, Workload};
 
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -58,10 +58,10 @@ const NATIVE_TASK_REQUIREMENTS: &str = "NOT coalesce(d.has_task_concurrency_limi
     AND t.region_index = -1 AND r.backfill_id IS NULL
     AND (r.run_type = 'manual' OR (
         r.run_type = 'scheduled' AND r.triggered_by = 'TIMETABLE'
-        AND d.timetable_type IN ('CronDataIntervalTimetable', 'CronTriggerTimetable',
+        AND (coalesce(r.bundle_version,'') != '' OR (d.timetable_type IN ('CronDataIntervalTimetable', 'CronTriggerTimetable',
             'DeltaDataIntervalTimetable', 'DeltaTriggerTimetable')
         AND d.timetable_partitioned = 0 AND d.timetable_asset_gated = 0
-        AND d.asset_expression IS NULL AND d.deadline IS NULL
+        AND d.asset_expression IS NULL AND d.deadline IS NULL))
     ))
     AND coalesce(t.operator, '') != 'LoopGateOperator'
     AND t.queue = 'default' AND t.external_executor_id IS NULL
@@ -141,7 +141,7 @@ pub(crate) struct Run {
     pub logical_date: Option<String>,
     pub data_interval_start: Option<String>,
     pub data_interval_end: Option<String>,
-    pub run_after: String,
+
     pub triggered_by: Option<String>,
     timetable: Timetable,
 }
@@ -159,7 +159,7 @@ impl Run {
             logical_date: row.get("logical_date")?,
             data_interval_start: row.get("data_interval_start")?,
             data_interval_end: row.get("data_interval_end")?,
-            run_after: row.get("run_after")?,
+
             triggered_by: row.get("triggered_by")?,
             timetable: Timetable::read(row)?,
         })
@@ -554,12 +554,15 @@ impl NativeScheduler {
         for candidate in candidates {
             let dag_id = &candidate.dag_id;
             let max = candidate.max_active_runs.unwrap_or_default();
-            let Some(prepared) = prepare_scheduled_run(inputs, &transaction, &candidate, job_id)?
+            let Some(prepared) = prepare_scheduled_run(inputs, &transaction, &candidate, now)?
             else {
                 return Ok("fallback".into());
             };
             let next = prepared.dates;
             if let Some(run) = prepared.run {
+                let trace = uuid::Uuid::now_v7().simple().to_string();
+                let d = &candidate.dates;
+                let logical = date(d.next_dagrun.as_deref().ok_or_else(invalid)?)?;
                 transaction
                     .execute(
                         "INSERT INTO dag_run (
@@ -572,27 +575,30 @@ impl NativeScheduler {
                         ?13, ?14, ?15, 0, ?16, ?17, ?18)",
                         params![
                             dag_id,
-                            run.queued_at,
-                            run.logical_date,
-                            run.data_interval_start,
-                            run.data_interval_end,
-                            run.run_after,
+                            now,
+                            d.next_dagrun,
+                            d.next_dagrun_data_interval_start,
+                            d.next_dagrun_data_interval_end,
+                            d.next_dagrun_create_after,
                             "queued",
-                            run.run_id,
+                            run,
                             job_id,
                             "scheduled",
                             "TIMETABLE",
                             "{}",
                             candidate.log_template_id.unwrap_or_default(),
-                            run.queued_at,
-                            run.queued_at,
+                            now,
+                            now,
                             prepared.bundle_version,
-                            carrier_json(run.context_carrier),
+                            carrier_json(&trace),
                             candidate.dag_version_id,
                         ],
                     )
                     .map_err(sql_error)?;
-                for task in prepared.tasks {
+                for (id, task) in &prepared.dag.tasks {
+                    if !task.in_range(logical) {
+                        continue;
+                    }
                     transaction
                         .execute(
                             "INSERT INTO task_instance (
@@ -605,26 +611,26 @@ impl NativeScheduler {
                             ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                             params![
                                 uuid::Uuid::now_v7().simple().to_string(),
-                                task.task_id,
+                                id,
                                 dag_id,
-                                run.run_id,
+                                run,
                                 -1,
                                 SENTINEL_REGION,
                                 0,
-                                task.max_tries,
+                                task.retries.unwrap_or(0),
                                 "",
-                                task.unixname,
-                                task.queue,
-                                task.pool,
-                                task.pool_slots,
-                                task.priority_weight,
-                                task.operator,
-                                task.custom_operator_name,
+                                inputs.user,
+                                task.queue.as_deref().unwrap_or("default"),
+                                task.pool.as_deref().unwrap_or("default_pool"),
+                                task.pool_slots.unwrap_or(1),
+                                prepared.dag.weight(id)?,
+                                task.task_type,
+                                task._operator_name.as_ref().unwrap_or(&task.task_type),
                                 task.is_stub,
-                                task.has_config.then_some(EMPTY_EXECUTOR_CONFIG),
-                                task.display_name,
+                                EMPTY_EXECUTOR_CONFIG,
+                                task._task_display_name.as_ref().unwrap_or(id),
                                 candidate.dag_version_id,
-                                carrier_json(task.context_carrier),
+                                carrier_json(&trace),
                             ],
                         )
                         .map_err(sql_error)?;
@@ -802,6 +808,20 @@ impl NativeScheduler {
                 } else if up_for_retry {
                     premature.push((ti.id.clone(), ti.task_id.clone()));
                 }
+            }
+            // A mapped placeholder is safe only while waiting for its inputs.
+            // Never dispatch it or finalize a run whose callbacks we cannot invoke.
+            if graph.mapped.iter().any(|id| {
+                ti_states.get(id) != Some(&None)
+                    || graph.upstreams[id].iter().all(|parent| {
+                        ti_states.get(parent).and_then(|v| v.as_deref()) == Some("success")
+                    })
+            }) || graph.callbacks
+                && ti_states
+                    .values()
+                    .any(|s| !matches!(s.as_deref(), None | Some("scheduled")))
+            {
+                return Err(invalid());
             }
             let mut success = HashSet::new();
             let mut success_states = HashSet::new();
@@ -1283,12 +1303,18 @@ impl NativeScheduler {
 }
 
 impl Run {
+    fn pinned(&self) -> bool {
+        self.bundle_version
+            .as_deref()
+            .is_some_and(|v| !v.is_empty())
+    }
+
     fn claimable(&self) -> bool {
         self.backfill_id.is_none()
             && (self.run_type == "manual"
                 || (self.run_type == "scheduled"
                     && self.triggered_by.as_deref() == Some("TIMETABLE")
-                    && self.timetable.periodic()))
+                    && (self.pinned() || self.timetable.periodic())))
     }
 }
 
@@ -1306,61 +1332,201 @@ struct DependencyTi {
 pub(crate) struct DependencyGraph {
     upstreams: HashMap<String, Vec<String>>,
     leaves: HashSet<String>,
+    mapped: HashSet<String>,
+    callbacks: bool,
 }
 
-impl DependencyGraph {
-    // Airflow v3 omits the default all_success rule and empty downstream lists.
-    // Only consume rows whose dependencies the native scheduler can evaluate.
-    pub(crate) fn from_snapshot(raw: &[u8]) -> Option<Self> {
-        let mut payload: Value = serde_json::from_slice(raw).ok()?;
-        if let Some(text) = payload.as_str() {
-            payload = serde_json::from_str(text).ok()?;
+pub(crate) struct LoadedDag {
+    dag: Value,
+    schedule: crate::dag_schedule::Schedule,
+    graph: DependencyGraph,
+    downstreams: HashMap<String, Vec<String>>,
+    tasks: HashMap<String, Operator>,
+}
+
+#[derive(serde::Deserialize)]
+struct Operator {
+    task_type: String,
+    _operator_name: Option<String>,
+    _task_display_name: Option<String>,
+    queue: Option<String>,
+    pool: Option<String>,
+    pool_slots: Option<i64>,
+    retries: Option<i64>,
+    priority_weight: Option<i64>,
+    weight_rule: Option<String>,
+    start_date: Option<f64>,
+    end_date: Option<f64>,
+    #[serde(default)]
+    _is_mapped: bool,
+    #[serde(default)]
+    is_stub: bool,
+}
+
+fn inactive(obj: &Value, fields: &[&str]) -> bool {
+    fields.iter().all(|key| {
+        let v = &obj[*key];
+        v.is_null() || v == false || v.as_array().is_some_and(Vec::is_empty)
+    })
+}
+
+fn invalid() -> PyErr {
+    PyValueError::new_err("invalid or unsupported serialized DAG for native scheduling")
+}
+
+fn date(value: &str) -> PyResult<chrono::DateTime<chrono::Utc>> {
+    chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S%.f")
+        .map(|d| d.and_utc())
+        .map_err(executor::error)
+}
+
+// Only decode fields written with the v3 value codec. Template fields are
+// ordinary JSON, including user dictionaries with __type or __class keys.
+fn validate_value(value: &Value) -> PyResult<()> {
+    match value {
+        Value::Array(items) => items.iter().try_for_each(validate_value),
+        Value::Object(fields) => {
+            let inner = fields.get("__var").ok_or_else(invalid)?;
+            match value["__type"].as_str() {
+                Some("dict") => inner
+                    .as_object()
+                    .ok_or_else(invalid)?
+                    .values()
+                    .try_for_each(validate_value),
+                Some("tuple") => inner
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .try_for_each(validate_value),
+                Some("timedelta" | "datetime") if inner.is_number() => Ok(()),
+                Some("arg_not_set") if inner.is_null() => Ok(()),
+                Some("xcomref") if inner["task_id"].is_string() && inner["key"].is_string() => {
+                    Ok(())
+                }
+                _ => Err(invalid()),
+            }
         }
-        let dag = &payload["dag"];
-        let inactive = |obj: &Value, fields: &[&str]| {
-            fields.iter().all(|key| {
-                let v = &obj[*key];
-                v.is_null() || v == false || v.as_array().is_some_and(Vec::is_empty)
-            })
+        _ => Ok(()),
+    }
+}
+
+fn validate_params(owner: &Value) -> PyResult<()> {
+    let Some(params) = owner.get("params") else {
+        return Ok(());
+    };
+    for entry in params.as_array().ok_or_else(invalid)? {
+        let [key, param] = entry.as_array().ok_or_else(invalid)?.as_slice() else {
+            return Err(invalid());
         };
-        if payload["__version"] != 3
-            || dag["timetable"]["__type"] != "airflow.timetables.simple.NullTimetable"
-            || dag["max_consecutive_failed_dag_runs"] != 0
+        if !key.is_string() || param["__class"] != "airflow.sdk.definitions.param.Param" {
+            return Err(invalid());
+        }
+        for field in ["default", "schema", "description", "source"] {
+            validate_value(&param[field])?;
+        }
+    }
+    Ok(())
+}
+
+impl LoadedDag {
+    pub(crate) fn restore(raw: &[u8]) -> PyResult<Self> {
+        let mut payload: Value = serde_json::from_slice(raw).map_err(executor::error)?;
+        if let Some(text) = payload.as_str() {
+            payload = serde_json::from_str(text).map_err(executor::error)?;
+        }
+        if payload["__version"] != 3 {
+            return Err(invalid());
+        }
+        let dag = payload.get_mut("dag").ok_or_else(invalid)?.take();
+        validate_params(&dag)?;
+        let schedule = crate::dag_schedule::Schedule::read(&dag)?;
+        let kind = dag["timetable"]["__type"].as_str().ok_or_else(invalid)?;
+        if !matches!(
+            kind.rsplit_once('.').map(|p| p.0),
+            Some(
+                "airflow.timetables.interval"
+                    | "airflow.timetables.trigger"
+                    | "airflow.timetables.simple"
+            )
+        ) || dag["max_consecutive_failed_dag_runs"] != 0
             || !inactive(
-                dag,
+                &dag,
                 &[
                     "partial",
+                    "default_args",
                     "deadline",
                     "dagrun_timeout",
                     "has_task_concurrency_limits",
-                    "has_on_failure_callback",
-                    "has_on_success_callback",
-                    "start_date",
-                    "end_date",
-                    "default_args",
+                    "fail_fast",
                     "has_dynamic_nodes",
                 ],
             )
         {
-            return None;
+            return Err(invalid());
         }
         let crate::dag_store::Definition {
-            tasks,
+            tasks: wrappers,
             upstreams,
             leaves,
-        } = crate::dag_store::definition(dag)?;
-        // A mapped definition can be restored without being eligible for scheduling.
-        for wrapper in tasks {
-            let task = &wrapper["__var"];
-            if task
+        } = crate::dag_store::definition(&dag).ok_or_else(invalid)?;
+        let mut downstreams: HashMap<String, Vec<String>> = HashMap::new();
+        for (child, parents) in &upstreams {
+            for parent in parents {
+                downstreams
+                    .entry(parent.clone())
+                    .or_default()
+                    .push(child.clone());
+            }
+        }
+        let mut tasks = HashMap::new();
+        let mut mapped = HashSet::new();
+        let mut callbacks = !inactive(
+            &dag,
+            &["has_on_failure_callback", "has_on_success_callback"],
+        );
+        for wrapper in wrappers {
+            let mut value = wrapper["__var"].clone();
+            validate_params(&value)?;
+            let id = value["task_id"].as_str().ok_or_else(invalid)?.to_owned();
+            if value["_is_mapped"] == true {
+                if value["_expand_input_attr"] != "expand_input"
+                    || value["_needs_expansion"] == false
+                {
+                    return Err(invalid());
+                }
+                validate_value(&value["expand_input"]["value"])?;
+                let partial = value["partial_kwargs"].take();
+                for (key, v) in partial.as_object().ok_or_else(invalid)? {
+                    validate_value(v)?;
+                    value
+                        .as_object_mut()
+                        .ok_or_else(invalid)?
+                        .entry(key)
+                        .or_insert_with(|| v.clone());
+                }
+                mapped.insert(id.clone());
+            } else if value["_needs_expansion"] != false
+                || !value["expand_input"].is_null()
+                || !value["partial_kwargs"].is_null()
+            {
+                return Err(invalid());
+            }
+            callbacks |= !inactive(
+                &value,
+                &[
+                    "has_on_execute_callback",
+                    "has_on_failure_callback",
+                    "has_on_retry_callback",
+                    "has_on_skipped_callback",
+                    "has_on_success_callback",
+                ],
+            );
+            if value
                 .get("trigger_rule")
                 .is_some_and(|rule| rule != "all_success")
-                || task["_needs_expansion"] != false
                 || !inactive(
-                    task,
+                    &value,
                     &[
-                        "start_date",
-                        "end_date",
                         "depends_on_past",
                         "wait_for_downstream",
                         "wait_for_past_depends_before_skipping",
@@ -1372,51 +1538,107 @@ impl DependencyGraph {
                         "inlets",
                         "outlets",
                         "executor",
+                        "executor_config",
                         "start_from_trigger",
                         "start_trigger_args",
                         "on_failure_fail_dagrun",
-                        "has_on_execute_callback",
-                        "has_on_failure_callback",
-                        "has_on_retry_callback",
-                        "has_on_skipped_callback",
-                        "has_on_success_callback",
                         "max_active_tis_per_dag",
                         "max_active_tis_per_dagrun",
                         "deps",
-                        "expand_input",
-                        "_is_mapped",
+                        "run_as_user",
                     ],
                 )
             {
-                return None;
+                return Err(invalid());
+            }
+            for key in ["start_date", "end_date"] {
+                if !value.as_object().ok_or_else(invalid)?.contains_key(key) && !dag[key].is_null()
+                {
+                    value[key] = dag[key].clone();
+                }
+            }
+            tasks.insert(id, serde_json::from_value(value).map_err(executor::error)?);
+        }
+        if tasks.is_empty() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            dag,
+            schedule,
+            tasks,
+            downstreams,
+            graph: DependencyGraph {
+                upstreams,
+                leaves,
+                mapped,
+                callbacks,
+            },
+        })
+    }
+
+    fn matches(&self, id: &str, timetable: &Timetable) -> bool {
+        self.dag["dag_id"] == id && timetable.timetable_type.as_deref() == Some(&self.schedule.name)
+    }
+
+    fn weight(&self, id: &str) -> PyResult<i64> {
+        let mut pending = vec![id];
+        let mut seen = HashSet::new();
+        let mut weight = 0i64;
+        let rule = self.tasks[id]
+            .weight_rule
+            .as_deref()
+            .unwrap_or("downstream");
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            weight = weight
+                .checked_add(self.tasks[next].priority_weight.unwrap_or(1))
+                .ok_or_else(invalid)?;
+            match rule {
+                "absolute" => break,
+                "upstream" => pending.extend(self.graph.upstreams[next].iter().map(String::as_str)),
+                "downstream" => pending.extend(
+                    self.downstreams
+                        .get(next)
+                        .into_iter()
+                        .flatten()
+                        .map(String::as_str),
+                ),
+                _ => return Err(invalid()),
             }
         }
-        if upstreams.is_empty() {
-            return None;
-        }
-        Some(Self { upstreams, leaves })
+        Ok(weight.clamp(i32::MIN.into(), i32::MAX.into()))
+    }
+}
+
+impl Operator {
+    fn in_range(&self, logical: chrono::DateTime<chrono::Utc>) -> bool {
+        let ts = logical.timestamp_micros();
+        self.start_date
+            .is_none_or(|d| ts >= (d * 1e6).round() as i64)
+            && self.end_date.is_none_or(|d| ts <= (d * 1e6).round() as i64)
     }
 }
 
 struct PreparedRun {
     dates: Dates,
-    run: Option<RunFields>,
-    tasks: Vec<TaskFields>,
+    run: Option<String>,
+    dag: std::rc::Rc<LoadedDag>,
     bundle_version: Option<String>,
 }
 
-fn carrier_json(carrier: Option<HashMap<String, String>>) -> String {
-    carrier.map_or_else(
-        || "null".into(),
-        |value| json!({"__var":value,"__type":"dict"}).to_string(),
-    )
+fn carrier_json(trace: &str) -> String {
+    let span = uuid::Uuid::now_v7().simple().to_string();
+    json!({"__var":{"traceparent":format!("00-{trace}-{}-00",&span[16..])},"__type":"dict"})
+        .to_string()
 }
 
 fn prepare_scheduled_run(
     inputs: &Inputs<'_>,
     db: &Connection,
     candidate: &Schedule,
-    job_id: i64,
+    now: &str,
 ) -> PyResult<Option<PreparedRun>> {
     let Some(version) = candidate.dag_version_id.as_deref() else {
         return Ok(None);
@@ -1438,23 +1660,22 @@ fn prepare_scheduled_run(
             return Ok(None);
         }
     }
-    let Some(LoadedDag::Installed(dag)) = inputs.load_dag(db, version)? else {
+    let Some(dag) = inputs.load_dag(db, version)? else {
         return Ok(None);
     };
-    let schedule = dag.schedule()?;
-    if !schedule.periodic
-        || schedule.partitioned
-        || schedule.asset_gated
-        || schedule.asset_triggered
-        || !matches!(
-            schedule.module.as_str(),
-            "airflow.timetables.interval" | "airflow.timetables.trigger"
-        )
-        || dag.dynamic
-        || dag.deadline
-    {
-        return Ok(None);
+    if !dag.matches(&candidate.dag_id, &candidate.timetable) {
+        return Err(invalid());
     }
+    let d = &candidate.dates;
+    let run_after = date(d.next_dagrun_create_after.as_deref().ok_or_else(invalid)?)?;
+    let start = d
+        .next_dagrun_data_interval_start
+        .clone()
+        .ok_or_else(invalid)?;
+    let end = d
+        .next_dagrun_data_interval_end
+        .clone()
+        .ok_or_else(invalid)?;
     let sql = format!(
         "SELECT {RUN_COLUMNS} FROM dag_run AS r
          JOIN dag AS d ON d.dag_id = r.dag_id
@@ -1468,47 +1689,45 @@ fn prepare_scheduled_run(
         )
         .optional()
         .map_err(sql_error)?;
-    let bundle_version = if schedule.disable_bundle_versioning {
+    let bundle_version = if dag.dag["disable_bundle_versioning"] == true {
         None
     } else {
         candidate.bundle_version.clone()
     };
-    let Some(info) = dag.next_info(candidate)? else {
-        return Ok(None);
+    let previous = match &existing {
+        Some(run) => run
+            .data_interval_start
+            .clone()
+            .zip(run.data_interval_end.clone())
+            .ok_or_else(invalid)?,
+        None => (start, end),
     };
-    if info.partition_key || info.partition_date {
-        return Ok(None);
-    }
-    let reference = info.reference(
-        candidate,
-        existing.as_ref(),
-        job_id,
-        bundle_version.as_deref(),
-    )?;
-    let dates = reference.calculate_dates(&dag)?;
-    let mut tasks = Vec::new();
-    let run = if existing.is_some() {
-        None
+    let (start, end) = dag.schedule.next(&dag.dag, now, Some(previous))?.unzip();
+    let dates = Dates {
+        next_dagrun: start.clone(),
+        next_dagrun_data_interval_start: start,
+        next_dagrun_data_interval_end: end.clone(),
+        next_dagrun_create_after: end,
+    };
+    let run = if existing.is_none() {
+        Some(format!(
+            "scheduled__{}",
+            run_after.to_rfc3339_opts(
+                if run_after.timestamp_subsec_micros() == 0 {
+                    chrono::SecondsFormat::Secs
+                } else {
+                    chrono::SecondsFormat::Micros
+                },
+                false
+            )
+        ))
     } else {
-        for task in dag.tasks()? {
-            if task.expands {
-                return Ok(None);
-            }
-            if !reference.in_range(&task)? {
-                continue;
-            }
-            let fields = reference.task_fields(&task)?;
-            if fields.nonempty_config || fields.executor {
-                return Ok(None);
-            }
-            tasks.push(fields);
-        }
-        Some(reference.fields()?)
+        None
     };
     Ok(Some(PreparedRun {
         dates,
         run,
-        tasks,
+        dag,
         bundle_version,
     }))
 }
@@ -1522,13 +1741,14 @@ fn dependency_graph(
         return Ok(None);
     };
     if !run.claimable()
-        || !(run.timetable.periodic()
+        || !(run.pinned()
+            || run.timetable.periodic()
             || (run.timetable.plain()
                 && run.timetable.timetable_type.as_deref() == Some("NullTimetable")))
     {
         return Ok(None);
     }
-    if run.bundle_version.as_deref().is_none_or(str::is_empty) {
+    if !run.pinned() {
         let latest: Option<String> = db
             .query_row(
                 "SELECT id FROM dag_version WHERE dag_id=?1 ORDER BY version_number DESC LIMIT 1",
@@ -1541,64 +1761,23 @@ fn dependency_graph(
             return Ok(None);
         }
     }
-    let logical = inputs.logical_date(run.logical_date.as_deref())?;
-    if logical.future {
-        return Ok(None);
-    }
     let Some(dag) = inputs.load_dag(db, version)? else {
         return Ok(None);
     };
-    let dag = match dag {
-        LoadedDag::Manual(graph) => return Ok(Some(graph)),
-        LoadedDag::Installed(dag) => dag,
-    };
-    let flags = dag.constraints()?;
-    if dag.dynamic
-        || dag.deadline
-        || flags.partial
-        || flags.timeout
-        || flags.task_limits
-        || flags.failure_callback
-        || flags.success_callback
-        || flags.max_failures > 0
+    // A versioned run can outlive the timetable in the current dag row.
+    if dag.dag["dag_id"] != run.dag_id
+        || !(dag.schedule.periodic()
+            || (run.run_type == "manual" && dag.schedule.name == "NullTimetable"))
     {
-        return Ok(None);
+        return Err(invalid());
     }
-    let mut upstreams = HashMap::new();
-    let mut leaves = HashSet::new();
-    for task in dag.tasks()? {
-        if task.expands || !logical.in_range(&task)? {
+    if let Some(logical) = run.logical_date.as_deref() {
+        let logical = date(logical)?;
+        if logical > chrono::Utc::now() || dag.tasks.values().any(|task| !task.in_range(logical)) {
             return Ok(None);
         }
-        let t = task.dependencies()?;
-        if !t.default_deps
-            || t.trigger_rule != "all_success"
-            || t.depends_on_past
-            || t.wait_for_downstream
-            || t.wait_for_past_depends_before_skipping
-            || t.dag_limit
-            || t.run_limit
-            || t.inherits_from_skipmixin
-            || t.can_skip_downstream
-            || t.is_empty
-            || t.setup
-            || t.teardown
-            || t.inlets
-            || t.outlets
-            || t.executor
-            || t.start_from_trigger
-            || t.start_trigger_args
-            || t.on_failure_fail_dagrun
-            || t.callbacks
-        {
-            return Ok(None);
-        }
-        if !t.downstream {
-            leaves.insert(t.id.clone());
-        }
-        upstreams.insert(t.id, t.parents);
     }
-    Ok((!upstreams.is_empty()).then_some(DependencyGraph { upstreams, leaves }))
+    Ok(Some(dag.graph.clone()))
 }
 
 fn dependency_tis(
@@ -1644,11 +1823,11 @@ fn prepare_workload(
     let Some(dag) = inputs.load_dag(db, version)? else {
         return Ok(None);
     };
-    let eligible = match dag {
-        LoadedDag::Manual(graph) => graph.upstreams.contains_key(&task.task_id),
-        LoadedDag::Installed(dag) => dag.has_outlets(&task.task_id)? == Some(false),
-    };
-    if !eligible {
+    if dag.dag["dag_id"] != task.dag_id
+        || dag.graph.callbacks
+        || dag.graph.mapped.contains(&task.task_id)
+        || !dag.tasks.contains_key(&task.task_id)
+    {
         return Ok(None);
     }
     let data = if task

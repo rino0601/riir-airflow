@@ -371,7 +371,8 @@ def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
     source = dags / "mapped.py"
     source.write_text("""
 import pendulum
-from airflow.sdk import DAG, BaseOperator, Param, TaskGroup
+from datetime import timedelta
+from airflow.sdk import DAG, BaseOperator, CronTriggerTimetable, Param, TaskGroup
 class Work(BaseOperator):
     template_fields = ("item",)
     def __init__(self, *, item=None, **kwargs):
@@ -382,12 +383,14 @@ class Work(BaseOperator):
 
 def notify(context):
     pass
-with DAG("composite", schedule="@daily", start_date=pendulum.datetime(2025,1,1),
+with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=timedelta(hours=2)),
+         start_date=pendulum.datetime(2025,1,1),
          params={"batch": Param(3, type="integer", minimum=1)},
          on_success_callback=notify) as composite:
     with TaskGroup("process"):
-        seed = Work(task_id="seed", item=[1,2], resources={"cpus":2,"ram":512},
-                    on_failure_callback=notify, params={"labels": ["a","b"]})
+        seed = Work(task_id="seed", item=[{"__type":"customer","__class":"record"}], resources={"cpus":2,"ram":512},
+                    on_failure_callback=notify,
+                    params={"labels": ["a","b"], "payload": {"__type": "customer"}})
         Work.partial(task_id="apply", on_retry_callback=notify).expand(item=seed.output)
 with DAG("mapped",schedule=None) as dag:
     source = Work(task_id="source", item=[1, 2])
@@ -497,6 +500,10 @@ with DAG("mapped",schedule=None) as dag:
             == apply["params"]
             == [["batch", dict(batch, source="dag")]]
         )
+        assert dict(seed["params"])["payload"]["default"] == {
+            "__type": "dict",
+            "__var": {"__type": "customer"},
+        }
         labels = dict(seed["params"])["labels"]
         assert labels["source"] == "task"
         assert labels["default"] == (["a", "b"] if stock else ["b", "a"])
@@ -508,6 +515,9 @@ with DAG("mapped",schedule=None) as dag:
         db.execute("UPDATE dag SET is_paused=0 WHERE dag_id='composite'")
         db.execute("UPDATE slot_pool SET slots=0 WHERE pool='default_pool'")
         db.commit()
+        native = tmp_path / "native.db"
+        with closing(sqlite3.connect(native)) as copy:
+            db.backup(copy)
         subprocess.run(
             [sys.executable, "-m", "airflow", "scheduler", "--num-runs", "1"],
             env=dict(
@@ -525,3 +535,61 @@ with DAG("mapped",schedule=None) as dag:
             """SELECT task_id,state FROM task_instance
                WHERE dag_id='composite' ORDER BY task_id"""
         ).fetchall() == [("process.apply", None), ("process.seed", "scheduled")]
+        query = """SELECT task_id,t.state,region_index,max_tries,queue,pool,pool_slots,
+                       priority_weight,operator,custom_operator_name,task_display_name,
+                       is_stub,r.run_id,r.logical_date,r.data_interval_start,r.data_interval_end,
+                       r.run_after,r.created_dag_version_id,t.dag_version_id
+                   FROM task_instance t JOIN dag_run r USING(dag_id,run_id)
+                   WHERE dag_id='composite' ORDER BY task_id"""
+        expected = db.execute(query).fetchall()
+
+    runtime = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{native}",
+    )
+    log = tmp_path / "native.log"
+    with (
+        closing(sqlite3.connect(native)) as db,
+        log.open("w") as output,
+        subprocess.Popen(
+            [python, "-m", "riir_airflow", "scheduler"],
+            env=runtime,
+            cwd=tmp_path,
+            stdout=output,
+            stderr=subprocess.STDOUT,
+        ) as scheduler,
+    ):
+        try:
+            deadline = time.monotonic() + 60
+            while not db.execute(
+                "SELECT 1 FROM task_instance WHERE state='scheduled'"
+            ).fetchone():
+                assert scheduler.poll() is None and time.monotonic() < deadline, (
+                    log.read_text()
+                )
+            assert db.execute(query).fetchall() == expected
+        finally:
+            scheduler.terminate()
+            assert scheduler.wait(timeout=15) == 0, log.read_text()
+
+    # A fresh scheduler must reject an unrecognized serialized mapping object.
+    if not stock:
+        with closing(sqlite3.connect(native)) as db:
+            apply["expand_input"]["value"]["__var"]["item"]["__type"] = "unknown"
+            db.execute(
+                "UPDATE serialized_dag SET data=? WHERE dag_id='composite'",
+                (json.dumps(payload),),
+            )
+            db.commit()
+            result = subprocess.run(
+                [python, "-m", "riir_airflow", "scheduler"],
+                env=runtime,
+                cwd=tmp_path,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert result.returncode != 0 and "ValueError" in result.stderr
+            assert db.execute(query).fetchall() == expected

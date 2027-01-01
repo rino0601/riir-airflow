@@ -62,6 +62,12 @@ def test_task_decorator(tmp_path, migrated_db_factory, mode):
     ):
         assert message in result.stdout, result.stdout
     with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
+        assert db.execute("""SELECT data->>'$.dag.default_args.__var.inlets[0].__var.name',
+            data->>'$.dag.default_args.__var.outlets[0].__var.name'
+            FROM serialized_dag WHERE dag_id='asset_defaults'""").fetchone() == (
+            "source",
+            "report",
+        )
         assert (
             db.execute("""SELECT task.value->>'$.__var.partial_kwargs.python_callable_name',
             task.value->>'$.__var.partial_kwargs.inlets[0].__var.name',

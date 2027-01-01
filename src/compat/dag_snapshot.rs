@@ -39,8 +39,49 @@ fn active(obj: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
     Ok(false)
 }
 
+fn serialized_asset<'py>(
+    item: &Obj<'py>,
+    products: Option<&mut Vec<(String, String)>>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let py = item.py();
+    let sdk = py.import("airflow.sdk.definitions.asset")?;
+    let wrapper = PyDict::new(py);
+    if item.is_instance(&sdk.getattr("Asset")?)? {
+        let mut dependencies = Vec::new();
+        let Some(asset) = asset_condition(item, &mut dependencies)? else {
+            return Ok(None);
+        };
+        if let Some(products) = products {
+            products.extend(dependencies);
+        }
+        asset.del_item("__type")?;
+        wrapper.set_item("__type", "asset")?;
+        wrapper.set_item("__var", asset)?;
+    } else if products.is_none() && item.is_instance(&sdk.getattr("AssetRef")?)? {
+        let key = if item.is_instance(&sdk.getattr("AssetNameRef")?)? {
+            "name"
+        } else if item.is_instance(&sdk.getattr("AssetUriRef")?)? {
+            "uri"
+        } else {
+            return Ok(None);
+        };
+        wrapper.set_item("__type", "asset_ref")?;
+        wrapper.set_item("__var", fields(item, &[key])?)?;
+    } else {
+        return Ok(None);
+    }
+    Ok(Some(wrapper))
+}
+
 fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = value.py();
+    if value.is_none()
+        || value.is_instance_of::<pyo3::types::PyInt>()
+        || value.is_instance_of::<pyo3::types::PyString>()
+        || value.is_instance_of::<pyo3::types::PyFloat>()
+    {
+        return Ok(value);
+    }
     let (kind, content) = if let Ok(dict) = value.cast::<PyDict>() {
         let values = PyDict::new(py);
         for (key, item) in dict.iter() {
@@ -71,6 +112,8 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
             py.import(xcom_arg::MODULE_PATH)?
                 .call_method1("serialize_xcom_arg", (&value,))?,
         )
+    } else if let Some(asset) = serialized_asset(&value, None)? {
+        return Ok(asset.into_any());
     } else {
         return Ok(value);
     };
@@ -223,37 +266,14 @@ fn operator<'py>(
         if !active(task, &[field])? {
             continue;
         }
-        let sdk = py.import("airflow.sdk.definitions.asset")?;
         let assets = PyList::empty(py);
         for item in task.getattr(field)?.try_iter()? {
-            let item = item?;
-            let wrapper = PyDict::new(py);
-            let ty = item.get_type();
-            if item.is_instance(&sdk.getattr("Asset")?)? {
-                let mut dependencies = Vec::new();
-                let Some(asset) = asset_condition(&item, &mut dependencies)? else {
-                    return Ok(None);
-                };
-                if field == "outlets" {
-                    products.extend(dependencies);
-                }
-                asset.del_item("__type")?;
-                wrapper.set_item("__type", "asset")?;
-                wrapper.set_item("__var", asset)?;
-            } else if field == "inlets"
-                && (ty.is(&sdk.getattr("AssetNameRef")?) || ty.is(&sdk.getattr("AssetUriRef")?))
-            {
-                let key = if ty.is(&sdk.getattr("AssetNameRef")?) {
-                    "name"
-                } else {
-                    "uri"
-                };
-                wrapper.set_item("__type", "asset_ref")?;
-                wrapper.set_item("__var", fields(&item, &[key])?)?;
-            } else {
+            let Some(asset) =
+                serialized_asset(&item?, (field == "outlets").then_some(&mut *products))?
+            else {
                 return Ok(None);
-            }
-            assets.append(wrapper)?;
+            };
+            assets.append(asset)?;
         }
         data.set_item(field, assets)?;
     }

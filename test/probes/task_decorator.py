@@ -295,6 +295,17 @@ def sum_values(x, y):
     return x + y
 
 
+with DAG(
+    "asset_defaults",
+    schedule=None,
+    default_args={
+        "inlets": [Asset.ref(name="source")],
+        "outlets": [Asset("report")],
+    },
+):
+    EmptyOperator(task_id="publish")
+
+
 with DAG("decorator_probe", schedule=None):
     PythonOperator.partial(
         task_id="bound_sum",

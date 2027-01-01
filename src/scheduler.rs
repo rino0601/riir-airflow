@@ -1494,12 +1494,14 @@ impl LoadedDag {
             validate_params(&value)?;
             let id = value["task_id"].as_str().ok_or_else(invalid)?.to_owned();
             if value["_is_mapped"] == true {
-                if value["_expand_input_attr"] != "expand_input"
-                    || value["_needs_expansion"] == false
-                {
+                let attr = match value["_expand_input_attr"].as_str() {
+                    Some(attr @ ("expand_input" | "op_kwargs_expand_input")) => attr,
+                    _ => return Err(invalid()),
+                };
+                if value["_needs_expansion"] == false {
                     return Err(invalid());
                 }
-                validate_value(&value["expand_input"]["value"])?;
+                validate_value(&value[attr]["value"])?;
                 let partial = value["partial_kwargs"].take();
                 for (key, v) in partial.as_object().ok_or_else(invalid)? {
                     validate_value(v)?;
@@ -1512,6 +1514,7 @@ impl LoadedDag {
                 mapped.insert(id.clone());
             } else if value["_needs_expansion"] != false
                 || !value["expand_input"].is_null()
+                || !value["op_kwargs_expand_input"].is_null()
                 || !value["partial_kwargs"].is_null()
             {
                 return Err(invalid());

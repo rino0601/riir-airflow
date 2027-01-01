@@ -369,7 +369,7 @@ def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
     source.write_text("""
 import pendulum
 from datetime import timedelta
-from airflow.sdk import DAG, BaseOperator, CronTriggerTimetable, Param, TaskGroup
+from airflow.sdk import DAG, BaseOperator, CronTriggerTimetable, Param, TaskGroup, task
 class Work(BaseOperator):
     template_fields = ("item",)
     def __init__(self, *, item=None, **kwargs):
@@ -385,10 +385,18 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
          params={"batch": Param(3, type="integer", minimum=1)},
          on_success_callback=notify) as composite:
     with TaskGroup("process"):
-        seed = Work(task_id="seed", item=[{"__type":"customer","__class":"record"}], resources={"cpus":2,"ram":512},
-                    on_failure_callback=notify,
-                    params={"labels": ["a","b"], "payload": {"__type": "customer"}})
-        Work.partial(task_id="apply", on_retry_callback=notify).expand(item=seed.output)
+        @task(resources={"cpus":2,"ram":512}, on_failure_callback=notify,
+              params={"labels": ["a","b"], "payload": {"__type": "customer"}})
+        def seed():
+            return [{"__type":"customer","__class":"record"}]
+
+        @task.python
+        def transform(item):
+            return item
+
+        items = seed()
+        Work.partial(task_id="apply", on_retry_callback=notify).expand(item=items)
+        transform.expand(item=items)
 with DAG("mapped",schedule=None) as dag:
     source = Work(task_id="source", item=[1, 2])
     mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
@@ -509,6 +517,9 @@ with DAG("mapped",schedule=None) as dag:
             apply["expand_input"]["value"]["__var"]["item"]["__var"]["task_id"]
             == "process.seed"
         )
+        transform = tasks["process.transform"]
+        assert transform["python_callable_name"] == "transform"
+        assert transform["op_kwargs_expand_input"] == apply["expand_input"]
         db.execute("UPDATE dag SET is_paused=0 WHERE dag_id='composite'")
         db.execute("UPDATE slot_pool SET slots=0 WHERE pool='default_pool'")
         db.commit()
@@ -531,7 +542,11 @@ with DAG("mapped",schedule=None) as dag:
         assert db.execute(
             """SELECT task_id,state FROM task_instance
                WHERE dag_id='composite' ORDER BY task_id"""
-        ).fetchall() == [("process.apply", None), ("process.seed", "scheduled")]
+        ).fetchall() == [
+            ("process.apply", None),
+            ("process.seed", "scheduled"),
+            ("process.transform", None),
+        ]
         query = """SELECT task_id,t.state,region_index,max_tries,queue,pool,pool_slots,
                        priority_weight,operator,custom_operator_name,task_display_name,
                        is_stub,r.run_id,r.logical_date,r.data_interval_start,r.data_interval_end,

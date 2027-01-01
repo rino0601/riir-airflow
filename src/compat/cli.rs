@@ -111,6 +111,39 @@ pub(crate) fn cli_entry(py: Python<'_>, args: Vec<OsString>, program: &str) -> P
         }
     };
     match command {
+        Subcommand::DagProcessor => {
+            activate_compat(py)?;
+            let conf = py.import("airflow.configuration")?.getattr("conf")?;
+            let url: String = conf
+                .call_method1("get", ("database", "sql_alchemy_conn"))?
+                .extract()?;
+            let database = crate::python::_sqlite_path(&url, "DAG processor")?;
+            super::local_dags::_prepare_local_bundle(py, &database.to_string_lossy(), None)?;
+            Ok(())
+        }
+        Subcommand::TaskWorker {
+            database,
+            run,
+            attempt,
+        } => {
+            activate_compat(py)?;
+            super::python::sdk::definitions::dag::execute_local_task(
+                py,
+                &database,
+                run,
+                &attempt.simple().to_string(),
+            )
+        }
+        Subcommand::TaskSupervisor {
+            database,
+            generation,
+            lease_fd,
+        } => {
+            activate_compat(py)?;
+            py.import("riir_airflow._task_runtime")?
+                .call_method1("run", (database, generation.simple().to_string(), lease_fd))?;
+            Ok(())
+        }
         Subcommand::Show => write_line(&stdout(py)?, &format_show_mode(py, &mode)?),
         Subcommand::Serve { port } => run_serve(py, &mode, port),
         Subcommand::Scheduler => scheduler::run(py),

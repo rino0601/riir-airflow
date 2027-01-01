@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 """Private SDK supervisor entry and outcome transport for the native executor."""
 
 import json
@@ -12,10 +11,6 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 from urllib.parse import urljoin
 from urllib.request import Request
-
-from riir_airflow._bootstrap import activate
-
-activate()
 
 from airflow.configuration import conf
 from airflow.executors.workloads import ExecuteTask
@@ -116,9 +111,8 @@ class OutcomeClient(Client):
         )
 
 
-def run():
-    database, generation, lease_fd = sys.argv[1:]
-    os.set_inheritable(int(lease_fd), False)
+def run(database, generation, lease_fd):
+    os.set_inheritable(lease_fd, False)
     message = json.load(sys.stdin)
     workload = ExecuteTask.model_validate(message["workload"])
     if not _lowlevel.register_attempt(database, generation, str(workload.ti.id)):
@@ -135,7 +129,3 @@ def run():
                 subprocess_logs_to_stdout=True,
             )
         )
-
-
-if __name__ == "__main__":
-    run()

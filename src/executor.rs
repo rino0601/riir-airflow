@@ -194,7 +194,7 @@ impl Executor {
 fn supervisor_command(python: &Path, database: &Path, generation: &str, lease: File) -> Command {
     let mut command = Command::new(python);
     command
-        .args(["-m", "riir_airflow._task_runtime"])
+        .args(["-m", "riir_airflow", "task-supervisor"])
         .arg(database)
         .arg(generation)
         .arg(lease.as_raw_fd().to_string())

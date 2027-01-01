@@ -521,7 +521,8 @@ pub(crate) fn run_worker(
     let status = std::process::Command::new(python)
         .args([
             "-m",
-            "riir_airflow._task_worker",
+            "riir_airflow",
+            "task-worker",
             database,
             &run.to_string(),
             id,

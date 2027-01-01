@@ -1914,8 +1914,7 @@ fn execute_inline(
     Ok(())
 }
 
-#[pyfunction]
-pub(crate) fn _execute_local_task(
+pub(crate) fn execute_local_task(
     py: Python<'_>,
     database: &str,
     run: i64,

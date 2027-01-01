@@ -39,7 +39,7 @@ riir-airflow serve → PyO3 → Axum
 
 ### 목표 구조
 
-Airflow 3.4.0의 [Python 공개 API](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html)를 원래 import 경로에서 제공한다. DAG, Provider, Plugin은 `airflow.*`를 그대로 사용한다. RIIR의 Python 진입점은 이들을 로딩하기 전에 `riir_airflow._bootstrap.activate()`를 호출하고, RIIR가 시작하는 별도 Python 인터프리터에도 같은 초기화를 적용한다.
+Airflow 3.4.0의 [Python 공개 API](https://airflow.apache.org/docs/apache-airflow/3.4.0/public-airflow-interface.html)를 원래 import 경로에서 제공한다. DAG, Provider, Plugin은 `airflow.*`를 그대로 사용한다. Rust는 이들을 로딩하기 전에 `riir_airflow._bootstrap.activate()`를 호출하고, RIIR가 시작하는 별도 Python 인터프리터에도 같은 초기화를 적용한다.
 
 ```text
 RIIR Python 진입점 → 공개 API 치환 초기화 → DAG / Provider / Plugin 로딩
@@ -53,9 +53,11 @@ Rust는 모듈 객체를 만들고 선언된 초기화 의존성을 위상 정�
 
 기존 DAG와 Provider는 RIIR이 활성화된 뒤에 불러온다. 같은 Python 프로세스에서 Apache Airflow와 RIIR을 함께 사용하는 방식은 지원하지 않는다. 두 구현 간에 클래스 객체의 동일성, 컨텍스트 공유, 상호 운용성을 보장하지 않으므로 차분 테스트는 각 구현을 별도 프로세스에서 실행해 결과를 비교한다.
 
-명시적 활성화는 Airflow가 필요한 실행 경계에서만 이루어진다. Rust CLI는 DAG 관련 명령을 실행할 때, ASGI 앱은 Airflow 3.4.0을 마운트하기 전에 활성화한다. 다른 버전의 API 서버는 SDK와 인증 관리자에서 요구하는 인터페이스가 다를 수 있어 해당 배포판의 Python 모듈을 그대로 사용한다. `src/executor.rs`의 `SUPERVISOR_ENTRYPOINT`는 Rust가 새 Python 인터프리터를 `-c`로 시작할 때 `_task_runtime` import보다 먼저 호출하며, `_task_runtime` 자체도 직접 import되는 경로를 위해 같은 함수를 호출한다. 반복 호출은 무효화된다.
+명시적 활성화는 Airflow가 필요한 실행 경계에서만 이루어진다. Rust CLI는 DAG 관련 명령을 실행할 때, ASGI 앱은 Airflow 3.4.0을 마운트하기 전에 활성화한다. 다른 버전의 API 서버는 SDK와 인증 관리자에서 요구하는 인터페이스가 다를 수 있어 해당 배포판의 Python 모듈을 그대로 사용한다.
 
-RIIR 태스크 감독 프로세스가 Linux에서 `fork`로 시작하는 upstream 태스크 프로세스는 등록 상태를 상속한다. RIIR가 직접 새 인터프리터를 시작하는 경로는 위 `-c` 경계로 덮는다.
+RIIR이 새 Python 인터프리터를 시작할 때는 항상 `python -m riir_airflow`를 사용한다. Rust CLI는 공개 도움말에서 숨긴 실행 모드의 인자를 검증한 뒤 Airflow 모듈을 활성화한다. 따라서 도움말과 상태 조회에는 호환 라이브러리가 필요 없다.
+
+DAG 번들 갱신은 `dag-processor`가 설정에서 SQLite 경로를 읽어 수행한다. `DAG.test()`의 격리 실행은 `task-worker`가 지정된 실행의 태스크 시도 하나를 담당한다. 스케줄러는 별도 프로세스 그룹에서 `task-supervisor`를 시작하고 표준 입력으로 작업을, 상속한 파일 디스크립터로 lease를 전달한다. Rust가 활성화를 마친 뒤 감독 모듈을 불러오므로 Linux에서 SDK가 `fork`로 시작하는 태스크도 등록 상태를 상속한다.
 
 공개 API의 호환성을 위해 필요한 Python 객체는 PyO3의 안전한 API로 생성한다. 상속이나 객체 생명주기처럼 Python 런타임이 이미 담당하는 책임을 Rust에서 다시 구현하지 않는다. 이는 기존 DAG와 Provider의 상속 구조를 유지하면서 메모리 관리의 복잡성을 줄이기 위한 선택이다. 완성되지 않은 모듈은 upstream 구현으로 남긴다.
 

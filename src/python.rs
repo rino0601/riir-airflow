@@ -1,7 +1,5 @@
 use crate::compat::cli::cli_entry;
-use crate::compat::python::sdk::definitions::dag::{
-    _execute_local_task, _queue_inline_task, _run_test_tasks,
-};
+use crate::compat::python::sdk::definitions::dag::{_queue_inline_task, _run_test_tasks};
 use crate::compat::registration::airflow_module_replacements;
 use crate::executor::{register_attempt, register_task_group, report_outcome};
 use crate::scheduler;
@@ -10,7 +8,7 @@ use std::path::PathBuf;
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn _sqlite_path(url: &str, caller: &str) -> PyResult<PathBuf> {
+pub(crate) fn _sqlite_path(url: &str, caller: &str) -> PyResult<PathBuf> {
     crate::sqlite::file_path(url).ok_or_else(|| {
         pyo3::exceptions::PyValueError::new_err(format!(
             "native {caller} requires a file-backed SQLite database"
@@ -42,7 +40,6 @@ fn _lowlevel(m: &Bound<'_, PyModule>) -> PyResult<()> {
         crate::compat::python::sdk::definitions::dag::_create_manual_run,
         m
     )?)?;
-    m.add_function(wrap_pyfunction!(_execute_local_task, m)?)?;
     m.add_function(wrap_pyfunction!(_run_test_tasks, m)?)?;
     m.add_function(wrap_pyfunction!(crate::compat::objects::_trigger_class, m)?)?;
     m.add_function(wrap_pyfunction!(_queue_inline_task, m)?)?;

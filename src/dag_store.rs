@@ -29,23 +29,31 @@ pub(crate) fn store_scan(
     }
     let files = &scan.files;
     for file @ (bundle, path) in &files.parsed {
-        tx.execute(
-            "DELETE FROM import_error WHERE bundle_name=?1 AND filename=?2",
-            [bundle, path],
+        let Some(trace) = files.errors.get(file) else {
+            tx.execute(
+                "DELETE FROM import_error WHERE bundle_name=?1 AND filename=?2",
+                [bundle, path],
+            )?;
+            continue;
+        };
+        let updated = tx.execute(
+            "UPDATE import_error SET timestamp=CURRENT_TIMESTAMP,source_reference=?2,stacktrace=?3
+             WHERE bundle_name=?1 AND filename=?2",
+            [bundle, path, trace],
         )?;
-        if let Some(trace) = files.errors.get(file) {
+        if updated == 0 {
             tx.execute(
                 "INSERT INTO import_error(timestamp,bundle_name,filename,source_reference,stacktrace)
                  VALUES(CURRENT_TIMESTAMP,?1,?2,?2,?3)",
                 [bundle, path, trace],
             )?;
-            // Only a new snapshot of each DAG clears these flags on recovery.
-            tx.execute(
-                "UPDATE dag SET has_import_errors=1, is_stale=1
-                 WHERE bundle_name=?1 AND relative_fileloc=?2",
-                [bundle, path],
-            )?;
         }
+        // Only a new snapshot of each DAG clears these flags on recovery.
+        tx.execute(
+            "UPDATE dag SET has_import_errors=1, is_stale=1
+                 WHERE bundle_name=?1 AND relative_fileloc=?2",
+            [bundle, path],
+        )?;
     }
     Ok(())
 }

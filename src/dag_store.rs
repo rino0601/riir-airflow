@@ -569,6 +569,8 @@ impl Snapshot {
 
 pub(crate) struct Definition<'a> {
     pub tasks: Vec<&'a serde_json::Value>,
+    pub mapped_members: std::collections::HashSet<String>,
+    pub loop_members: std::collections::HashSet<String>,
     pub upstreams: std::collections::HashMap<String, Vec<String>>,
     pub leaves: std::collections::HashSet<String>,
 }
@@ -577,7 +579,9 @@ pub(crate) struct Definition<'a> {
 // Mapping inputs describe dependencies even before any concrete map index exists.
 pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
     use serde_json::Value;
-    let tasks = grouped_tasks(dag)?;
+    let mut mapped_members = std::collections::HashSet::new();
+    let mut loop_members = std::collections::HashSet::new();
+    let tasks = grouped_tasks(dag, &mut mapped_members, &mut loop_members)?;
     let mut upstreams = std::collections::HashMap::new();
     let mut leaves = std::collections::HashSet::new();
     let mut edges = Vec::new();
@@ -623,9 +627,25 @@ pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
     }
     Some(Definition {
         tasks,
+        mapped_members,
+        loop_members,
         upstreams,
         leaves,
     })
+}
+
+pub(crate) fn xcom_sources(arg: &serde_json::Value) -> Option<Vec<&str>> {
+    let mut references = Vec::new();
+    let mut args = vec![arg];
+    while let Some(arg) = args.pop() {
+        match arg["type"].as_str() {
+            Some("map") => args.push(&arg["arg"]),
+            Some("zip" | "concat") => args.extend(arg["args"].as_array()?),
+            None if arg["key"].is_string() => references.push(arg["task_id"].as_str()?),
+            _ => return None,
+        }
+    }
+    Some(references)
 }
 
 fn mapping_references(input: &serde_json::Value) -> Option<Vec<&str>> {
@@ -652,15 +672,7 @@ fn mapping_references(input: &serde_json::Value) -> Option<Vec<&str>> {
                 pending.extend(item["__var"].as_array()?)
             }
             Value::Object(_) if item["__type"] == "xcomref" => {
-                let mut args = vec![&item["__var"]];
-                while let Some(arg) = args.pop() {
-                    match arg["type"].as_str() {
-                        Some("map") => args.push(&arg["arg"]),
-                        Some("zip" | "concat") => args.extend(arg["args"].as_array()?),
-                        None => references.push(arg["task_id"].as_str()?),
-                        _ => return None,
-                    }
-                }
+                references.extend(xcom_sources(&item["__var"])?);
             }
             _ => (),
         }
@@ -668,7 +680,11 @@ fn mapping_references(input: &serde_json::Value) -> Option<Vec<&str>> {
     Some(references)
 }
 
-fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
+fn grouped_tasks<'a>(
+    dag: &'a serde_json::Value,
+    mapped_members: &mut std::collections::HashSet<String>,
+    loop_members: &mut std::collections::HashSet<String>,
+) -> Option<Vec<&'a serde_json::Value>> {
     use std::collections::HashMap;
 
     let mut operators = HashMap::new();
@@ -679,11 +695,14 @@ fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
         }
     }
     let mut tasks = Vec::with_capacity(operators.len());
-    let mut groups = vec![&dag["task_group"]];
+    let mut groups = vec![(&dag["task_group"], false, None)];
+    let mut terminals = std::collections::HashMap::new();
     let mut boundaries = Vec::new();
     let mut ids = std::collections::HashSet::new();
     let mut group_refs = Vec::new();
-    while let Some(group) = groups.pop() {
+    while let Some((group, inherited_mapping, enclosing_loop)) = groups.pop() {
+        let mapped = inherited_mapping || group["is_mapped"] == true;
+        let mut current_loop = enclosing_loop;
         if (group["is_mapped"] == true) != group["expand_input"].is_object()
             || (group["is_mapped"] == true && group.get("loop").is_some())
         {
@@ -703,9 +722,14 @@ fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
             }
         }
         if let Some(spec) = group.get("loop") {
+            if mapped || enclosing_loop.is_some() {
+                return None;
+            }
             spec["has_until"].as_bool()?;
             let gate = spec["gate_task_id"].as_str()?;
             let terminal = spec["terminal_task_id"].as_str()?;
+            current_loop = Some(gate);
+            terminals.insert(gate, terminal);
             if spec["max_iterations"].as_u64()? == 0
                 || group["children"][gate][1] != gate
                 || operators.get(gate)?["__var"]["task_type"] != "LoopGateOperator"
@@ -722,13 +746,30 @@ fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
                 return None;
             };
             match kind.as_str()? {
-                "operator" if value == key => tasks.push(operators.remove(key.as_str())?),
-                "taskgroup" if ids.insert(key.as_str()) => groups.push(value),
+                "operator" if value == key => {
+                    let wrapper = operators.remove(key.as_str())?;
+                    if mapped {
+                        mapped_members.insert(key.clone());
+                    }
+                    if let Some(gate) = current_loop {
+                        if terminals.get(gate) == Some(&key.as_str()) {
+                            terminals.remove(gate);
+                        }
+                        loop_members.insert(key.clone());
+                    }
+                    tasks.push(wrapper);
+                }
+                "taskgroup" if ids.insert(key.as_str()) => {
+                    groups.push((value, mapped, current_loop))
+                }
                 _ => return None,
             }
         }
     }
-    if !operators.is_empty() || group_refs.iter().any(|id| !ids.contains(id)) {
+    if !terminals.is_empty()
+        || !operators.is_empty()
+        || group_refs.iter().any(|id| !ids.contains(id))
+    {
         return None;
     }
     let task_ids = tasks

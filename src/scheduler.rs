@@ -1413,9 +1413,10 @@ fn validate_value(value: &Value) -> PyResult<()> {
                 }
                 Some("asset_all" | "asset_any") if inner["objects"].is_array() => Ok(()),
                 Some("asset_ref") if inner["name"].is_string() ^ inner["uri"].is_string() => Ok(()),
-                Some("xcomref") if inner["task_id"].is_string() && inner["key"].is_string() => {
-                    Ok(())
+                Some("mapped_argument") if inner["key"].is_string() => {
+                    validate_value(&inner["input"]["value"])
                 }
+                Some("xcomref") if crate::dag_store::xcom_sources(inner).is_some() => Ok(()),
                 _ => Err(invalid()),
             }
         }
@@ -1484,6 +1485,8 @@ impl LoadedDag {
         }
         let crate::dag_store::Definition {
             tasks: wrappers,
+            mapped_members,
+            loop_members,
             upstreams,
             leaves,
         } = crate::dag_store::definition(&dag).ok_or_else(invalid)?;
@@ -1497,7 +1500,9 @@ impl LoadedDag {
             }
         }
         let mut tasks = HashMap::new();
-        let mut mapped = HashSet::new();
+        // Reuse the dispatch guard until iteration and expansion belong to the runtime.
+        let mut mapped = loop_members;
+        mapped.extend(mapped_members.iter().cloned());
         let mut callbacks = !inactive(
             &dag,
             &["has_on_failure_callback", "has_on_success_callback"],
@@ -1525,7 +1530,7 @@ impl LoadedDag {
                         .or_insert_with(|| v.clone());
                 }
                 mapped.insert(id.clone());
-            } else if value["_needs_expansion"] != false
+            } else if value["_needs_expansion"] != mapped_members.contains(&id)
                 || !value["expand_input"].is_null()
                 || !value["op_kwargs_expand_input"].is_null()
                 || !value["partial_kwargs"].is_null()

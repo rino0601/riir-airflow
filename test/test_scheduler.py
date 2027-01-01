@@ -370,6 +370,7 @@ def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
 import pendulum
 from datetime import timedelta
 from airflow.sdk import DAG, BaseOperator, CronTriggerTimetable, Param, TaskGroup, task
+from airflow.sdk import task_group, LoopDecision
 class Work(BaseOperator):
     template_fields = ("item",)
     def __init__(self, *, item=None, **kwargs):
@@ -397,7 +398,10 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
         items = seed()
         Work.partial(task_id="apply", on_retry_callback=notify).expand(item=items)
         transform.expand(item=items)
-from airflow.sdk import task_group, LoopDecision
+        @task_group
+        def slice_group(item):
+            Work(task_id="read", item=item)
+        slice_group.expand(item=items)
 
 def done():
     return LoopDecision(True)
@@ -704,6 +708,7 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
         ).fetchall() == [
             ("process.apply", None),
             ("process.seed", "scheduled"),
+            ("process.slice_group.read", None),
             ("process.transform", None),
         ]
         query = """SELECT task_id,t.state,region_index,max_tries,queue,pool,pool_slots,
@@ -716,6 +721,7 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
         assert [(row[0], row[8], row[9]) for row in expected] == [
             ("process.apply", "Work", "Work"),
             ("process.seed", "_PythonDecoratedOperator", "@task"),
+            ("process.slice_group.read", "Work", "Work"),
             ("process.transform", "_PythonDecoratedOperator", "@task"),
         ]
 

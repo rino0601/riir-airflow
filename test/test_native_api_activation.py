@@ -2678,7 +2678,9 @@ partitioned = DAG("partitioned", schedule=sdk.PartitionedAssetTimetable(
 runtime_keys = DAG("runtime_keys", schedule=sdk.PartitionedAtRuntime())
 if os.environ["DAG_TEST_NATIVE"] == "True":
     # Stock 3.4.0 omits _summary when encoding SDK events but requires it on read.
-    events = DAG("events", schedule=sdk.EventsTimetable([pendulum.datetime(2030, 2, 1)]))
+    events = DAG("events", schedule=sdk.EventsTimetable([pendulum.datetime(2030, 3, 1), pendulum.datetime(2030, 2, 1)]))
+    midnight = DAG("midnight", schedule=relativedelta(months=1, hour=0),
+                   start_date=pendulum.datetime(2024, 1, 31, 12), catchup=True)
 with DAG("lineage", schedule=None) as lineage:
     BaseOperator(task_id="publish", outlets=[alias], inlets=[by_name])
 
@@ -2755,9 +2757,23 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                     for row in rows
                     if json.loads(row[0])["dag"]["dag_id"] == "events"
                 )
-                assert event[6] == "1 events"
+                assert event[6] == "2 events"
+                assert event[7].startswith("2 events between 2030-02-01")
                 assert event[-1] == "2030-02-01 00:00:00.000000"
                 rows.remove(event)
+                midnight = next(
+                    row
+                    for row in rows
+                    if json.loads(row[0])["dag"]["dag_id"] == "midnight"
+                )
+                assert (
+                    json.loads(midnight[0])["dag"]["timetable"]["__var"]["delta"][
+                        "hour"
+                    ]
+                    == 0
+                )
+                assert midnight[-1] == "2024-02-29 00:00:00.000000"
+                rows.remove(midnight)
             assert len(rows) == (1 if single else 19 + interval)
             if not single:
                 assert db.execute(
@@ -2805,7 +2821,7 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
             mappings = [
                 (key, json.loads(info), *flags)
                 for key, info, *flags in db.execute(
-                    "SELECT dag_id,partition_mapper_info,timetable_partitioned,next_dagrun_partition_key,next_dagrun_partition_date FROM dag WHERE dag_id!='events' ORDER BY dag_id"
+                    "SELECT dag_id,partition_mapper_info,timetable_partitioned,next_dagrun_partition_key,next_dagrun_partition_date FROM dag WHERE dag_id NOT IN ('events','midnight') ORDER BY dag_id"
                 )
             ]
             references = db.execute("""
@@ -2852,8 +2868,14 @@ def test_local_processor_refresh(tmp_path, compat_runtime, migrated_db_factory):
             (root / "same.py").write_text(
                 f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n'
             )
+    (tmp_path / "first/same.py").write_text(
+        'from airflow.sdk import Asset, DAG\ndag = DAG("first", schedule=Asset("feed"), is_paused_upon_creation=False)\n'
+    )
     watched_file = tmp_path / "second/same.py"
-    original = watched_file.read_text()
+    original = (
+        watched_file.read_text()
+        + 'from airflow.sdk import Asset\nother = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)\n'
+    )
     watched_file.write_text("""
 from airflow.sdk import DAG, Asset, AssetWatcher
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
@@ -2867,6 +2889,7 @@ class Ready(BaseEventTrigger):
 
 feed = Asset("feed", watchers=[AssetWatcher("ready", Ready())])
 dag = DAG("second", schedule=feed, is_paused_upon_creation=False)
+other = DAG("shared", schedule=Asset("feed"), is_paused_upon_creation=False)
 """)
     env = dict(
         env,
@@ -2901,6 +2924,7 @@ dag = DAG("second", schedule=feed, is_paused_upon_creation=False)
             ).fetchall() == [
                 ("first", "first", "same.py", broken),
                 ("second", "second", "same.py", False),
+                ("shared", "second", "same.py", False),
             ]
             assert db.execute("SELECT count(*) FROM dag_run").fetchone() == (0,)
 

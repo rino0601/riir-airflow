@@ -977,7 +977,14 @@ fn timetable<'py>(
                     &py.import("dateutil.relativedelta")?
                         .getattr("relativedelta")?,
                 )? {
-                    args.set_item(key, serialized_value(value)?.get_item("__var")?)?;
+                    let parts = serialized_value(value.clone())?.get_item("__var")?;
+                    for absolute in ["hour", "minute", "second", "microsecond"] {
+                        let component = value.getattr(absolute)?;
+                        if !component.is_none() {
+                            parts.set_item(absolute, component)?;
+                        }
+                    }
+                    args.set_item(key, parts)?;
                 } else {
                     return Ok(None);
                 }

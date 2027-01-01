@@ -49,9 +49,9 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[pyfunction]
 fn normalize(instance: &Bound<'_, PyAny>) -> PyResult<()> {
     let name = if instance.getattr("presorted")?.is_truthy()? {
-        "sorted"
-    } else {
         "list"
+    } else {
+        "sorted"
     };
     instance.setattr(
         "event_dates",

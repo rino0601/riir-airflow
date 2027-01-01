@@ -153,8 +153,6 @@ pub enum Condition {
         extra: Value,
         #[serde(default)]
         access_control: Value,
-        #[serde(default)]
-        watchers: Vec<Value>,
     },
     AssetAlias {
         name: String,

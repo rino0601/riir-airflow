@@ -281,6 +281,11 @@ fn operator<'py>(
     if !parameters.is_empty() {
         data.set_item("params", parameters)?;
     }
+    if active(task, &["python_callable"])? {
+        let name = callable_name(task.getattr("python_callable")?)?;
+        data.set_item("python_callable_name", name)?;
+    }
+
     if mapped {
         let attr = task.getattr("_expand_input_attr")?;
         data.set_item(
@@ -324,11 +329,6 @@ fn operator<'py>(
         )?;
         data.set_item("_task_module", task.get_type().getattr("__module__")?)?;
         data.set_item("_operator_name", task.getattr("operator_name")?)?;
-        if active(task, &["python_callable"])? {
-            let name = callable_name(task.getattr("python_callable")?)?;
-            data.set_item("python_callable_name", name)?;
-        }
-
         for field in task.getattr("template_fields")?.try_iter()? {
             let name = field?.extract::<String>()?;
             let value = task.getattr(&name)?;

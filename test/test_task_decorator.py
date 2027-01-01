@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import subprocess
@@ -245,9 +246,17 @@ if __name__ == "__main__":
 """)
     subprocess.run([python, probe], env=env, cwd=tmp_path, check=True, timeout=90)
     with closing(sqlite3.connect(database)) as db:
-        assert db.execute(
-            "SELECT dag_id FROM serialized_dag WHERE dag_id='forms'"
-        ).fetchone() == ("forms",)
+        [(raw,)] = db.execute(
+            "SELECT data FROM serialized_dag WHERE dag_id='forms'"
+        ).fetchall()
+        tasks = [entry["__var"] for entry in json.loads(raw)["dag"]["tasks"]]
+        assert {task["task_id"]: task["python_callable_name"] for task in tasks} == {
+            "start": "start",
+            "add": "add",
+            "split": "split",
+            "finish": "finish",
+            "mapped": "add",
+        }
         assert (
             db.execute("""SELECT t.task_id, t.state, x.key, json(x.value)
             FROM task_instance t JOIN xcom_v2 x ON x.task_instance_id=t.id

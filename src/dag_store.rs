@@ -319,6 +319,7 @@ impl Snapshot {
             .map(Vec::as_slice)
             .unwrap_or_default();
         let mut ids = Vec::new();
+        let mut matched = Vec::new();
         if let Some((version, ..)) = &latest
             && !alerts.is_empty()
         {
@@ -327,24 +328,27 @@ impl Snapshot {
                 WHERE s.dag_version_id=? ORDER BY j.key")?;
             let mut rows = stmt.query([version])?;
             while let Some(row) = rows.next()? {
-                let Some(alert) = alerts.get(ids.len()) else {
+                let stored = ["reference", "interval", "callback"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, key)| {
+                        let value = serde_json::from_str::<serde_json::Value>(
+                            &row.get::<_, String>(i + 1)?,
+                        )
+                        .map_err(|_| {
+                            crate::dag_test::Error::Invalid("Invalid stored deadline alert")
+                        })?;
+                        Ok((key, value))
+                    })
+                    .collect::<Result<Vec<_>, crate::dag_test::Error>>()?;
+                // Reordering alerts and changing display names leave their identities intact.
+                let Some(idx) = alerts.iter().enumerate().position(|(i, alert)| {
+                    !matched.contains(&i) && stored.iter().all(|(key, value)| alert[*key] == *value)
+                }) else {
                     ids.clear();
                     break;
                 };
-                if ["reference", "interval", "callback"]
-                    .iter()
-                    .enumerate()
-                    .any(|(i, k)| {
-                        row.get::<_, String>(i + 1)
-                            .ok()
-                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                            .as_ref()
-                            != Some(&alert[*k])
-                    })
-                {
-                    ids.clear();
-                    break;
-                }
+                matched.push(idx);
                 ids.push(row.get::<_, String>(0)?);
             }
         }
@@ -390,7 +394,8 @@ impl Snapshot {
         if !reuse && !unchanged {
             tx.execute("DELETE FROM deadline_alert WHERE serialized_dag_id=(SELECT id FROM serialized_dag WHERE dag_version_id=?)",[&version])?;
         }
-        for (id, alert) in ids.iter().zip(alerts) {
+        for (i, id) in ids.iter().enumerate() {
+            let alert = &alerts[if reuse { matched[i] } else { i }];
             let name = alert["name"].as_str();
             let id = id.replace('-', "");
             if reuse {

@@ -1146,6 +1146,54 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
                     Some(&kwargs),
                 )
         }
+        "k8s.V1Pod" => {
+            // A provider that supplies a pod also supplies its client.
+            let client = py
+                .import("sys")?
+                .getattr("modules")?
+                .get_item("kubernetes.client")?;
+            let api = client
+                .getattr("ApiClient")?
+                .call1((client.getattr("Configuration")?.call0()?,))?;
+            let response = py.import("types")?.getattr("SimpleNamespace")?.call0()?;
+            response.setattr("data", py.import("json")?.call_method1("dumps", (inner,))?)?;
+            api.call_method1("deserialize", (response, "V1Pod"))
+        }
+        "airflow_exc_ser" => {
+            let exc = restored_value(inner)?;
+            let name = exc.get_item("exc_cls_name")?.extract::<String>()?;
+            let invalid =
+                || pyo3::exceptions::PyValueError::new_err("Unknown stored Airflow exception");
+            let (path, symbol) = name.rsplit_once('.').ok_or_else(invalid)?;
+            let modules = py.import("sys")?.getattr("modules")?;
+            let module = modules
+                .cast::<PyDict>()?
+                .get_item(path)?
+                .ok_or_else(invalid)?;
+            let class = module
+                .cast::<PyModule>()?
+                .dict()
+                .get_item(symbol)?
+                .ok_or_else(invalid)?;
+            let base = py
+                .import("airflow.exceptions")?
+                .getattr("AirflowException")?;
+            if !class.cast::<pyo3::types::PyType>()?.is_subclass(&base)? {
+                return Err(invalid());
+            }
+            class.call(
+                exc.get_item("args")?.cast::<pyo3::types::PyTuple>()?,
+                Some(exc.get_item("kwargs")?.cast::<PyDict>()?),
+            )
+        }
+        "asset_ref" => py
+            .import("airflow.sdk.definitions.asset")?
+            .getattr("Asset")?
+            .call_method("ref", (), Some(inner.cast::<PyDict>()?)),
+        "asset" => py
+            .import("airflow.sdk.definitions.asset")?
+            .getattr("Asset")?
+            .call((), Some(inner.cast::<PyDict>()?)),
         "base_exc_ser" => {
             let exc = restored_value(inner)?;
             let class = match exc.get_item("exc_cls_name")?.extract::<String>()?.as_str() {

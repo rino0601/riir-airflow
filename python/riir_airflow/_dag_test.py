@@ -268,6 +268,7 @@ def _run_test(
             _wait_for_worker,
             pattern,
             separate,
+            run is None,
         )
         if native:
             return result

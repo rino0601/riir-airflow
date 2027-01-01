@@ -367,7 +367,7 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
 }
 
 // Airflow hashes the relative path, compares the bundle separately, and sorts
-// metadata lists and tasks. Mapping input order determines map indices.
+// metadata lists and tasks. Param values and mapping inputs are ordered data.
 pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error> {
     use serde_json::Value;
     fn normalize(value: &mut Value) {
@@ -375,8 +375,10 @@ pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error>
             Value::Object(map) => {
                 let mapped = map.get("_is_mapped") == Some(&Value::Bool(true));
                 for (key, child) in map {
-                    if !mapped || !matches!(key.as_str(), "expand_input" | "partial_kwargs") {
-                        normalize(child);
+                    match key.as_str() {
+                        "params" => (),
+                        "expand_input" | "partial_kwargs" if mapped => (),
+                        _ => normalize(child),
                     }
                 }
             }

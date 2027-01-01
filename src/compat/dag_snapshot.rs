@@ -1,7 +1,7 @@
 //! Convert the SDK's DAG and operator fields to Airflow serialization v3.
 use crate::dag_store::Snapshot;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PySet};
+use pyo3::types::{PyBytes, PyDict, PyList, PySet};
 type Obj<'py> = Bound<'py, PyAny>;
 
 fn digest(py: Python<'_>, text: &str) -> PyResult<String> {
@@ -38,25 +38,28 @@ fn active(obj: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
     Ok(false)
 }
 
-fn mapped_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
+fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = value.py();
     let (kind, content) = if let Ok(dict) = value.cast::<PyDict>() {
         let values = PyDict::new(py);
         for (key, item) in dict.iter() {
-            values.set_item(key, mapped_value(item)?)?;
+            values.set_item(key, serialized_value(item)?)?;
         }
         ("dict", values.into_any())
-    } else if value.is_instance_of::<pyo3::types::PyList>()
-        || value.is_instance_of::<pyo3::types::PyTuple>()
-    {
-        let items = pyo3::types::PyList::empty(py);
+    } else if value.is_instance_of::<PyList>() || value.is_instance_of::<pyo3::types::PyTuple>() {
+        let items = PyList::empty(py);
         for item in value.try_iter()? {
-            items.append(mapped_value(item?)?)?;
+            items.append(serialized_value(item?)?)?;
         }
-        if value.is_instance_of::<pyo3::types::PyList>() {
+        if value.is_instance_of::<PyList>() {
             return Ok(items.into_any());
         }
         ("tuple", items.into_any())
+    } else if value.is(&py
+        .import(crate::compat::python::sdk::definitions::param::MODULE_PATH)?
+        .getattr("NOTSET")?)
+    {
+        ("arg_not_set", py.None().into_bound(py))
     } else if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
         ("timedelta", value.call_method0("total_seconds")?)
     } else if value.is_instance(
@@ -73,24 +76,45 @@ fn mapped_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     Ok(wrapper.into_any())
 }
 
+fn params<'py>(owner: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
+    let py = owner.py();
+    let params = owner.getattr("params")?;
+    let result = PyList::empty(py);
+    for key in params.try_iter()? {
+        let key = key?;
+        let param = params.call_method1("get_param", (&key,))?;
+        let entry = PyDict::new(py);
+        entry.set_item(
+            "__class",
+            format!(
+                "{}.{}",
+                param.getattr("__module__")?,
+                param.get_type().name()?
+            ),
+        )?;
+        for name in ["value", "description", "schema", "source"] {
+            let value = param.getattr(name)?;
+            entry.set_item(
+                if name == "value" { "default" } else { name },
+                serialized_value(value)?,
+            )?;
+        }
+        result.append((key, entry))?;
+    }
+    Ok(result)
+}
+
 fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
     if active(
         task,
         &[
             "inlets",
             "outlets",
-            "params",
-            "resources",
             "executor_config",
             "execution_timeout",
             "max_active_tis_per_dag",
             "max_active_tis_per_dagrun",
             "has_retry_policy",
-            "has_on_execute_callback",
-            "has_on_success_callback",
-            "has_on_failure_callback",
-            "has_on_retry_callback",
-            "has_on_skipped_callback",
             "start_trigger_args",
         ],
     )? {
@@ -107,7 +131,6 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         if matches!(
             name.as_str(),
             "params"
-                | "resources"
                 | "executor_config"
                 | "inlets"
                 | "outlets"
@@ -119,6 +142,7 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let value = task.getattr(&name)?;
         if !value.is_none() {
             let value = match name.as_str() {
+                "resources" => value.call_method0("to_dict")?,
                 "start_date" | "end_date" => value.call_method0("timestamp")?,
                 "retry_delay" | "max_retry_delay" => value.call_method0("total_seconds")?,
                 "weight_rule" | "trigger_rule" => value.getattr("value").unwrap_or(value),
@@ -126,6 +150,10 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
             };
             data.set_item(name, value)?;
         }
+    }
+    let parameters = params(task)?;
+    if !parameters.is_empty() {
+        data.set_item("params", parameters)?;
     }
     if mapped {
         let attr = task.getattr("_expand_input_attr")?;
@@ -135,26 +163,31 @@ fn operator<'py>(task: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
         let input = task.getattr("expand_input")?;
         let expansion = PyDict::new(py);
         expansion.set_item("type", input.getattr("EXPAND_INPUT_TYPE")?)?;
-        expansion.set_item("value", mapped_value(input.getattr("value")?)?)?;
+        expansion.set_item("value", serialized_value(input.getattr("value")?)?)?;
         data.set_item(attr, expansion)?;
         let partial = PyDict::new(py);
         for (key, value) in task.getattr("partial_kwargs")?.cast::<PyDict>()?.iter() {
+            let name = key.extract::<&str>()?;
+            if matches!(
+                name,
+                "on_execute_callback"
+                    | "on_success_callback"
+                    | "on_failure_callback"
+                    | "on_retry_callback"
+                    | "on_skipped_callback"
+            ) {
+                if value.is_truthy()? {
+                    partial.set_item(format!("has_{name}"), true)?;
+                }
+                continue;
+            }
             if value.is_none()
-                || (matches!(
-                    key.extract::<&str>()?,
-                    "inlets"
-                        | "outlets"
-                        | "executor_config"
-                        | "on_execute_callback"
-                        | "on_success_callback"
-                        | "on_failure_callback"
-                        | "on_retry_callback"
-                        | "on_skipped_callback"
-                ) && !value.is_truthy()?)
+                || (matches!(name, "inlets" | "outlets" | "executor_config")
+                    && !value.is_truthy()?)
             {
                 continue;
             }
-            partial.set_item(key, mapped_value(value)?)?;
+            partial.set_item(key, serialized_value(value)?)?;
         }
         data.set_item("partial_kwargs", partial)?;
     } else {
@@ -414,13 +447,10 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             || active(
                 &dag,
                 &[
-                    "params",
                     "default_args",
                     "deadline",
                     "allowed_run_types",
                     "dagrun_timeout",
-                    "on_success_callback",
-                    "on_failure_callback",
                     "access_control",
                 ],
             )?
@@ -491,7 +521,12 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             return Ok(None);
         };
         data.set_item("timetable", timetable)?;
-        data.set_item("params", Vec::<String>::new())?;
+        data.set_item("params", params(&dag)?)?;
+        for name in ["has_on_success_callback", "has_on_failure_callback"] {
+            if dag.getattr(name)?.is_truthy()? {
+                data.set_item(name, true)?;
+            }
+        }
         dependencies.sort();
         let mut edges = Vec::new();
         for (label, id) in dependencies {

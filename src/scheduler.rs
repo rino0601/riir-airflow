@@ -1344,16 +1344,17 @@ impl DependencyGraph {
         {
             return None;
         }
-        let mut upstreams = HashMap::new();
-        let mut leaves = HashSet::new();
-        let mut edges = Vec::new();
-        // Group join IDs describe UI edges. Operators already carry the expanded dependencies.
-        for wrapper in crate::dag_store::grouped_tasks(dag)? {
+        let crate::dag_store::Definition {
+            tasks,
+            upstreams,
+            leaves,
+        } = crate::dag_store::definition(dag)?;
+        // A mapped definition can be restored without being eligible for scheduling.
+        for wrapper in tasks {
             let task = &wrapper["__var"];
-            if wrapper["__type"] != "operator"
-                || task
-                    .get("trigger_rule")
-                    .is_some_and(|rule| rule != "all_success")
+            if task
+                .get("trigger_rule")
+                .is_some_and(|rule| rule != "all_success")
                 || task["_needs_expansion"] != false
                 || !inactive(
                     task,
@@ -1389,29 +1390,9 @@ impl DependencyGraph {
             {
                 return None;
             }
-            let id = task["task_id"].as_str()?.to_owned();
-            if id.is_empty() {
-                return None;
-            }
-            upstreams.insert(id.clone(), Vec::new());
-            let children: Vec<String> = task
-                .get("downstream_task_ids")
-                .map(|v| serde_json::from_value(v.clone()))
-                .transpose()
-                .ok()?
-                .unwrap_or_default();
-            if children.is_empty() {
-                leaves.insert(id.clone());
-            }
-            edges.push((id, children));
         }
-        if edges.is_empty() || crate::dag_graph::faulty_task(&edges).is_some() {
+        if upstreams.is_empty() {
             return None;
-        }
-        for (parent, children) in edges {
-            for child in children {
-                upstreams.get_mut(&child)?.push(parent.clone());
-            }
         }
         Some(Self { upstreams, leaves })
     }

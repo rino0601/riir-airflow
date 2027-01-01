@@ -156,7 +156,91 @@ impl Snapshot {
     }
 }
 
-pub(crate) fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
+pub(crate) struct Definition<'a> {
+    pub tasks: Vec<&'a serde_json::Value>,
+    pub upstreams: std::collections::HashMap<String, Vec<String>>,
+    pub leaves: std::collections::HashSet<String>,
+}
+
+// Restore definition edges before applying the scheduler's eligibility rules.
+// Mapping inputs describe dependencies even before any concrete map index exists.
+pub(crate) fn definition(dag: &serde_json::Value) -> Option<Definition<'_>> {
+    use serde_json::Value;
+    let tasks = grouped_tasks(dag)?;
+    let mut upstreams = std::collections::HashMap::new();
+    let mut leaves = std::collections::HashSet::new();
+    let mut edges = Vec::new();
+    let mut references = Vec::new();
+    for wrapper in &tasks {
+        let task = &wrapper["__var"];
+        let id = task["task_id"].as_str()?;
+        if id.is_empty() || wrapper["__type"] != "operator" {
+            return None;
+        }
+        upstreams.insert(id.to_owned(), Vec::new());
+        let children: Vec<String> = task
+            .get("downstream_task_ids")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .ok()?
+            .unwrap_or_default();
+        if children.is_empty() {
+            leaves.insert(id.to_owned());
+        }
+        edges.push((id.to_owned(), children));
+        if task["_is_mapped"] == true {
+            let input = &task[task["_expand_input_attr"].as_str()?];
+            let value = input.get("value")?;
+            match input["type"].as_str()? {
+                "dict-of-lists" if value["__type"] == "dict" && value["__var"].is_object() => (),
+                "list-of-dicts"
+                    if value.is_array()
+                        || value["__type"] == "xcomref"
+                        || value["__type"] == "tuple" =>
+                {
+                    ()
+                }
+                _ => return None,
+            }
+            let mut pending = vec![value];
+            while let Some(item) = pending.pop() {
+                match item {
+                    Value::Array(items) => pending.extend(items),
+                    Value::Object(_) if item["__type"] == "dict" => {
+                        pending.extend(item["__var"].as_object()?.values())
+                    }
+                    Value::Object(_) if item["__type"] == "tuple" => {
+                        pending.extend(item["__var"].as_array()?)
+                    }
+                    Value::Object(_) if item["__type"] == "xcomref" => {
+                        references.push((id, item["__var"]["task_id"].as_str()?));
+                    }
+                    _ => (),
+                }
+            }
+        }
+    }
+    if crate::dag_graph::faulty_task(&edges).is_some() {
+        return None;
+    }
+    for (parent, children) in edges {
+        for child in children {
+            upstreams.get_mut(&child)?.push(parent.clone());
+        }
+    }
+    for (child, parent) in references {
+        if !upstreams.get(child)?.iter().any(|id| id == parent) {
+            return None;
+        }
+    }
+    Some(Definition {
+        tasks,
+        upstreams,
+        leaves,
+    })
+}
+
+fn grouped_tasks(dag: &serde_json::Value) -> Option<Vec<&serde_json::Value>> {
     use std::collections::HashMap;
 
     let mut operators = HashMap::new();
@@ -196,7 +280,7 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
     let mut payload: Value = serde_json::from_str(encoded)
         .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
     let dag = &mut payload["dag"];
-    grouped_tasks(dag).ok_or(crate::dag_test::Error::Invalid("Invalid DAG task group"))?;
+    definition(dag).ok_or(crate::dag_test::Error::Invalid("Invalid DAG task group"))?;
     for name in ["fail_fast", "render_template_as_native_obj"] {
         if dag[name] == false {
             dag.as_object_mut()
@@ -212,7 +296,7 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
         "do_xcom_push":true,"returns_dag_result":false,"email_on_failure":true,"email_on_retry":true,
         "ui_color":"#fff","ui_fgcolor":"#000","template_ext":[],"template_fields_renderers":{},
         "downstream_task_ids":[],"allow_nested_operators":true,"multiple_outputs":false,
-        "start_from_trigger":false,"is_setup":false,"is_teardown":false,"on_failure_fail_dagrun":false,
+        "_is_sensor":false,"start_from_trigger":false,"is_setup":false,"is_teardown":false,"on_failure_fail_dagrun":false,
         "has_on_execute_callback":false,"has_on_failure_callback":false,"has_on_skipped_callback":false,
         "has_on_success_callback":false,"has_on_retry_callback":false,
         "start_date":dag["start_date"],"end_date":dag["end_date"]
@@ -222,6 +306,9 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
         .ok_or(crate::dag_test::Error::Invalid("Invalid DAG tasks"))?
     {
         let op = &mut task["__var"];
+        if let Some(partial) = op.get_mut("partial_kwargs").and_then(Value::as_object_mut) {
+            partial.retain(|key, value| defaults.get(key) != Some(value));
+        }
         let same_name = op["_operator_name"] == op["task_type"];
         if let Some(fields) = op.as_object_mut() {
             fields.retain(|key, value| {
@@ -233,12 +320,19 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
 }
 
 // Airflow hashes the relative path, compares the bundle separately, and sorts
-// string lists and tasks independently of their order in the stored document.
+// metadata lists and tasks. Mapping input order determines map indices.
 pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error> {
     use serde_json::Value;
     fn normalize(value: &mut Value) {
         match value {
-            Value::Object(map) => map.values_mut().for_each(normalize),
+            Value::Object(map) => {
+                let mapped = map.get("_is_mapped") == Some(&Value::Bool(true));
+                for (key, child) in map {
+                    if !mapped || !matches!(key.as_str(), "expand_input" | "partial_kwargs") {
+                        normalize(child);
+                    }
+                }
+            }
             Value::Array(items) => {
                 items.iter_mut().for_each(normalize);
                 if items.iter().all(Value::is_string) {

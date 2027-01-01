@@ -1753,9 +1753,17 @@ fn run_operator(
                 .getattr("sentinel_value")?,
         )?;
         task.call_method1("render_template_fields", (context,))?;
+        let before = task.getattr("_pre_execute_hook")?;
+        if !before.is_none() {
+            before.call1((context,))?;
+        }
         task.call_method1("pre_execute", (context,))?;
         callbacks(task.getattr("on_execute_callback")?, context)?;
         let value = task.call_method("execute", (), Some(&kwargs))?;
+        let after = task.getattr("_post_execute_hook")?;
+        if !after.is_none() {
+            after.call1((context, &value))?;
+        }
         task.call_method1("post_execute", (context, &value))?;
         if value.is_none() || !task.getattr("do_xcom_push")?.is_truthy()? {
             return Ok(InlineOutcome::Success(Vec::new()));

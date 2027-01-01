@@ -63,10 +63,12 @@ def test_task_decorator(tmp_path, migrated_db_factory, mode):
         assert message in result.stdout, result.stdout
     with closing(sqlite3.connect(tmp_path / "airflow.db")) as db:
         assert (
-            db.execute("""SELECT task.value->>'$.__var.partial_kwargs.python_callable_name'
+            db.execute("""SELECT task.value->>'$.__var.partial_kwargs.python_callable_name',
+            task.value->>'$.__var.partial_kwargs.inlets[0].__var.name',
+            task.value->>'$.__var.partial_kwargs.outlets[0].__var.name'
             FROM serialized_dag, json_each(data, '$.dag.tasks') task
             WHERE dag_id='decorator_probe' AND task.value->>'$.__var.task_id'='bound_sum'""").fetchone()
-            == ("sum_values",)
+            == ("sum_values", "left", "total")
         )
         assert dict(
             db.execute(
@@ -119,3 +121,41 @@ assert op.get_python_source() == '@keep\ndef example():\n    return "@external"\
 """
     )
     subprocess.run([python, "-I", probe], env=env, check=True, timeout=30)
+
+
+def test_inline_execution_hooks(tmp_path, compat_runtime):
+    python, _, env = compat_runtime
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    probe = folder / "hooks.py"
+    probe.write_text("""
+from riir_airflow import _bootstrap
+_bootstrap.activate()
+from airflow.sdk import BaseOperator, DAG
+
+events = []
+def before(context):
+    events.append(context["task"].task_id)
+
+def after(context, result):
+    events.append(result)
+
+class Work(BaseOperator):
+    def execute(self, context):
+        events.append("execute")
+        return 42
+
+with DAG("hooks", schedule=None) as dag:
+    Work(task_id="work", pre_execute=before, post_execute=after)
+
+if __name__ == "__main__":
+    assert dag.test().state == "success"
+    assert events == ["work", "execute", 42]
+""")
+    subprocess.run(
+        [python, probe],
+        env=dict(env, AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__LOAD_EXAMPLES="False"),
+        cwd=tmp_path,
+        check=True,
+        timeout=60,
+    )

@@ -250,6 +250,20 @@ fn operator<'py>(
         let partial = PyDict::new(py);
         for (key, value) in task.getattr("partial_kwargs")?.cast::<PyDict>()?.iter() {
             let name = key.extract::<&str>()?;
+            if matches!(name, "inlets" | "outlets") {
+                if let Some(assets) = data.get_item(name)? {
+                    partial.set_item(key, assets)?;
+                }
+                continue;
+            }
+            if matches!(
+                name,
+                "pre_execute" | "post_execute" | "_pre_execute_hook" | "_post_execute_hook"
+            ) && value.is_callable()
+            {
+                partial.set_item(key, hook_source(&value)?)?;
+                continue;
+            }
             if name == "python_callable" && value.is_callable() {
                 partial.set_item("python_callable_name", callable_name(value)?)?;
                 continue;
@@ -267,10 +281,7 @@ fn operator<'py>(
                 }
                 continue;
             }
-            if value.is_none()
-                || (matches!(name, "inlets" | "outlets" | "executor_config")
-                    && !value.is_truthy()?)
-            {
+            if value.is_none() || (name == "executor_config" && !value.is_truthy()?) {
                 continue;
             }
             partial.set_item(key, serialized_value(value)?)?;

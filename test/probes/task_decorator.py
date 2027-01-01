@@ -19,6 +19,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import (
     DAG,
+    Asset,
     TaskGroup,
     TriggerRule,
     dag,
@@ -296,7 +297,10 @@ def sum_values(x, y):
 
 with DAG("decorator_probe", schedule=None):
     PythonOperator.partial(
-        task_id="bound_sum", python_callable=partial(sum_values, 1)
+        task_id="bound_sum",
+        python_callable=partial(sum_values, 1),
+        inlets=[Asset.ref(name="left")],
+        outlets=[Asset("total")],
     ).expand(op_args=[[2], [3]])
     op = add(1, y=2).operator
     assert isinstance(op, decorator.DecoratedOperator)

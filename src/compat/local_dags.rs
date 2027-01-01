@@ -317,27 +317,7 @@ pub(crate) fn _prepare_local_bundle(
         .transpose()?;
     let mut instances = std::collections::HashMap::new();
     for config in bundles.iter().filter(|b| !b.local()) {
-        let class =
-            super::objects::loader(py)?.call_method1("import_string", (&config.classpath,))?;
-        let kwargs = py
-            .import("json")?
-            .call_method1(
-                "loads",
-                (serde_json::Value::Object(config.kwargs.clone()).to_string(),),
-            )?
-            .cast_into::<PyDict>()?;
-        kwargs.set_item("name", &config.name)?;
-        kwargs.set_item("version", py.None())?;
-        let instance = class.call((), Some(&kwargs))?;
-        if !instance.is_instance(
-            &py.import("airflow.dag_processing.bundles.base")?
-                .getattr("BaseDagBundle")?,
-        )? {
-            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
-                "{} must implement BaseDagBundle",
-                config.classpath
-            )));
-        }
+        let instance = external_bundle(py, config, &Default::default())?;
         instances.insert(config.name.clone(), instance);
     }
     let bundles = crate::dag_test::sync_bundles(database, &defaults, bundles, target)?;
@@ -391,6 +371,40 @@ pub(crate) fn _prepare_local_bundle(
     Err(pyo3::exceptions::PyValueError::new_err(format!(
         "No configured bundle contains {target}"
     )))
+}
+
+fn external_bundle<'py>(
+    py: Python<'py>,
+    config: &crate::local_dags::BundleConfig,
+    revision: &crate::local_dags::BundleVersion,
+) -> PyResult<Obj<'py>> {
+    let class = super::objects::loader(py)?.call_method1("import_string", (&config.classpath,))?;
+    let kwargs = py
+        .import("json")?
+        .call_method1(
+            "loads",
+            (serde_json::Value::Object(config.kwargs.clone()).to_string(),),
+        )?
+        .cast_into::<PyDict>()?;
+    kwargs.set_item("name", &config.name)?;
+    kwargs.set_item("version", &revision.version)?;
+    if let Some(data) = &revision.data {
+        kwargs.set_item(
+            "version_data",
+            py.import("json")?.call_method1("loads", (data,))?,
+        )?;
+    }
+    let instance = class.call((), Some(&kwargs))?;
+    if !instance.is_instance(
+        &py.import("airflow.dag_processing.bundles.base")?
+            .getattr("BaseDagBundle")?,
+    )? {
+        return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+            "{} must implement BaseDagBundle",
+            config.classpath
+        )));
+    }
+    Ok(instance)
 }
 
 fn refresh_external(instance: &Obj<'_>) -> PyResult<(PathBuf, crate::local_dags::BundleVersion)> {
@@ -536,20 +550,25 @@ fn local_bundle_factory<'py>(
 pub(super) fn worker_dag<'py>(
     py: Python<'py>,
     name: String,
+    revision: &crate::local_dags::BundleVersion,
     path: &str,
     target: &str,
 ) -> PyResult<Obj<'py>> {
     let conf = py.import("airflow.configuration")?.getattr("conf")?;
     let bundle = configured_bundles(&conf)?
-        .and_then(|bundles| {
-            bundles
-                .into_iter()
-                .find(|bundle| bundle.local() && bundle.name == name)
-        })
-        .ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err(format!("Unknown local bundle {name}"))
-        })?;
-    let root = bundle.root(&dags_folder(py)?);
+        .and_then(|bundles| bundles.into_iter().find(|bundle| bundle.name == name))
+        .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("Unknown bundle {name}")))?;
+    let instance = (!bundle.local())
+        .then(|| external_bundle(py, &bundle, revision))
+        .transpose()?;
+    let root = if let Some(instance) = &instance {
+        if !instance.getattr("is_initialized")?.is_truthy()? {
+            instance.call_method0("initialize")?;
+        }
+        instance.getattr("path")?.extract()?
+    } else {
+        bundle.root(&dags_folder(py)?)
+    };
     py.import("sys")?
         .getattr("path")?
         .call_method1("append", (&root,))?;
@@ -557,13 +576,13 @@ pub(super) fn worker_dag<'py>(
     let out = BundleResults {
         name,
         root,
-        team: None,
+        team: bundle.team_name,
         dags: PyDict::new(py),
         sources: PyDict::new(py),
         warnings: PyDict::new(py),
         cycles: PyDict::new(py),
     };
-    let scan = scan_folder(py, &file, Some(&out), None, None)?;
+    let scan = scan_folder(py, &file, Some(&out), None, instance.as_ref())?;
     out.dags.get_item(target)?.ok_or_else(|| {
         pyo3::exceptions::PyRuntimeError::new_err(format!(
             "Cannot load {target} from {path}: {:?}",

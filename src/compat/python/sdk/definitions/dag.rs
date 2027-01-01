@@ -1858,7 +1858,7 @@ pub(crate) fn _execute_local_task(
     run: i64,
     id: &str,
 ) -> PyResult<()> {
-    let Some((payload, path, bundle)) = dag_test::local_workload(database, id)? else {
+    let Some((payload, path, bundle, revision)) = dag_test::local_workload(database, id)? else {
         return Ok(());
     };
     let fields = py
@@ -1866,7 +1866,7 @@ pub(crate) fn _execute_local_task(
         .call_method1("loads", (payload,))?
         .cast_into::<PyDict>()?;
     let target: String = fields.as_any().get_item("dag_id")?.extract()?;
-    let dag = crate::compat::local_dags::worker_dag(py, bundle, &path, &target)?;
+    let dag = crate::compat::local_dags::worker_dag(py, bundle, &revision, &path, &target)?;
     let view = run_view(py, database, run)?;
     execute_inline(database, id, &dag, view.bind(py), &fields)
 }

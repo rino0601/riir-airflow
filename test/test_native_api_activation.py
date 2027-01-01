@@ -3048,3 +3048,38 @@ def test_external_bundle_refresh(tmp_path, compat_runtime, migrated_db_factory, 
             if history is not None:
                 assert rows == history
             history = rows
+
+
+def test_external_bundle_worker(tmp_path, compat_runtime):
+    from pathlib import Path
+
+    python, _, env = compat_runtime
+    _install_task_provider(tmp_path)
+    probes = Path(__file__).parent / "probes"
+    probe = tmp_path / "manual.py"
+    probe.write_text(
+        (probes / "dags/bundle_test_probe.py")
+        .read_text()
+        .replace("dag.test(**options)", "dag.test(use_executor=True, **options)")
+    )
+    config = dict(
+        name="external",
+        classpath="external_bundle.TaskBundle",
+        kwargs=dict(source=str(probe), versioned=True),
+    )
+    subprocess.run(
+        [python, probe],
+        cwd=tmp_path,
+        env=dict(
+            env,
+            PYTHONPATH=str(probes),
+            AIRFLOW_HOME=str(tmp_path),
+            AIRFLOW__CORE__LOAD_EXAMPLES="False",
+            AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+            AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_STORAGE_PATH=str(tmp_path / "storage"),
+            AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps([config]),
+            DAG_TEST_NATIVE="True",
+        ),
+        check=True,
+        timeout=90,
+    )

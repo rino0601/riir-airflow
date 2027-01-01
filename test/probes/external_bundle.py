@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 from airflow.dag_processing.bundles.base import BaseDagBundle, BundleVersion
@@ -31,3 +32,18 @@ class ExternalBundle(BaseDagBundle):
 
     def get_current_version(self):
         return self.current if self.supports_versioning else None
+
+
+class TaskBundle(ExternalBundle):
+    @property
+    def path(self):
+        return self.base_dir / (self.version or str(os.getpid()))
+
+    def initialize(self):
+        super().initialize()
+        if self.version == "one" and self.version_data == {"revision": "one"}:
+            (self.path / "manual.py").write_bytes(self.source.read_bytes())
+
+    def refresh(self):
+        self.current = BundleVersion("one", {"revision": "one"})
+        (self.path / "manual.py").write_bytes(self.source.read_bytes())

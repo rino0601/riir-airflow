@@ -469,7 +469,7 @@ pub(crate) fn queue_inline_task(
     Ok(())
 }
 
-type Workload = (String, String, String);
+type Workload = (String, String, String, crate::local_dags::BundleVersion);
 
 fn workload(db: &Connection, id: &str) -> rusqlite::Result<Option<Workload>> {
     db.query_row(
@@ -478,12 +478,14 @@ fn workload(db: &Connection, id: &str) -> rusqlite::Result<Option<Workload>> {
            'pool_slots',t.pool_slots,'priority_weight',coalesce(t.priority_weight,0),
            'map_index',t.region_index,'region_id',CASE WHEN t.region_index>=0 THEN t.region_id END,
            'region_index',CASE WHEN t.region_index>=0 THEN t.region_index END,
-           'context_carrier',json(t.context_carrier)),d.relative_fileloc,d.bundle_name,t.state
-         FROM task_instance t JOIN dag d USING(dag_id) WHERE t.id=? AND t.state IN ('queued','skipped')",
+           'context_carrier',json(t.context_carrier)),coalesce(s.data->>'$.dag.relative_fileloc',d.relative_fileloc),coalesce(v.bundle_name,d.bundle_name),t.state,v.bundle_version,v.version_data
+         FROM task_instance t JOIN dag d USING(dag_id)
+         LEFT JOIN dag_version v ON v.id=t.dag_version_id
+         LEFT JOIN serialized_dag s ON s.dag_version_id=v.id WHERE t.id=? AND t.state IN ('queued','skipped')",
         [id],
         |r| match r.get::<_, String>(3)?.as_str() {
             "skipped" => Ok(None),
-            _ => Ok(Some((r.get(0)?, r.get(1)?, r.get(2)?))),
+            _ => Ok(Some((r.get(0)?, r.get(1)?, r.get(2)?,crate::local_dags::BundleVersion{version:r.get(4)?,data:r.get(5)?}))),
         },
     )
 }
@@ -608,7 +610,7 @@ pub(crate) fn run_tasks<R: Runtime>(
         }
         tx.commit().map_err(Error::Sql)?;
         for id in ready {
-            let Some((payload, path, bundle)) = workload(&db, id).map_err(Error::Sql)? else {
+            let Some((payload, path, bundle, _)) = workload(&db, id).map_err(Error::Sql)? else {
                 continue;
             };
             runtime.dispatch(payload, path, bundle)?;

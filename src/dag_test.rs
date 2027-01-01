@@ -402,6 +402,20 @@ pub(crate) fn store_local_scan(
     let mut db = open_database(database)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if let Some(threshold) = threshold {
+        // Only a full refresh can distinguish a deleted file from an unvisited one.
+        let mut errors = tx.prepare("SELECT id,filename FROM import_error WHERE bundle_name=?")?;
+        let mut removed = Vec::new();
+        for row in errors.query_map([&scan.name], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?))
+        })? {
+            let (id, path) = row?;
+            if path.is_none_or(|path| !scan.inventory.observed(path.as_ref())) {
+                removed.push(id);
+            }
+        }
+        for id in removed {
+            tx.execute("DELETE FROM import_error WHERE id=?", [id])?;
+        }
         let mut query = tx.prepare(
             "SELECT dag_id, relative_fileloc, last_parsed_time FROM dag
              WHERE bundle_name=? AND is_stale=0",

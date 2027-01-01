@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from .test_native_api_activation import _install_task_provider
+
 
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
 @pytest.mark.parametrize("probe", ["dag.py", "importers.py"])
@@ -76,10 +78,20 @@ def test_execution_enums(tmp_path):
     ).read_text()
 
 
-@pytest.mark.parametrize("mode", ["airflow", "compat"])
+@pytest.mark.parametrize(
+    "mode,node",
+    [
+        ("airflow", False),
+        ("compat", False),
+        pytest.param("airflow", True, marks=pytest.mark.differential),
+        pytest.param("riir", True, marks=pytest.mark.differential),
+    ],
+)
 @pytest.mark.parametrize("team", [None, "blue"])
-def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team):
+def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team, node):
     python, _, env = compat_runtime
+    if mode == "compat":
+        _install_task_provider(tmp_path)
     bundles = []
     for name in ("empty", "selected", "later"):
         root = tmp_path / name
@@ -115,12 +127,13 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team):
         AIRFLOW_HOME=str(tmp_path),
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
-        AIRFLOW__SDK__COORDINATORS=json.dumps(
-            {"node": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator"}}
-        ),
         AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=f"sqlite:///{tmp_path / 'airflow.db'}",
-        DAG_TEST_NATIVE=str(mode == "compat"),
+        DAG_TEST_NATIVE=str(mode != "airflow"),
     )
+    if node:
+        env["AIRFLOW__SDK__COORDINATORS"] = json.dumps(
+            {"node": {"classpath": "airflow.sdk.coordinators.node.NodeCoordinator"}}
+        )
     database = migrated_db_factory.prepare(tmp_path, env)
     if team:
         bundles[1]["team_name"] = team
@@ -131,7 +144,7 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team):
             db.commit()
     env["PYTHONPATH"] = os.pathsep.join((str(tmp_path), env.get("PYTHONPATH", "")))
     subprocess.run(
-        [sys.executable if mode == "airflow" else python, str(probe)],
+        [python if mode == "compat" else sys.executable, str(probe)],
         env=env,
         cwd=tmp_path,
         check=True,
@@ -167,8 +180,10 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team):
             "SELECT bundle_name, source_reference FROM import_error WHERE stacktrace LIKE '%bundle failure%'"
         ).fetchall() == [("selected", "broken.py")]
         assert db.execute(
-            "SELECT source_reference FROM import_error WHERE stacktrace LIKE '%routing failure%'"
-        ).fetchall() == [("unowned.mjs",)]
+            "SELECT source_reference FROM import_error WHERE stacktrace LIKE '%routing failure%' ORDER BY source_reference"
+        ).fetchall() == (
+            [("unowned.mjs",)] if node else [("owned.min.mjs",), ("unowned.mjs",)]
+        )
         assert db.execute(
             "SELECT fileloc, source_code FROM dag_code ORDER BY fileloc DESC"
         ).fetchall() == [(str(probe), probe.read_text())] * 2 + [
@@ -177,7 +192,7 @@ def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team):
 
         (tmp_path / "selected/extra.sample").write_text("")
         subprocess.run(
-            [sys.executable if mode == "airflow" else python, str(probe)],
+            [python if mode == "compat" else sys.executable, str(probe)],
             env=env,
             cwd=tmp_path,
             check=True,

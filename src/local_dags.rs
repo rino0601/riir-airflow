@@ -78,6 +78,10 @@ pub(crate) struct FileParse {
 }
 
 impl Inventory {
+    pub(crate) fn observed(&self, location: &Path) -> bool {
+        self.0.contains_key(location)
+    }
+
     pub(crate) fn stale(&self, location: &Path, parsed: Option<&str>, threshold: i32) -> bool {
         let Some(file) = location.ancestors().find_map(|path| self.0.get(path)) else {
             return true;

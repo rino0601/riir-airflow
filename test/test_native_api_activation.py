@@ -2881,6 +2881,10 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
         (root / "same.py").write_text(
             f'from airflow.sdk import DAG\ndag = DAG("{name}", schedule=None)\n'
         )
+    broken = tmp_path / "a/broken.py"
+    broken.write_text(
+        'from airflow.sdk import DAG\nraise ValueError("parse failure")\n'
+    )
     source = tmp_path / "a/dynamic.py"
     keep = 'from airflow.sdk import DAG\nkeep = DAG("keep", schedule=None)\n'
     source.write_text(keep + 'removed = DAG("removed", schedule=None)\n')
@@ -2923,6 +2927,10 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
                 WHERE d.dag_id IN ('a','b','removed') ORDER BY d.dag_id""").fetchall()
 
         refresh(0)
+        assert db.execute(
+            "SELECT bundle_name, filename FROM import_error"
+        ).fetchall() == [("a", "broken.py")]
+        broken.unlink()
         subprocess.run(
             [sys.executable, "-m", "airflow", "dags", "trigger", "a"],
             cwd=tmp_path,
@@ -2938,6 +2946,7 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
         source.write_text(keep)
         for threshold in (86400, 0):
             refresh(threshold, selected=True)
+            assert db.execute("SELECT filename FROM import_error").fetchall() == []
             assert db.execute(
                 "SELECT dag_id,is_stale,has_import_errors FROM dag ORDER BY dag_id"
             ).fetchall() == [

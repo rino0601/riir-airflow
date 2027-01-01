@@ -370,7 +370,8 @@ def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
     dags.mkdir()
     source = dags / "mapped.py"
     source.write_text("""
-from airflow.sdk import DAG, BaseOperator
+import pendulum
+from airflow.sdk import DAG, BaseOperator, Param, TaskGroup
 class Work(BaseOperator):
     template_fields = ("item",)
     def __init__(self, *, item=None, **kwargs):
@@ -378,6 +379,16 @@ class Work(BaseOperator):
         self.item = item
     def execute(self, context):
         return self.item
+
+def notify(context):
+    pass
+with DAG("composite", schedule="@daily", start_date=pendulum.datetime(2025,1,1),
+         params={"batch": Param(3, type="integer", minimum=1)},
+         on_success_callback=notify) as composite:
+    with TaskGroup("process"):
+        seed = Work(task_id="seed", item=[1,2], resources={"cpus":2,"ram":512},
+                    on_failure_callback=notify, params={"limit": 5})
+        Work.partial(task_id="apply", on_retry_callback=notify).expand(item=seed.output)
 with DAG("mapped",schedule=None) as dag:
     source = Work(task_id="source", item=[1, 2])
     mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
@@ -457,3 +468,58 @@ with DAG("mapped",schedule=None) as dag:
             "b",
             "a",
         ]
+
+    # Both processors must produce rows that the stock scheduler can use without source.
+    source.unlink()
+    with closing(sqlite3.connect(database)) as db:
+        [(raw,)] = db.execute(
+            "SELECT data FROM serialized_dag WHERE dag_id='composite'"
+        ).fetchall()
+        payload = json.loads(raw)
+        assert payload["__version"] == 3
+        dag = payload["dag"]
+        assert dag["has_on_success_callback"] is True
+        batch = {
+            "__class": "airflow.sdk.definitions.param.Param",
+            "default": 3,
+            "description": None,
+            "source": None,
+            "schema": {"__type": "dict", "__var": {"type": "integer", "minimum": 1}},
+        }
+        assert dag["params"] == [["batch", batch]]
+        tasks = {t["__var"]["task_id"]: t["__var"] for t in dag["tasks"]}
+        seed, apply = tasks["process.seed"], tasks["process.apply"]
+        assert seed["has_on_failure_callback"] is True
+        assert seed["resources"]["cpus"]["qty"] == 2
+        assert seed["resources"]["ram"]["qty"] == 512
+        assert (
+            seed["params"][:1]
+            == apply["params"]
+            == [["batch", dict(batch, source="dag")]]
+        )
+        assert dict(seed["params"])["limit"]["source"] == "task"
+        assert apply["partial_kwargs"]["has_on_retry_callback"] is True
+        assert (
+            apply["expand_input"]["value"]["__var"]["item"]["__var"]["task_id"]
+            == "process.seed"
+        )
+        db.execute("UPDATE dag SET is_paused=0 WHERE dag_id='composite'")
+        db.execute("UPDATE slot_pool SET slots=0 WHERE pool='default_pool'")
+        db.commit()
+        subprocess.run(
+            [sys.executable, "-m", "airflow", "scheduler", "--num-runs", "1"],
+            env=dict(
+                env,
+                AIRFLOW_HOME=str(tmp_path),
+                AIRFLOW__CORE__LOAD_EXAMPLES="False",
+                AIRFLOW__CORE__EXECUTOR="LocalExecutor",
+                AIRFLOW__CORE__PARALLELISM="1",
+            ),
+            cwd=tmp_path,
+            check=True,
+            timeout=90,
+        )
+        assert db.execute(
+            """SELECT task_id,state FROM task_instance
+               WHERE dag_id='composite' ORDER BY task_id"""
+        ).fetchall() == [("process.apply", None), ("process.seed", "scheduled")]

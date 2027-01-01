@@ -9,7 +9,6 @@ use pyo3::types::{IntoPyDict, PyDict, PyList, PyTuple};
 pub const MODULE_PATH: &str = "airflow.sdk.bases.decorator";
 const OP: &str = "airflow.sdk.bases.operator";
 const MAP: &str = "airflow.sdk.definitions.mappedoperator";
-const INPUT: &str = "airflow.sdk.definitions._internal.expandinput";
 const XCOM: &str = "airflow.sdk.definitions.xcom_arg";
 type Obj<'p> = Bound<'p, PyAny>;
 type Dict<'p> = Bound<'p, PyDict>;
@@ -300,6 +299,7 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
         unwrap_callable,
         is_async_callable,
         determine_kwargs,
+        python_task,
         task_decorator_factory,
         is_decorated_task
     );
@@ -360,6 +360,39 @@ fn initialize(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "DecoratedOperator",
         class("DecoratedOperator", sym(py, OP, "BaseOperator")?, ns)?,
+    )?;
+    // DecoratedOperator delegates to the next execute method in the MRO.
+    let ns = namespace(py)?;
+    ns.set_item("execute", wrap_pyfunction!(python_execute, m)?)?;
+    let constructor =
+        sym(py, "functools", "partial")?.call1((wrap_pyfunction!(python_init, m)?,))?;
+    constructor.setattr("__globals__", m.dict())?;
+    constructor.setattr("__name__", "__init__")?;
+    ns.set_item("__init__", constructor)?;
+    let runner = class("_PythonCallable", sym(py, OP, "BaseOperator")?, ns)?;
+    m.add("_PythonCallable", &runner)?;
+    let ns = namespace(py)?;
+    ns.set_item("custom_operator_name", "@task")?;
+    ns.set_item(
+        "template_fields",
+        ("templates_dict", "op_args", "op_kwargs"),
+    )?;
+    ns.set_item(
+        "template_fields_renderers",
+        [
+            ("templates_dict", "json"),
+            ("op_args", "py"),
+            ("op_kwargs", "py"),
+        ]
+        .into_py_dict(py)?,
+    )?;
+    m.add(
+        "PythonTaskOperator",
+        sym(py, "builtins", "type")?.call1((
+            "PythonTaskOperator",
+            (m.getattr("DecoratedOperator")?, runner),
+            ns,
+        ))?,
     )?;
     let ns = namespace(py)?;
     for k in [
@@ -657,7 +690,7 @@ fn expand<'p>(s: Obj<'p>, map_kwargs: Option<Dict<'p>>) -> PyResult<Obj<'p>> {
     mapped(
         &s,
         opts,
-        sym(py, INPUT, "DictOfListsExpandInput")?.call1((kw,))?,
+        mappedoperator::mapping_input(kw.into_any(), false)?,
         false,
     )
 }
@@ -686,13 +719,12 @@ pub(crate) fn validate_expand_kwargs(kwargs: &Obj<'_>) -> PyResult<()> {
 
 #[pyfunction(signature=(s,kwargs,*,strict=true))]
 fn expand_kwargs<'p>(s: Obj<'p>, kwargs: Obj<'p>, strict: bool) -> PyResult<Obj<'p>> {
-    let py = s.py();
     validate_expand_kwargs(&kwargs)?;
     check_trigger(&s, &kwargs, "expand_kwargs")?;
     mapped(
         &s,
         options(&s)?,
-        sym(py, INPUT, "ListOfDictsExpandInput")?.call1((kwargs,))?,
+        mappedoperator::mapping_input(kwargs, true)?,
         strict,
     )
 }
@@ -810,7 +842,10 @@ fn mapped<'p>(s: &Obj<'p>, opts: Dict<'p>, input: Obj<'p>, strict: bool) -> PyRe
     args.set_item("operator_class", cls)?;
     args.set_item("partial_kwargs", partial)?;
     // TaskFlow expands function arguments, leaving classic operator expansion empty.
-    args.set_item("expand_input", sym(py, INPUT, "EXPAND_INPUT_EMPTY")?)?;
+    args.set_item(
+        "expand_input",
+        mappedoperator::mapping_input(PyDict::new(py).into_any(), false)?,
+    )?;
     args.set_item("is_empty", false)?;
     args.set_item("multiple_outputs", s.getattr("multiple_outputs")?)?;
     args.set_item("python_callable", s.getattr("function")?)?;
@@ -826,10 +861,7 @@ fn mapped<'p>(s: &Obj<'p>, opts: Dict<'p>, input: Obj<'p>, strict: bool) -> PyRe
 
 #[pyfunction]
 fn resolve<'p>(s: Obj<'p>, context: Obj<'p>) -> PyResult<(Dict<'p>, Obj<'p>)> {
-    if !s
-        .getattr("expand_input")?
-        .is(&sym(s.py(), INPUT, "EXPAND_INPUT_EMPTY")?)
-    {
+    if s.getattr("expand_input")?.getattr("value")?.is_truthy()? {
         return Err(pyo3::exceptions::PyAssertionError::new_err(
             "unexpected expand_input",
         ));
@@ -1107,6 +1139,129 @@ fn defaults<'p>(
 #[pyfunction]
 fn asynchronous(s: Obj<'_>) -> PyResult<bool> {
     is_async_callable(s.getattr("python_callable")?)
+}
+
+#[pyfunction(signature=(python_callable=None,multiple_outputs=None,**kwargs))]
+fn python_task<'p>(
+    py: Python<'p>,
+    python_callable: Option<Obj<'p>>,
+    multiple_outputs: Option<Obj<'p>>,
+    kwargs: Option<Dict<'p>>,
+) -> PyResult<Obj<'p>> {
+    task_decorator_factory(
+        python_callable,
+        multiple_outputs,
+        local(py, "PythonTaskOperator")?,
+        kwargs,
+    )
+}
+
+#[pyfunction(text_signature="(self, *, templates_dict=None, templates_exts=None, show_return_value_in_logs=True, **kwargs)",signature=(s,*,templates_dict=None,templates_exts=None,show_return_value_in_logs=true,**kwargs))]
+fn python_init(
+    s: Obj<'_>,
+    templates_dict: Option<Obj<'_>>,
+    templates_exts: Option<Obj<'_>>,
+    show_return_value_in_logs: bool,
+    kwargs: Option<Dict<'_>>,
+) -> PyResult<()> {
+    parent(&s, "_PythonCallable")?.call_method("__init__", (), kwargs.as_ref())?;
+    s.setattr("templates_dict", templates_dict)?;
+    if let Some(exts) = templates_exts {
+        s.setattr("template_ext", exts)?;
+    }
+    s.setattr("show_return_value_in_logs", show_return_value_in_logs)
+}
+
+#[pyfunction]
+fn python_execute<'p>(s: Obj<'p>, context: Obj<'p>) -> PyResult<Obj<'p>> {
+    context.call_method1("update", (s.getattr("op_kwargs")?,))?;
+    context.set_item("templates_dict", s.getattr("templates_dict")?)?;
+    let kwargs = s.call_method1("determine_kwargs", (&context,))?;
+    let kwargs = s
+        .py()
+        .get_type::<PyDict>()
+        .call1((kwargs,))?
+        .cast_into::<PyDict>()?;
+    s.setattr("op_kwargs", &kwargs)?;
+    let args = s
+        .py()
+        .get_type::<PyTuple>()
+        .call1((s.getattr("op_args")?,))?
+        .cast_into::<PyTuple>()?;
+    let py = s.py();
+    let callable = s.getattr("python_callable")?;
+    let result = callable.call(args, Some(&kwargs))?;
+    let inspect = py.import("inspect")?;
+    if inspect
+        .call_method1("iscoroutine", (&result,))?
+        .is_truthy()?
+    {
+        return py.import("asyncio")?.call_method1("run", (result,));
+    }
+    if inspect
+        .call_method1("isgeneratorfunction", (&callable,))?
+        .is_truthy()?
+    {
+        loop {
+            match result.call_method0("__next__") {
+                Ok(item) => record_metadata(&context, &item)?,
+                Err(e) if e.is_instance_of::<pyo3::exceptions::PyStopIteration>(py) => {
+                    return e.value(py).getattr("value");
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    if inspect
+        .call_method1("isasyncgenfunction", (&callable,))?
+        .is_truthy()?
+    {
+        let runner = py.import("asyncio")?.call_method0("Runner")?;
+        let values = PyList::empty(py);
+        let outcome = (|| loop {
+            let next = result.call_method0("__anext__")?;
+            let future = py
+                .import("asyncio")?
+                .call_method1("wait_for", (next, py.None()))?;
+            match runner.call_method1("run", (future,)) {
+                Ok(item) => {
+                    record_metadata(&context, &item)?;
+                    values.append(item)?;
+                }
+                Err(e) if e.is_instance_of::<pyo3::exceptions::PyStopAsyncIteration>(py) => {
+                    break Ok(values.into_any());
+                }
+                Err(e) => break Err(e),
+            }
+        })();
+        runner.call_method0("close")?;
+        return outcome;
+    }
+    Ok(result)
+}
+
+fn record_metadata(context: &Obj<'_>, item: &Obj<'_>) -> PyResult<()> {
+    let Some(metadata) = item.py().import("airflow.sdk")?.getattr_opt("Metadata")? else {
+        return Ok(());
+    };
+    if item.is_instance(&metadata)? {
+        let events = context.get_item("outlet_events")?;
+        let asset = item.getattr("asset")?;
+        let extra = item.getattr("extra")?;
+        events
+            .get_item(&asset)?
+            .getattr("extra")?
+            .call_method1("update", (&extra,))?;
+        let alias = item.getattr("alias")?;
+        if alias.is_truthy()? {
+            events.get_item(alias)?.call_method(
+                "add",
+                (asset,),
+                Some(&[("extra", extra)].into_py_dict(item.py())?),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[pyfunction]

@@ -190,3 +190,75 @@ if __name__ == "__main__":
             JOIN asset_dag_run_queue q ON q.asset_event_id=e.id""").fetchall() == [
             ("hooks", "work", -1, 42, "consumer")
         ]
+
+
+@pytest.mark.differential
+@pytest.mark.parametrize("mode", ["airflow", "compat"])
+def test_python_task_forms(tmp_path, compat_runtime, migrated_db_factory, mode):
+    if mode == "compat":
+        python, _, env = compat_runtime
+    else:
+        python = sys.executable
+        env = {k: v for k, v in os.environ.items() if not k.startswith("AIRFLOW")}
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        DAG_TEST_NATIVE=str(mode == "compat"),
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    folder = tmp_path / "dags"
+    folder.mkdir()
+    probe = folder / "forms.py"
+    probe.write_text("""
+import os
+if os.environ["DAG_TEST_NATIVE"] == "True":
+    from riir_airflow import _bootstrap
+    _bootstrap.activate()
+
+from airflow.sdk import DAG, get_current_context, task
+
+with DAG("forms", schedule=None) as dag:
+    @task
+    def start(value):
+        yield from ()
+        return value + 1
+
+    @task()
+    def add(value, *, amount, ti):
+        assert ti is get_current_context()["ti"]
+        return value + amount
+
+    @task.python
+    def split(value) -> dict:
+        return {"part": value * 2}
+
+    @task.python()
+    async def finish(value):
+        return value - 1
+
+    finish(split(add(start(2), amount=4))["part"])
+    add.override(task_id="mapped").partial(amount=2).expand(value=[1, 3])
+
+if __name__ == "__main__":
+    assert dag.test().state == "success"
+""")
+    subprocess.run([python, probe], env=env, cwd=tmp_path, check=True, timeout=90)
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute(
+            "SELECT dag_id FROM serialized_dag WHERE dag_id='forms'"
+        ).fetchone() == ("forms",)
+        assert (
+            db.execute("""SELECT t.task_id, t.state, x.key, json(x.value)
+            FROM task_instance t JOIN xcom_v2 x ON x.task_instance_id=t.id
+            WHERE t.dag_id='forms' ORDER BY t.task_id, t.region_index, x.key""").fetchall()
+            == [
+                ("add", "success", "return_value", "7"),
+                ("finish", "success", "return_value", "13"),
+                ("mapped", "success", "return_value", "3"),
+                ("mapped", "success", "return_value", "5"),
+                ("split", "success", "part", "14"),
+                ("split", "success", "return_value", '{"part":14}'),
+                ("start", "success", "return_value", "3"),
+            ]
+        )

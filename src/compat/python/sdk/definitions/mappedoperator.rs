@@ -26,7 +26,61 @@ struct MappingInput {
     kind: &'static str,
 }
 
-fn mapping_input(value: Obj<'_>, kwargs: bool) -> PyResult<Obj<'_>> {
+#[pymethods]
+impl MappingInput {
+    fn resolve<'p>(&self, context: Obj<'p>) -> PyResult<(Obj<'p>, Obj<'p>)> {
+        let py = context.py();
+        let index = context
+            .get_item("ti")?
+            .getattr("map_index")?
+            .extract::<usize>()?;
+        let seen = pyo3::types::PySet::empty(py)?;
+        let resolve = |value: Obj<'p>| -> PyResult<Obj<'p>> {
+            if value.is_instance(&xcom(py)?)? {
+                value.call_method1("resolve", (&context,))
+            } else {
+                Ok(value)
+            }
+        };
+        let input = self.value.bind(py);
+        if self.kind == "list-of-dicts" {
+            let rows = resolve(input.clone())?;
+            let row = resolve(rows.get_item(index)?)?;
+            return Ok((row, seen.into_any()));
+        }
+        let mut fields = Vec::new();
+        for (name, source) in input.cast::<PyDict>()?.iter() {
+            let values = resolve(source.clone())?;
+            let dynamic = !source.is(&values);
+            let values = if values.is_instance(&sym(py, "collections.abc", "Mapping")?)? {
+                py.get_type::<PyList>()
+                    .call1((values.call_method0("items")?,))?
+            } else {
+                values
+            };
+            fields.push((name, values, dynamic));
+        }
+        let indices = crate::dag_test::product_indices(
+            index,
+            fields
+                .iter()
+                .map(|(_, v, _)| v.len())
+                .collect::<PyResult<_>>()?,
+        )
+        .ok_or_else(|| PyValueError::new_err("invalid map index"))?;
+        let result = PyDict::new(py);
+        for ((key, values, dynamic), i) in fields.into_iter().zip(indices) {
+            let value = values.get_item(i)?;
+            if dynamic {
+                seen.add(sym(py, "builtins", "id")?.call1((&value,))?)?;
+            }
+            result.set_item(key, value)?;
+        }
+        Ok((result.into_any(), seen.into_any()))
+    }
+}
+
+pub(crate) fn mapping_input(value: Obj<'_>, kwargs: bool) -> PyResult<Obj<'_>> {
     let py = value.py();
     if crate::compat::python::api_fastapi::installed(py)? {
         let class = if kwargs {

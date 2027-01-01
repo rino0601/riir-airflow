@@ -240,8 +240,6 @@ def test_scheduler(tmp_path, migrated_db_factory, scenario, isolated_airflow):
 
 
 def test_manual_snapshot_dependencies(tmp_path, compat_runtime, migrated_db_factory):
-    from .test_native_api_activation import _install_task_provider
-
     python, _, env = compat_runtime
     env = dict(
         env,
@@ -250,7 +248,6 @@ def test_manual_snapshot_dependencies(tmp_path, compat_runtime, migrated_db_fact
         AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION="False",
     )
     database = migrated_db_factory.prepare(tmp_path, env)
-    _install_task_provider(tmp_path)
     dags = tmp_path / "dags"
     dags.mkdir()
     probe = tmp_path / "manual.py"

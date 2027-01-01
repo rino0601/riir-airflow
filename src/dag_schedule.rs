@@ -254,6 +254,10 @@ impl Schedule {
     }
 
     pub fn read(dag: &Value) -> Result<Self> {
+        Self::with_plugin(dag, None)
+    }
+
+    pub fn with_plugin(dag: &Value, plugin: Option<Self>) -> Result<Self> {
         let timetable = &dag["timetable"];
         let name = timetable["__type"]
             .as_str()
@@ -262,12 +266,18 @@ impl Schedule {
             .next()
             .ok_or(INVALID)?;
         let args = &timetable["__var"];
+        if !crate::scheduler::is_core_scheduling_class(timetable["__type"].as_str().ok_or(INVALID)?)
+        {
+            return plugin.ok_or(INVALID);
+        }
         let condition = args
             .get("asset_condition")
             .map(|v| serde_json::from_value(v.clone()).map_err(|_| INVALID))
             .transpose()?;
         if matches!(name, "AssetOrTimeSchedule" | "AssetAndTimeSchedule") {
-            let mut inner = Self::read(args)?;
+            let mut inner = Self::with_plugin(args, plugin)?;
+            inner.partitioned = false;
+            inner.mappers = serde_json::json!([]);
             inner.gated = name == "AssetAndTimeSchedule";
             let op = if inner.gated { "and" } else { "or" };
             inner.summary = format!("Asset {op} {}", inner.summary);
@@ -482,6 +492,11 @@ impl Schedule {
             date = self.boundary(date, offset > 0, false).ok_or(INVALID)?;
         }
         let format = args["key_format"].as_str().ok_or(INVALID)?;
+        if chrono::format::StrftimeItems::new(format)
+            .any(|item| matches!(item, chrono::format::Item::Error))
+        {
+            return Err(INVALID);
+        }
         let key = match &self.frequency {
             Frequency::Cron(_, Zone::Named(tz)) => {
                 date.with_timezone(tz).format(format).to_string()
@@ -568,13 +583,17 @@ impl Schedule {
         let catchup = dag["catchup"].as_bool().ok_or(INVALID)?;
         // A valid timetable may have no remaining occurrence. Keep the
         // definition and clear the next-run columns in that case.
+        let mut args = &dag["timetable"]["__var"];
+        if let Some(nested) = args.get("timetable") {
+            args = &nested["__var"];
+        }
         Ok(self.next_interval(
             now,
             earliest,
             latest,
             previous,
             catchup,
-            &dag["timetable"]["__var"]["run_immediately"],
+            &args["run_immediately"],
         ))
     }
 

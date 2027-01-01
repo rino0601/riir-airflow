@@ -92,9 +92,14 @@ fn sync_task_assets(
 ) -> Result<(), crate::dag_test::Error> {
     for task in dag["tasks"].as_array().into_iter().flatten() {
         let task = &task["__var"];
+        let ports = if task["_is_mapped"] == true {
+            &task["partial_kwargs"]
+        } else {
+            task
+        };
         for field in ["inlets", "outlets"] {
-            for item in task[field].as_array().into_iter().flatten() {
-                if item["__type"] == "asset_ref" {
+            for item in ports[field].as_array().into_iter().flatten() {
+                if !matches!(item["__type"].as_str(), Some("asset" | "asset_alias")) {
                     continue;
                 }
                 let asset = &item["__var"];
@@ -277,14 +282,7 @@ impl Snapshot {
         let payload: serde_json::Value = serde_json::from_str(&self.data)
             .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
         let dag = &payload["dag"];
-        let builtin;
-        let schedule = match &self.custom {
-            Some(tt) => tt,
-            None => {
-                builtin = crate::dag_schedule::Schedule::read(dag)?;
-                &builtin
-            }
-        };
+        let schedule = crate::dag_schedule::Schedule::with_plugin(dag, self.custom.take())?;
         let previous=tx.query_row("SELECT data_interval_start,data_interval_end FROM dag_run
             WHERE dag_id=? AND run_type IN ('scheduled','backfill') AND data_interval_end IS NOT NULL
             ORDER BY logical_date DESC LIMIT 1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;

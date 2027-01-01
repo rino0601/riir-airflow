@@ -1408,6 +1408,10 @@ fn validate_value(value: &Value) -> PyResult<()> {
                 }
                 Some("arg_not_set") if inner.is_null() => Ok(()),
                 Some("asset") if inner["name"].is_string() && inner["uri"].is_string() => Ok(()),
+                Some("asset_alias") if inner["name"].is_string() && inner["group"].is_string() => {
+                    Ok(())
+                }
+                Some("asset_all" | "asset_any") if inner["objects"].is_array() => Ok(()),
                 Some("asset_ref") if inner["name"].is_string() ^ inner["uri"].is_string() => Ok(()),
                 Some("xcomref") if inner["task_id"].is_string() && inner["key"].is_string() => {
                     Ok(())
@@ -1460,6 +1464,8 @@ impl LoadedDag {
                 "airflow.timetables.interval"
                     | "airflow.timetables.trigger"
                     | "airflow.timetables.simple"
+                    | "airflow.timetables.assets"
+                    | "airflow.timetables.events"
             )
         ) || dag["max_consecutive_failed_dag_runs"] != 0
             || !inactive(

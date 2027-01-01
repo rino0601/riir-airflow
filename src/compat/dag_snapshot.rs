@@ -1050,6 +1050,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 "description",
                 "doc_md",
                 "disable_bundle_versioning",
+                "is_paused_upon_creation",
                 "max_active_runs",
                 "max_active_tasks",
                 "max_consecutive_failed_dag_runs",
@@ -1104,28 +1105,36 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         else {
             return Ok(None);
         };
-        let custom = if crate::scheduler::is_core_scheduling_class(
-            timetable.as_any().get_item("__type")?.extract()?,
+        let mut tt = dag.getattr("timetable")?;
+        let mut wire = timetable.clone().into_any();
+        if matches!(
+            wire.get_item("__type")?.extract::<&str>()?,
+            "airflow.timetables.assets.AssetAndTimeSchedule"
+                | "airflow.timetables.assets.AssetOrTimeSchedule"
         ) {
-            None
-        } else {
-            let tt = dag.getattr("timetable")?;
-            let mut custom = crate::dag_schedule::Schedule::plugin(
-                tt.getattr("type_name")?.extract()?,
-                tt.getattr("summary")?.extract()?,
-                tt.getattr("description")?.extract()?,
-                tt.getattr("periodic")?.extract()?,
-            );
-            custom.partitioned = tt.getattr("partitioned")?.extract()?;
-            custom.gated = tt.getattr("asset_gated")?.extract()?;
-            let info: String = json
-                .call_method1("dumps", (tt.getattr("partition_mapper_info")?,))?
-                .extract()?;
-            custom.mappers = serde_json::from_str(&info).map_err(|_| {
-                pyo3::exceptions::PyValueError::new_err("Invalid partition mapper metadata")
-            })?;
-            Some(custom)
-        };
+            wire = wire.get_item("__var")?.get_item("timetable")?;
+            tt = tt.getattr("timetable")?;
+        }
+        let custom =
+            if crate::scheduler::is_core_scheduling_class(wire.get_item("__type")?.extract()?) {
+                None
+            } else {
+                let mut custom = crate::dag_schedule::Schedule::plugin(
+                    tt.getattr("type_name")?.extract()?,
+                    tt.getattr("summary")?.extract()?,
+                    tt.getattr("description")?.extract()?,
+                    tt.getattr("periodic")?.extract()?,
+                );
+                custom.partitioned = tt.getattr("partitioned")?.extract()?;
+                custom.gated = tt.getattr("asset_gated")?.extract()?;
+                let info: String = json
+                    .call_method1("dumps", (tt.getattr("partition_mapper_info")?,))?
+                    .extract()?;
+                custom.mappers = serde_json::from_str(&info).map_err(|_| {
+                    pyo3::exceptions::PyValueError::new_err("Invalid partition mapper metadata")
+                })?;
+                Some(custom)
+            };
         data.set_item("timetable", timetable)?;
         data.set_item("params", params(&dag)?)?;
         for name in ["has_on_success_callback", "has_on_failure_callback"] {
@@ -1133,23 +1142,22 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 data.set_item(name, true)?;
             }
         }
-        dependencies.sort_by(|a, b| (a.2, &a.0, &a.1).cmp(&(b.2, &b.0, &b.1)));
-        let mut edges = Vec::new();
-        products.sort_by(|a, b| (a.2, &a.0, &a.1).cmp(&(b.2, &b.0, &b.1)));
+        let id = key.extract::<String>()?;
+        let mut links = Vec::new();
+        for (label, dependency, kind) in dependencies {
+            links.push((kind, id.as_str(), label, kind, dependency));
+        }
+        products.sort();
         products.dedup();
-        for ((label, id, kind), outlet) in dependencies
-            .into_iter()
-            .map(|v| (v, false))
-            .chain(products.into_iter().map(|v| (v, true)))
-        {
+        for (label, dependency, kind) in products {
+            links.push((id.as_str(), kind, label, kind, dependency));
+        }
+        links.sort();
+        let mut edges = Vec::new();
+        for (source, target, label, kind, id) in links {
             let edge = PyDict::new(py);
-            if outlet {
-                edge.set_item("source", &key)?;
-                edge.set_item("target", kind)?;
-            } else {
-                edge.set_item("source", kind)?;
-                edge.set_item("target", &key)?;
-            }
+            edge.set_item("source", source)?;
+            edge.set_item("target", target)?;
             edge.set_item("label", label)?;
             edge.set_item("dependency_type", kind)?;
             edge.set_item("dependency_id", id)?;
@@ -1340,6 +1348,24 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
                 exc.get_item("args")?.cast::<pyo3::types::PyTuple>()?,
                 Some(exc.get_item("kwargs")?.cast::<PyDict>()?),
             )
+        }
+        "asset_all" | "asset_any" => {
+            let class = if kind == "asset_all" {
+                "AssetAll"
+            } else {
+                "AssetAny"
+            };
+            let children = PyList::empty(py);
+            for child in inner.get_item("objects")?.try_iter()? {
+                let fields = child?.cast::<PyDict>()?.copy()?;
+                let wrapper = PyDict::new(py);
+                wrapper.set_item("__type", fields.call_method1("pop", ("__type",))?)?;
+                wrapper.set_item("__var", fields)?;
+                children.append(restored_value(wrapper.into_any())?)?;
+            }
+            py.import("airflow.sdk.definitions.asset")?
+                .getattr(class)?
+                .call1(pyo3::types::PyTuple::new(py, children.iter())?)
         }
         "asset_alias" => py
             .import("airflow.sdk.definitions.asset")?

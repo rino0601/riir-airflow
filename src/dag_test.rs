@@ -705,7 +705,16 @@ impl ManualRun {
         let payload: Value =
             serde_json::from_str(&data).map_err(|_| Error::Invalid("Invalid serialized DAG"))?;
         let dag = &payload["dag"];
-        let tt = &dag["timetable"];
+        let mut tt = &dag["timetable"];
+        if matches!(
+            tt["__type"].as_str(),
+            Some(
+                "airflow.timetables.assets.AssetAndTimeSchedule"
+                    | "airflow.timetables.assets.AssetOrTimeSchedule"
+            )
+        ) {
+            tt = &tt["__var"]["timetable"];
+        }
         let path = tt["__type"]
             .as_str()
             .ok_or(Error::Invalid("Invalid timetable"))?;

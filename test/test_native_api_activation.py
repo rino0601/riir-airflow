@@ -2772,7 +2772,11 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                     ]
                     == 0
                 )
-                assert midnight[-1] == "2024-02-29 00:00:00.000000"
+                assert midnight[-1] == (
+                    "2024-02-29 00:00:00.000000"
+                    if interval
+                    else "2024-01-31 12:00:00.000000"
+                )
                 rows.remove(midnight)
             assert len(rows) == (1 if single else 19 + interval)
             if not single:

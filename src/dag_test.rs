@@ -412,9 +412,10 @@ pub(crate) fn purge_inactive_dag_warnings(database: &str) -> Result<(), Error> {
 
 pub(crate) fn store_local_scan(
     database: &str,
-    snapshots: &[crate::dag_store::Snapshot],
+    snapshots: &mut [crate::dag_store::Snapshot],
     scan: &crate::local_dags::BundleRefresh,
     threshold: Option<i32>,
+    hash: impl Fn(String) -> Result<String, Error>,
 ) -> Result<(), Error> {
     let mut db = open_database(database)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -463,7 +464,7 @@ pub(crate) fn store_local_scan(
         )?;
     }
     // Fresh snapshots reactivate their own IDs, including moves between files.
-    crate::dag_store::store_scan(&tx, snapshots, scan)?;
+    crate::dag_store::store_scan(&tx, snapshots, scan, hash)?;
     tx.commit()?;
     Ok(())
 }

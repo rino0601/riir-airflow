@@ -403,6 +403,22 @@ with DAG("mapped",schedule=None) as dag:
     mapped >> Work.partial(task_id="end").expand_kwargs([{"item":3},{"item":4}])
     Work.partial(task_id="other").expand_kwargs((source.output,))
     Work.partial(task_id="ordered").expand(item=["a","b"])
+
+from airflow.sdk import DeadlineAlert, DeadlineReference, SyncCallback
+from airflow.triggers.base import StartTriggerArgs
+
+class Deferred(Work):
+    start_trigger_args = StartTriggerArgs("a.b", "complete", {"key": 1}, None, timedelta(seconds=5))
+
+alert = DeadlineAlert(DeadlineReference.DAGRUN_LOGICAL_DATE, timedelta(hours=1),
+                      SyncCallback("builtins.print", kwargs={"a": 1}), name="test")
+with DAG("limits", schedule=None, allowed_run_types=["manual"], access_control={"x": {"can_read"}},
+         dagrun_timeout=timedelta(minutes=2), deadline=alert) as limits:
+    Deferred(task_id="work", executor_config={"s": {2,1}}, max_active_tis_per_dag=3)
+    Deferred.partial(task_id="limited", max_active_tis_per_dagrun=2,
+                     executor_config={"cpu":1}).expand(item=[1])
+with DAG("per_run", schedule=None, access_control={}) as per_run:
+    Work.partial(task_id="limit", max_active_tis_per_dagrun=2).expand(item=[1])
 """)
     command = (
         [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
@@ -430,7 +446,76 @@ with DAG("mapped",schedule=None) as dag:
         tasks = {t["__var"]["task_id"]: t["__var"] for t in payload["dag"]["tasks"]}
         return tasks
 
+    def constraints():
+        with closing(sqlite3.connect(database)) as db:
+            assert dict(
+                db.execute(
+                    "SELECT dag_id,has_task_concurrency_limits FROM dag WHERE dag_id IN ('limits','per_run','mapped')"
+                )
+            ) == {"limits": 1, "per_run": 1, "mapped": 0}
+            empty = db.execute(
+                "SELECT data FROM serialized_dag WHERE dag_id='per_run'"
+            ).fetchone()[0]
+            assert json.loads(empty)["dag"]["access_control"] == {
+                "__type": "dict",
+                "__var": {},
+            }
+            [(raw, digest, allowed, deadline, alert_id, ref, interval, callback)] = (
+                db.execute("""
+                SELECT s.data,s.dag_hash,d.allowed_run_types,d.deadline,a.id,a.reference,a.interval,a.callback_def
+                FROM dag d JOIN serialized_dag s USING(dag_id)
+                JOIN deadline_alert a ON a.serialized_dag_id=s.id WHERE d.dag_id='limits'""").fetchall()
+            )
+        payload = json.loads(raw)
+        assert payload["__version"] == 3
+        definition = payload["dag"]
+        assert definition["dagrun_timeout"] == 120
+        assert definition["allowed_run_types"] == json.loads(allowed) == ["manual"]
+        assert definition["access_control"]["__var"]["x"]["__var"]["DAGs"] == {
+            "__type": "set",
+            "__var": ["can_read"],
+        }
+        assert definition["deadline"] == [str(UUID(alert_id))]
+        assert json.loads(deadline) == [
+            dict(
+                name="test",
+                reference=json.loads(ref),
+                interval=json.loads(interval),
+                callback=json.loads(callback),
+            )
+        ]
+        assert json.loads(interval) == {
+            "__classname__": "datetime.timedelta",
+            "__version__": 2,
+            "__data__": 3600,
+        }
+        assert json.loads(callback)["__data__"] == {
+            "path": "builtins.print",
+            "kwargs": {"a": 1},
+            "executor": None,
+        }
+        ops = {t["__var"]["task_id"]: t["__var"] for t in definition["tasks"]}
+        assert ops["work"]["max_active_tis_per_dag"] == 3
+        assert ops["work"]["executor_config"]["__var"]["s"] == {
+            "__type": "set",
+            "__var": [1, 2],
+        }
+        partial = ops["limited"]["partial_kwargs"]
+        assert partial["max_active_tis_per_dagrun"] == 2
+        assert partial["executor_config"] == {"__type": "dict", "__var": {"cpu": 1}}
+        for op in ops.values():
+            assert op["start_trigger_args"] == dict(
+                __type="START_TRIGGER_ARGS",
+                trigger_cls="a.b",
+                next_method="complete",
+                trigger_kwargs={"__type": "dict", "__var": {"key": 1}},
+                next_kwargs=None,
+                timeout=5,
+            )
+        return digest, alert_id
+
     tasks = refresh()
+    original = constraints()
     assert set(tasks["source"]["downstream_task_ids"]) == {"consume", "other"}
     assert tasks["other"]["expand_input"] == {
         "type": "list-of-dicts",
@@ -479,6 +564,7 @@ with DAG("mapped",schedule=None) as dag:
 
     # Both processors must produce rows that the stock scheduler can use without source.
     source.unlink()
+    assert constraints() == original
     with closing(sqlite3.connect(database)) as db:
         [(raw,)] = db.execute(
             "SELECT data FROM serialized_dag WHERE dag_id='composite'"

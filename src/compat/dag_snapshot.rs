@@ -73,8 +73,58 @@ fn serialized_asset<'py>(
     Ok(Some(wrapper))
 }
 
+fn qualified(value: &Obj<'_>) -> PyResult<String> {
+    let class = value.get_type();
+    Ok(format!(
+        "{}.{}",
+        class.getattr("__module__")?,
+        class.getattr("__qualname__")?
+    ))
+}
+
+fn deadline<'py>(alert: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let py = alert.py();
+    let data = PyDict::new(py);
+    data.set_item("name", alert.getattr("name")?)?;
+    let reference = alert.getattr("reference")?;
+    let definition = reference.call_method0("serialize_reference")?;
+    if !reference
+        .get_type()
+        .getattr("__module__")?
+        .eq("airflow.sdk.definitions.deadline")?
+    {
+        definition.set_item("__class_path", qualified(&reference)?)?;
+    }
+    data.set_item("reference", definition)?;
+    for name in ["interval", "callback"] {
+        let value = alert.getattr(name)?;
+        let encoded = PyDict::new(py);
+        let (version, content) =
+            if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
+                (2, value.call_method0("total_seconds")?)
+            } else if name == "interval" {
+                (0, fields(&value, &["key"])?.into_any())
+            } else {
+                (
+                    value
+                        .getattr("__version__")
+                        .map_or(Ok(0), |v| v.extract::<i32>())?,
+                    value.call_method0("serialize")?,
+                )
+            };
+        encoded.set_item("__classname__", qualified(&value)?)?;
+        encoded.set_item("__version__", version)?;
+        encoded.set_item("__data__", content)?;
+        data.set_item(name, encoded)?;
+    }
+    Ok(data)
+}
+
 fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = value.py();
+    if value.is_instance_of::<pyo3::types::PyFloat>() && !value.extract::<f64>()?.is_finite() {
+        return Ok(value.str()?.into_any());
+    }
     if value.is_none()
         || value.is_instance_of::<pyo3::types::PyInt>()
         || value.is_instance_of::<pyo3::types::PyString>()
@@ -85,9 +135,19 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let (kind, content) = if let Ok(dict) = value.cast::<PyDict>() {
         let values = PyDict::new(py);
         for (key, item) in dict.iter() {
-            values.set_item(key, serialized_value(item)?)?;
+            values.set_item(key.str()?, serialized_value(item)?)?;
         }
         ("dict", values.into_any())
+    } else if value.is_instance_of::<PySet>() {
+        let items = PyList::empty(py);
+        for item in value.try_iter()? {
+            items.append(serialized_value(item?)?)?;
+        }
+        let sorted = match py.import("builtins")?.call_method1("sorted", (&items,)) {
+            Err(e) if e.is_instance_of::<pyo3::exceptions::PyTypeError>(py) => items.into_any(),
+            other => other?,
+        };
+        ("set", sorted)
     } else if value.is_instance_of::<PyList>() || value.is_instance_of::<pyo3::types::PyTuple>() {
         let items = PyList::empty(py);
         for item in value.try_iter()? {
@@ -112,10 +172,42 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
             py.import(xcom_arg::MODULE_PATH)?
                 .call_method1("serialize_xcom_arg", (&value,))?,
         )
+    } else if value.is_callable() {
+        return hook_source(&value);
+    } else if value.is_instance(
+        &py.import("airflow.sdk.definitions.deadline")?
+            .getattr("DeadlineAlert")?,
+    )? {
+        ("deadline_alert", deadline(&value)?.into_any())
+    } else if value.is_instance(
+        &py.import("dateutil.relativedelta")?
+            .getattr("relativedelta")?,
+    )? {
+        let attrs = PyDict::new(py);
+        for (k, v) in value.getattr("__dict__")?.cast::<PyDict>()?.iter() {
+            let name = k.extract::<&str>()?;
+            if name.starts_with('_') || !v.is_truthy()? {
+                continue;
+            }
+            if name == "weekday" {
+                let day = PyList::new(py, [v.getattr("weekday")?])?;
+                if active(&v, &["n"])? {
+                    day.append(v.getattr("n")?)?;
+                }
+                attrs.set_item(k, day)?;
+            } else {
+                attrs.set_item(k, v)?;
+            }
+        }
+        ("relativedelta", attrs.into_any())
+    } else if value.is_instance(&py.import("pendulum")?.getattr("Timezone")?)?
+        || value.is_instance(&py.import("pendulum")?.getattr("FixedTimezone")?)?
+    {
+        ("timezone", encode_zone(value)?)
     } else if let Some(asset) = serialized_asset(&value, None)? {
         return Ok(asset.into_any());
     } else {
-        return Ok(value);
+        return Ok(value.str()?.into_any());
     };
     let wrapper = PyDict::new(py);
     wrapper.set_item("__type", kind)?;
@@ -218,26 +310,40 @@ fn operator<'py>(
     task: &Obj<'py>,
     products: &mut Vec<(String, String)>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    if active(
-        task,
-        &[
-            "executor_config",
-            "max_active_tis_per_dag",
-            "max_active_tis_per_dagrun",
-            "start_trigger_args",
-        ],
-    )? {
-        return Ok(None);
-    }
     let mapped = active(task, &["_is_mapped"])?;
     let py = task.py();
     let data = PyDict::new(py);
+    if !mapped && active(task, &["executor_config"])? {
+        data.set_item(
+            "executor_config",
+            serialized_value(task.getattr("executor_config")?)?,
+        )?;
+    }
+    if active(task, &["start_trigger_args"])? {
+        let args = task.getattr("start_trigger_args")?;
+        let trigger = fields(&args, &["trigger_cls", "next_method"])?;
+        trigger.set_item("__type", "START_TRIGGER_ARGS")?;
+        for key in ["trigger_kwargs", "next_kwargs"] {
+            trigger.set_item(key, serialized_value(args.getattr(key)?)?)?;
+        }
+        let timeout = args.getattr("timeout")?;
+        trigger.set_item(
+            "timeout",
+            if timeout.is_truthy()? {
+                timeout.call_method0("total_seconds")?
+            } else {
+                py.None().into_bound(py)
+            },
+        )?;
+        data.set_item("start_trigger_args", trigger)?;
+    }
     for name in task.call_method0("get_serialized_fields")?.try_iter()? {
         let name = name?.extract::<String>()?;
         if matches!(
             name.as_str(),
             "params"
                 | "executor_config"
+                | "start_trigger_args"
                 | "inlets"
                 | "outlets"
                 | "downstream_task_ids"
@@ -426,11 +532,14 @@ fn template_field(value: Obj<'_>) -> PyResult<Obj<'_>> {
 }
 
 fn timezone<'py>(obj: &Obj<'py>) -> PyResult<Obj<'py>> {
-    let zone = obj.getattr("timezone")?;
-    if zone.is_instance(&obj.py().import("pendulum")?.getattr("FixedTimezone")?)? {
+    encode_zone(obj.getattr("timezone")?)
+}
+
+fn encode_zone(zone: Obj<'_>) -> PyResult<Obj<'_>> {
+    if zone.is_instance(&zone.py().import("pendulum")?.getattr("FixedTimezone")?)? {
         let offset = zone.getattr("offset")?;
         if offset.eq(0)? {
-            return Ok(pyo3::types::PyString::new(obj.py(), "UTC").into_any());
+            return Ok(pyo3::types::PyString::new(zone.py(), "UTC").into_any());
         }
         return Ok(offset);
     }
@@ -613,24 +722,13 @@ fn timetable<'py>(
 pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
     let py = scan.py();
     let json = py.import("json")?;
-    let sorted = PyDict::new(py);
-    sorted.set_item("sort_keys", true)?;
+
     let mut snapshots = Vec::new();
     let dags = scan.as_any().get_item("dags")?;
     let sources = scan.as_any().get_item("sources")?;
     // Keep the complete scan on one persistence path for unsupported SDK types.
     for (key, dag) in dags.cast::<PyDict>()?.iter() {
-        if !sources.contains(&key)?
-            || active(
-                &dag,
-                &[
-                    "deadline",
-                    "allowed_run_types",
-                    "dagrun_timeout",
-                    "access_control",
-                ],
-            )?
-        {
+        if !sources.contains(&key)? {
             return Ok(None);
         }
         let mut warnings = Vec::new();
@@ -772,9 +870,30 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             edges.push(edge);
         }
         data.set_item("dag_dependencies", edges)?;
-        for name in ["deadline", "allowed_run_types"] {
-            data.set_item(name, py.None())?;
+        let timeout = dag.getattr("dagrun_timeout")?;
+        if !timeout.is_none() {
+            data.set_item("dagrun_timeout", timeout.call_method0("total_seconds")?)?;
         }
+        let access = dag.getattr("access_control")?;
+        if !access.is_none() {
+            data.set_item("access_control", serialized_value(access)?)?;
+        }
+        let runs = dag.getattr("allowed_run_types")?;
+        data.set_item(
+            "allowed_run_types",
+            if runs.is_truthy()? {
+                py.import("builtins")?.call_method1("sorted", (runs,))?
+            } else {
+                py.None().into_bound(py)
+            },
+        )?;
+        let alerts = PyList::empty(py);
+        if active(&dag, &["deadline"])? {
+            for alert in dag.getattr("deadline")?.try_iter()? {
+                alerts.append(deadline(&alert?)?)?;
+            }
+        }
+        data.set_item("deadline", (!alerts.is_empty()).then_some(alerts))?;
         let payload = PyDict::new(py);
         payload.set_item("__version", 3)?;
         payload.set_item("dag", &data)?;
@@ -792,18 +911,13 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 .extract()?,
         };
         let encoded = crate::dag_store::compact(&encoded)?;
-        let canonical = crate::dag_store::canonical(&encoded)?;
-        let normalized = json.call_method1("loads", (canonical,))?;
-        let text = json
-            .call_method("dumps", (normalized,), Some(&sorted))?
-            .extract::<String>()?;
         snapshots.push(Snapshot {
             id: key.extract()?,
             bundle: dag.getattr("bundle_name")?.extract()?,
             owner: dag.getattr("owner")?.extract()?,
             paused,
             custom,
-            hash: digest(py, &text)?,
+            hash: String::new(),
             language,
             warnings,
             source_hash: digest(py, &source)?,
@@ -812,4 +926,23 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         });
     }
     Ok(Some(snapshots))
+}
+
+pub(super) fn dag_hash(
+    py: Python<'_>,
+    canonical: String,
+) -> Result<String, crate::dag_test::Error> {
+    let hash = || -> PyResult<String> {
+        let json = py.import("json")?;
+        let sorted = PyDict::new(py);
+        sorted.set_item("sort_keys", true)?;
+        let normalized = json.call_method1("loads", (canonical,))?;
+        digest(
+            py,
+            &json
+                .call_method("dumps", (normalized,), Some(&sorted))?
+                .extract::<String>()?,
+        )
+    };
+    hash().map_err(|err| crate::dag_test::Error::Unsupported(err.to_string()))
 }

@@ -22,11 +22,12 @@ fn key() -> String {
 
 pub(crate) fn store_scan(
     tx: &Transaction<'_>,
-    snapshots: &[Snapshot],
+    snapshots: &mut [Snapshot],
     scan: &crate::local_dags::BundleRefresh,
+    hash: impl Fn(String) -> Result<String, crate::dag_test::Error>,
 ) -> Result<(), crate::dag_test::Error> {
     for snapshot in snapshots {
-        snapshot.write(tx, &scan.version)?;
+        snapshot.write(tx, &scan.version, &hash)?;
     }
     let files = &scan.files;
     for file @ (bundle, path) in &files.parsed {
@@ -186,9 +187,10 @@ fn dag_warning(kind: &str) -> bool {
 
 impl Snapshot {
     fn write(
-        &self,
+        &mut self,
         tx: &Transaction<'_>,
         revision: &crate::local_dags::BundleVersion,
+        hash: &impl Fn(String) -> Result<String, crate::dag_test::Error>,
     ) -> Result<(), crate::dag_test::Error> {
         let now: String =
             tx.query_row("SELECT strftime('%Y-%m-%d %H:%M:%f000','now')", [], |r| {
@@ -225,20 +227,23 @@ impl Snapshot {
         tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,bundle_version,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
-        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end)
+        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,deadline,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end)
         VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?12,?5,?4->>'$.dag.dag_display_name',
         ?4->>'$.dag.description',?6,?7,?8,0,?9,0,'[]',
         ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
-        0,0,coalesce(?4->>'$.dag.fail_fast',0),'null',?10,?11,?10,?11)
+        EXISTS(SELECT 1 FROM json_each(?4,'$.dag.tasks') WHERE
+            value->>'$.__var.max_active_tis_per_dag' IS NOT NULL OR value->>'$.__var.max_active_tis_per_dagrun' IS NOT NULL OR
+            value->>'$.__var.partial_kwargs.max_active_tis_per_dag' IS NOT NULL OR value->>'$.__var.partial_kwargs.max_active_tis_per_dagrun' IS NOT NULL),
+        0,coalesce(?4->>'$.dag.fail_fast',0),?4->'$.dag.allowed_run_types',?4->>'$.dag.deadline',?10,?11,?10,?11)
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
         bundle_version=excluded.bundle_version,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
-        asset_expression=NULL,deadline=NULL,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
+        asset_expression=NULL,deadline=excluded.deadline,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
         timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
         timetable_partitioned=0,timetable_periodic=excluded.timetable_periodic,timetable_asset_gated=0,partition_mapper_info='[]',
         max_active_tasks=excluded.max_active_tasks,max_active_runs=excluded.max_active_runs,
-        max_consecutive_failed_dag_runs=excluded.max_consecutive_failed_dag_runs,has_task_concurrency_limits=0,
-        has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types='null',next_dagrun=excluded.next_dagrun,
+        max_consecutive_failed_dag_runs=excluded.max_consecutive_failed_dag_runs,has_task_concurrency_limits=excluded.has_task_concurrency_limits,
+        has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types=excluded.allowed_run_types,next_dagrun=excluded.next_dagrun,
         next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
         next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
         params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version])?;
@@ -293,25 +298,79 @@ impl Snapshot {
         )?;
         let latest = tx
             .query_row(
-                "SELECT v.id,v.version_number,
-        coalesce(s.dag_hash=?2 AND v.bundle_name=?3,0),
-        EXISTS(SELECT 1 FROM task_instance WHERE dag_id=v.dag_id AND dag_version_id=v.id)
-        FROM dag_version v LEFT JOIN serialized_dag s ON s.dag_version_id=v.id
-        WHERE v.dag_id=?1 ORDER BY v.version_number DESC LIMIT 1",
-                params![self.id, self.hash, self.bundle],
+                "SELECT v.id,v.version_number,s.dag_hash,v.bundle_name,
+            EXISTS(SELECT 1 FROM task_instance WHERE dag_id=v.dag_id AND dag_version_id=v.id)
+            FROM dag_version v LEFT JOIN serialized_dag s ON s.dag_version_id=v.id
+            WHERE v.dag_id=?1 ORDER BY v.version_number DESC LIMIT 1",
+                [&self.id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, i64>(1)?,
-                        r.get::<_, bool>(2)?,
-                        r.get::<_, bool>(3)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, bool>(4)?,
                     ))
                 },
             )
             .optional()?;
+        let alerts = dag["deadline"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut ids = Vec::new();
+        if let Some((version, ..)) = &latest
+            && !alerts.is_empty()
+        {
+            let mut stmt=tx.prepare("SELECT j.value,a.reference,a.interval,a.callback_def FROM serialized_dag s,
+                json_each(s.data,'$.dag.deadline') j JOIN deadline_alert a ON a.serialized_dag_id=s.id AND a.id=replace(j.value,'-','')
+                WHERE s.dag_version_id=? ORDER BY j.key")?;
+            let mut rows = stmt.query([version])?;
+            while let Some(row) = rows.next()? {
+                let Some(alert) = alerts.get(ids.len()) else {
+                    ids.clear();
+                    break;
+                };
+                if ["reference", "interval", "callback"]
+                    .iter()
+                    .enumerate()
+                    .any(|(i, k)| {
+                        row.get::<_, String>(i + 1)
+                            .ok()
+                            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                            .as_ref()
+                            != Some(&alert[*k])
+                    })
+                {
+                    ids.clear();
+                    break;
+                }
+                ids.push(row.get::<_, String>(0)?);
+            }
+        }
+        let mut reuse = ids.len() == alerts.len() && !ids.is_empty();
+        let unchanged = loop {
+            if !alerts.is_empty() {
+                if !reuse {
+                    ids = alerts.iter().map(|_| Uuid::now_v7().to_string()).collect();
+                }
+                let mut stored = payload.clone();
+                stored["dag"]["deadline"] = serde_json::json!(ids);
+                self.data = stored.to_string();
+            }
+            self.hash = hash(canonical(&self.data)?)?;
+            let same = latest.as_ref().is_some_and(|(_, _, old, bundle, _)| {
+                old.as_ref() == Some(&self.hash) && bundle.as_ref() == Some(&self.bundle)
+            });
+            if reuse && !same && latest.as_ref().is_some_and(|v| v.4) {
+                reuse = false;
+                continue;
+            }
+            break same;
+        };
         // Once a task instance references a version its serialized definition is historical.
         let version = match latest {
-            Some((id, _, true, _) | (id, _, false, false)) => {
+            Some((id, _, _, _, used)) if unchanged || !used => {
                 tx.execute("UPDATE dag_version SET bundle_name=?3,bundle_version=?4,version_data=?5,last_updated=?2
                     WHERE id=?1 AND (bundle_name IS NOT ?3 OR bundle_version IS NOT ?4 OR version_data IS NOT ?5)",params![id,now,self.bundle,revision.version,revision.data])?;
                 id
@@ -328,6 +387,23 @@ impl Snapshot {
         VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(dag_version_id) DO UPDATE SET
         data=excluded.data,data_compressed=NULL,dag_hash=excluded.dag_hash,last_updated=excluded.last_updated
         WHERE dag_hash!=excluded.dag_hash OR data->>'$.dag.bundle_name' IS NOT excluded.data->>'$.dag.bundle_name'",params![key(),self.id,version,self.data,self.hash,now])?;
+        if !reuse && !unchanged {
+            tx.execute("DELETE FROM deadline_alert WHERE serialized_dag_id=(SELECT id FROM serialized_dag WHERE dag_version_id=?)",[&version])?;
+        }
+        for (id, alert) in ids.iter().zip(alerts) {
+            let name = alert["name"].as_str();
+            let id = id.replace('-', "");
+            if reuse {
+                tx.execute(
+                    "UPDATE deadline_alert SET name=? WHERE id=? AND name IS NOT ?",
+                    params![name, id, name],
+                )?;
+            } else {
+                tx.execute("INSERT INTO deadline_alert(id,serialized_dag_id,created_at,name,reference,interval,callback_def)
+                    SELECT ?1,id,?2,?3,?4,?5,?6 FROM serialized_dag WHERE dag_version_id=?7",
+                    params![id,now,name,alert["reference"].to_string(),alert["interval"].to_string(),alert["callback"].to_string(),version])?;
+            }
+        }
         tx.execute("INSERT INTO dag_code(id,dag_id,dag_version_id,fileloc,source_code,source_code_hash,created_at,last_updated,language)
         VALUES(?1,?2,?3,?4->>'$.dag.fileloc',?5,?6,?7,?7,?8) ON CONFLICT(dag_version_id) DO UPDATE SET
         fileloc=excluded.fileloc,source_code=excluded.source_code,source_code_hash=excluded.source_code_hash,

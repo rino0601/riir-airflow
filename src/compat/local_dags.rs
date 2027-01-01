@@ -352,13 +352,15 @@ pub(crate) fn _prepare_local_bundle(
             instance,
         )?;
         refresh.version = version;
-        let snapshots = super::dag_snapshot::prepare(&scan, &conf)?.ok_or_else(|| {
+        let mut snapshots = super::dag_snapshot::prepare(&scan, &conf)?.ok_or_else(|| {
             pyo3::exceptions::PyValueError::new_err(format!(
                 "Cannot serialize DAG bundle {}",
                 bundle.name
             ))
         })?;
-        crate::dag_test::store_local_scan(database, &snapshots, &refresh, threshold)?;
+        crate::dag_test::store_local_scan(database, &mut snapshots, &refresh, threshold, |text| {
+            super::dag_snapshot::dag_hash(py, text)
+        })?;
         if let Some(target) = target
             && let Some(snapshot) = snapshots.into_iter().find(|s| s.id == target)
         {

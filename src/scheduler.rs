@@ -1393,12 +1393,14 @@ fn validate_value(value: &Value) -> PyResult<()> {
                     .ok_or_else(invalid)?
                     .values()
                     .try_for_each(validate_value),
-                Some("tuple") => inner
+                Some("tuple" | "set") => inner
                     .as_array()
                     .ok_or_else(invalid)?
                     .iter()
                     .try_for_each(validate_value),
                 Some("timedelta" | "datetime") if inner.is_number() => Ok(()),
+                Some("timezone") if inner.is_string() || inner.is_number() => Ok(()),
+                Some("relativedelta" | "deadline_alert") if inner.is_object() => Ok(()),
                 Some("arg_not_set") if inner.is_null() => Ok(()),
                 Some("asset") if inner["name"].is_string() && inner["uri"].is_string() => Ok(()),
                 Some("asset_ref") if inner["name"].is_string() ^ inner["uri"].is_string() => Ok(()),

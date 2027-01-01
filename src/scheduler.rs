@@ -1380,48 +1380,50 @@ fn date(value: &str) -> PyResult<chrono::DateTime<chrono::Utc>> {
         .map_err(executor::error)
 }
 
-// Preserve operator payloads in the cached snapshot. Reject wrappers whose
-// meaning would otherwise be lost when projecting scheduler fields.
-fn validate_objects(value: &Value) -> PyResult<()> {
+// Only decode fields written with the v3 value codec. Template fields are
+// ordinary JSON, including user dictionaries with __type or __class keys.
+fn validate_value(value: &Value) -> PyResult<()> {
     match value {
-        Value::Array(items) => {
-            for item in items {
-                validate_objects(item)?;
-            }
-        }
+        Value::Array(items) => items.iter().try_for_each(validate_value),
         Value::Object(fields) => {
-            if let Some(class) = fields.get("__class")
-                && class != "airflow.sdk.definitions.param.Param"
-            {
-                return Err(invalid());
-            }
-            if let Some(kind) = fields.get("__type") {
-                let inner = fields.get("__var").ok_or_else(invalid)?;
-                let valid = match kind.as_str() {
-                    Some("dict") => {
-                        return inner
-                            .as_object()
-                            .ok_or_else(invalid)?
-                            .values()
-                            .try_for_each(validate_objects);
-                    }
-                    Some("operator") => inner.is_object(),
-                    Some("tuple") => inner.is_array(),
-                    Some("timedelta" | "datetime") => inner.is_number(),
-                    Some("arg_not_set") => inner.is_null(),
-                    Some("xcomref") => inner["task_id"].is_string() && inner["key"].is_string(),
-                    Some(name) if name.starts_with("airflow.timetables.") => inner.is_object(),
-                    _ => false,
-                };
-                if !valid {
-                    return Err(invalid());
+            let inner = fields.get("__var").ok_or_else(invalid)?;
+            match value["__type"].as_str() {
+                Some("dict") => inner
+                    .as_object()
+                    .ok_or_else(invalid)?
+                    .values()
+                    .try_for_each(validate_value),
+                Some("tuple") => inner
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .try_for_each(validate_value),
+                Some("timedelta" | "datetime") if inner.is_number() => Ok(()),
+                Some("arg_not_set") if inner.is_null() => Ok(()),
+                Some("xcomref") if inner["task_id"].is_string() && inner["key"].is_string() => {
+                    Ok(())
                 }
-            }
-            for child in fields.values() {
-                validate_objects(child)?;
+                _ => Err(invalid()),
             }
         }
-        _ => (),
+        _ => Ok(()),
+    }
+}
+
+fn validate_params(owner: &Value) -> PyResult<()> {
+    let Some(params) = owner.get("params") else {
+        return Ok(());
+    };
+    for entry in params.as_array().ok_or_else(invalid)? {
+        let [key, param] = entry.as_array().ok_or_else(invalid)?.as_slice() else {
+            return Err(invalid());
+        };
+        if !key.is_string() || param["__class"] != "airflow.sdk.definitions.param.Param" {
+            return Err(invalid());
+        }
+        for field in ["default", "schema", "description", "source"] {
+            validate_value(&param[field])?;
+        }
     }
     Ok(())
 }
@@ -1436,7 +1438,7 @@ impl LoadedDag {
             return Err(invalid());
         }
         let dag = payload.get_mut("dag").ok_or_else(invalid)?.take();
-        validate_objects(&dag)?;
+        validate_params(&dag)?;
         let schedule = crate::dag_schedule::Schedule::read(&dag)?;
         let kind = dag["timetable"]["__type"].as_str().ok_or_else(invalid)?;
         if !matches!(
@@ -1451,6 +1453,7 @@ impl LoadedDag {
                 &dag,
                 &[
                     "partial",
+                    "default_args",
                     "deadline",
                     "dagrun_timeout",
                     "has_task_concurrency_limits",
@@ -1483,6 +1486,7 @@ impl LoadedDag {
         );
         for wrapper in wrappers {
             let mut value = wrapper["__var"].clone();
+            validate_params(&value)?;
             let id = value["task_id"].as_str().ok_or_else(invalid)?.to_owned();
             if value["_is_mapped"] == true {
                 if value["_expand_input_attr"] != "expand_input"
@@ -1490,8 +1494,10 @@ impl LoadedDag {
                 {
                     return Err(invalid());
                 }
+                validate_value(&value["expand_input"]["value"])?;
                 let partial = value["partial_kwargs"].take();
                 for (key, v) in partial.as_object().ok_or_else(invalid)? {
+                    validate_value(v)?;
                     value
                         .as_object_mut()
                         .ok_or_else(invalid)?

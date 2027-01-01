@@ -388,7 +388,7 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
          params={"batch": Param(3, type="integer", minimum=1)},
          on_success_callback=notify) as composite:
     with TaskGroup("process"):
-        seed = Work(task_id="seed", item=[1,2], resources={"cpus":2,"ram":512},
+        seed = Work(task_id="seed", item=[{"__type":"customer","__class":"record"}], resources={"cpus":2,"ram":512},
                     on_failure_callback=notify,
                     params={"labels": ["a","b"], "payload": {"__type": "customer"}})
         Work.partial(task_id="apply", on_retry_callback=notify).expand(item=seed.output)

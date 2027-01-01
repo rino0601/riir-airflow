@@ -360,3 +360,71 @@ def test_scheduler_rejects_local_settings(tmp_path, compat_runtime, directory):
         timeout=30,
     )
     assert result.returncode and "ValueError" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("stock", [True, False], ids=["airflow", "compat"])
+def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory, stock):
+    python, _, env = compat_runtime
+    database = migrated_db_factory.prepare(tmp_path, env)
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    (dags / "mapped.py").write_text("""
+from airflow.sdk import DAG, BaseOperator
+class Work(BaseOperator):
+    template_fields = ("item",)
+    def __init__(self, *, item=None, **kwargs):
+        super().__init__(**kwargs)
+        self.item = item
+    def execute(self, context):
+        return self.item
+with DAG("mapped",schedule=None) as dag:
+    source = Work(task_id="source", item=[1, 2])
+    mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
+    mapped >> Work.partial(task_id="end").expand_kwargs([{"item":3},{"item":4}])
+""")
+    command = (
+        [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
+        if stock
+        else [python, "-m", "riir_airflow._dag_processor"]
+    )
+    subprocess.run(
+        command,
+        cwd=tmp_path,
+        env=dict(env, AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__LOAD_EXAMPLES="False"),
+        check=True,
+        timeout=90,
+    )
+    with closing(sqlite3.connect(database)) as db:
+        assert not db.execute("SELECT stacktrace FROM import_error").fetchall()
+        [(raw,)] = db.execute(
+            "SELECT data FROM serialized_dag WHERE dag_id='mapped'"
+        ).fetchall()
+    payload = json.loads(raw)
+    assert payload["__version"] == 3
+    tasks = {t["__var"]["task_id"]: t["__var"] for t in payload["dag"]["tasks"]}
+    assert tasks["source"]["downstream_task_ids"] == ["consume"]
+    assert tasks["consume"]["downstream_task_ids"] == ["end"]
+    assert tasks["consume"]["partial_kwargs"] == {
+        "retries": 2,
+        "retry_delay": {"__type": "timedelta", "__var": 300},
+    }
+    for key in ("consume", "end"):
+        assert tasks[key]["_is_mapped"] is True
+        assert tasks[key]["_expand_input_attr"] == "expand_input"
+        assert tasks[key]["_disallow_kwargs_override"] is (key == "end")
+    assert tasks["consume"]["expand_input"] == {
+        "type": "dict-of-lists",
+        "value": {
+            "__type": "dict",
+            "__var": {
+                "item": {
+                    "__type": "xcomref",
+                    "__var": {"task_id": "source", "key": "return_value"},
+                }
+            },
+        },
+    }
+    assert tasks["end"]["expand_input"] == {
+        "type": "list-of-dicts",
+        "value": [{"__type": "dict", "__var": {"item": i}} for i in (3, 4)],
+    }

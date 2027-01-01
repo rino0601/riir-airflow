@@ -973,25 +973,11 @@ fn timetable<'py>(
                 let value = tt.getattr(key)?;
                 if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
                     args.set_item(key, value.call_method0("total_seconds")?)?;
-                } else if key == "delta"
-                    && value.is_instance(
-                        &py.import("dateutil.relativedelta")?
-                            .getattr("relativedelta")?,
-                    )?
-                {
-                    let parts = PyDict::new(py);
-                    for (field, part) in value.getattr("__dict__")?.cast::<PyDict>()?.iter() {
-                        let name = field.extract::<String>()?;
-                        if !name.starts_with('_') && part.is_truthy()? {
-                            if !matches!(name.as_str(), "months" | "years")
-                                || part.extract::<i64>()? < 0
-                            {
-                                return Ok(None);
-                            }
-                            parts.set_item(field, part)?;
-                        }
-                    }
-                    args.set_item(key, parts)?;
+                } else if value.is_instance(
+                    &py.import("dateutil.relativedelta")?
+                        .getattr("relativedelta")?,
+                )? {
+                    args.set_item(key, serialized_value(value)?.get_item("__var")?)?;
                 } else {
                     return Ok(None);
                 }
@@ -1212,6 +1198,12 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         };
         let encoded = crate::dag_store::compact(&encoded)?;
         snapshots.push(Snapshot {
+            cipher: crate::dag_test::secret_cipher(
+                &conf
+                    .call_method1("get", ("core", "fernet_key"))?
+                    .extract::<String>()?,
+            )
+            .map_err(|_| pyo3::exceptions::PyValueError::new_err("Invalid Fernet key"))?,
             id: key.extract()?,
             bundle: dag.getattr("bundle_name")?.extract()?,
             owner: dag.getattr("owner")?.extract()?,

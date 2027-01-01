@@ -1,6 +1,6 @@
 //! Read the v3 timetable for bundle synchronization and DAG.test intervals.
 use crate::dag_test::Error;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
 
@@ -21,6 +21,113 @@ fn seconds(v: &Value) -> Result<Duration> {
     ))
 }
 
+// Calendar fields replace components before the signed relative shift.
+// Weekday selection is applied last, including when subtracting an interval.
+struct Relative(Value);
+
+impl Relative {
+    fn summary(&self) -> Result<String> {
+        let mut parts = Vec::new();
+        for key in [
+            "years",
+            "months",
+            "days",
+            "leapdays",
+            "hours",
+            "minutes",
+            "seconds",
+            "microseconds",
+            "year",
+            "month",
+            "day",
+            "weekday",
+            "hour",
+            "minute",
+            "second",
+            "microsecond",
+        ] {
+            let Some(value) = self.0.get(key) else {
+                continue;
+            };
+            let text = if key == "weekday" {
+                let name = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+                    .get(value[0].as_u64().ok_or(INVALID)? as usize)
+                    .ok_or(INVALID)?;
+                if let Some(n) = value[1].as_i64() {
+                    format!("{name}({n:+})")
+                } else {
+                    name.to_string()
+                }
+            } else if key.ends_with('s') {
+                format!("{:+}", value.as_f64().ok_or(INVALID)?)
+            } else {
+                value.to_string()
+            };
+            parts.push(format!("{key}={text}"));
+        }
+        Ok(format!("relativedelta({})", parts.join(", ")))
+    }
+
+    fn duration(&self) -> Duration {
+        let n = |key: &str| self.0[key].as_f64().unwrap_or_default();
+        seconds(&Value::from(
+            n("days") * 86400.
+                + n("hours") * 3600.
+                + n("minutes") * 60.
+                + n("seconds")
+                + n("microseconds") / 1e6,
+        ))
+        .unwrap_or_default()
+    }
+
+    fn shift(&self, date: Date, forward: bool) -> Option<Date> {
+        let n = |key: &str| self.0[key].as_i64().unwrap_or_default();
+        let field = |key: &str, default: u32| self.0[key].as_u64().map_or(default, |v| v as u32);
+        let sign = if forward { 1 } else { -1 };
+        let months = sign * (12 * n("years") + n("months"));
+        let mut d = date
+            .with_day(1)?
+            .with_year(field("year", date.year() as u32) as i32)?
+            .with_month(field("month", date.month()))?;
+        let count = chrono::Months::new(months.unsigned_abs().try_into().ok()?);
+        d = if months >= 0 {
+            d.checked_add_months(count)?
+        } else {
+            d.checked_sub_months(count)?
+        };
+        let last = d
+            .checked_add_months(chrono::Months::new(1))?
+            .date_naive()
+            .pred_opt()?
+            .day();
+        d = d
+            .with_day(field("day", date.day()).min(last))?
+            .with_hour(field("hour", date.hour()))?
+            .with_minute(field("minute", date.minute()))?
+            .with_second(field("second", date.second()))?
+            .with_nanosecond(field("microsecond", date.nanosecond() / 1000) * 1000)?;
+        if d.month() > 2 && d.date_naive().leap_year() {
+            d = d.checked_add_signed(Duration::try_days(n("leapdays"))?)?;
+        }
+        d = d.checked_add_signed(if forward {
+            self.duration()
+        } else {
+            -self.duration()
+        })?;
+        if let Some(day) = self.0["weekday"][0].as_i64() {
+            let nth = self.0["weekday"][1].as_i64().unwrap_or(1);
+            let diff = day - i64::from(d.weekday().num_days_from_monday());
+            let jump = if nth < 0 {
+                -(-diff).rem_euclid(7) + 7 * (nth + 1)
+            } else {
+                diff.rem_euclid(7) + 7 * (nth - 1)
+            };
+            d = d.checked_add_signed(Duration::try_days(jump)?)?;
+        }
+        Some(d)
+    }
+}
+
 enum Zone {
     Named(Tz),
     Fixed(chrono::FixedOffset),
@@ -29,7 +136,7 @@ enum Zone {
 enum Frequency {
     Cron(Box<croner::Cron>, Zone),
     Delta(Duration),
-    Calendar(chrono::Months),
+    Calendar(Relative),
     Events(Vec<Date>, bool),
     Multiple(Vec<Schedule>),
     Simple,
@@ -46,6 +153,8 @@ pub enum Condition {
         extra: Value,
         #[serde(default)]
         access_control: Value,
+        #[serde(default)]
+        watchers: Vec<Value>,
     },
     AssetAlias {
         name: String,
@@ -125,6 +234,7 @@ pub struct Schedule {
     frequency: Frequency,
     // Trigger timetables use an independent lookback, including zero.
     lookback: Option<Duration>,
+    relative_interval: Option<Relative>,
 }
 
 impl Schedule {
@@ -139,6 +249,7 @@ impl Schedule {
             mappers: serde_json::json!([]),
             condition: None,
             lookback: None,
+            relative_interval: None,
         }
     }
 
@@ -274,30 +385,9 @@ impl Schedule {
                 )
             }
             "DeltaTriggerTimetable" | "DeltaDataIntervalTimetable" if args["delta"].is_object() => {
-                let mut months = 0u32;
-                let mut parts = Vec::new();
-                let fields = args["delta"].as_object().ok_or(INVALID)?;
-                for (key, scale) in [("years", 12), ("months", 1)] {
-                    if let Some(value) = fields.get(key) {
-                        let n = value
-                            .as_u64()
-                            .and_then(|v| u32::try_from(v).ok())
-                            .ok_or(INVALID)?;
-                        months = n
-                            .checked_mul(scale)
-                            .and_then(|m| months.checked_add(m))
-                            .ok_or(INVALID)?;
-                        parts.push(format!("{key}=+{n}"));
-                    }
-                }
-                if months == 0 || parts.len() != fields.len() {
-                    return Err(INVALID);
-                }
-                (
-                    Frequency::Calendar(chrono::Months::new(months)),
-                    format!("relativedelta({})", parts.join(", ")),
-                    String::new(),
-                )
+                let delta = Relative(args["delta"].clone());
+                let summary = delta.summary()?;
+                (Frequency::Calendar(delta), summary, String::new())
             }
             "DeltaTriggerTimetable" | "DeltaDataIntervalTimetable" => {
                 let delta = seconds(&args["delta"])?;
@@ -323,7 +413,7 @@ impl Schedule {
             }
             _ => return Err(INVALID),
         };
-        let lookback = if name == "CronPartitionTimetable" {
+        let lookback = if name == "CronPartitionTimetable" || args["interval"].is_object() {
             Some(Duration::zero())
         } else {
             args.get("interval").map(seconds).transpose()?
@@ -342,6 +432,9 @@ impl Schedule {
             summary,
             description,
             lookback,
+            relative_interval: args["interval"]
+                .is_object()
+                .then(|| Relative(args["interval"].clone())),
         })
     }
 
@@ -374,13 +467,7 @@ impl Schedule {
                     Zone::Fixed(tz) => at(cron, date.with_timezone(tz), forward, inclusive),
                 }
             }
-            Frequency::Calendar(months) if !inclusive => {
-                if forward {
-                    date.checked_add_months(*months)
-                } else {
-                    date.checked_sub_months(*months)
-                }
-            }
+            Frequency::Calendar(delta) if !inclusive => delta.shift(date, forward),
             Frequency::Delta(d) if !inclusive => {
                 date.checked_add_signed(if forward { *d } else { -*d })
             }
@@ -407,6 +494,14 @@ impl Schedule {
         Ok((key, date.format(FORMAT).to_string()))
     }
 
+    fn interval_start(&self, date: Date) -> Option<Date> {
+        if let Some(delta) = &self.relative_interval {
+            delta.shift(date, false)
+        } else {
+            date.checked_sub_signed(self.lookback?)
+        }
+    }
+
     pub fn manual(&self, logical: &str) -> Result<(String, String)> {
         let date = parse(logical)?;
         let (start, end) = if let Frequency::Events(events, true) = &self.frequency {
@@ -418,8 +513,8 @@ impl Schedule {
                 .copied()
                 .unwrap_or(date);
             (event, event)
-        } else if let Some(offset) = self.lookback {
-            (date.checked_sub_signed(offset).ok_or(INVALID)?, date)
+        } else if self.lookback.is_some() {
+            (self.interval_start(date).ok_or(INVALID)?, date)
         } else {
             let end = self.boundary(date, false, true).ok_or(INVALID)?;
             (self.boundary(end, false, false).ok_or(INVALID)?, end)
@@ -551,7 +646,7 @@ impl Schedule {
                         end = end.max(self.boundary(date, true, true)?);
                     }
                 }
-                (end.checked_sub_signed(self.lookback?)?, end, end)
+                (self.interval_start(end)?, end, end)
             }
             _ => {
                 let mut start = match earliest {
@@ -560,15 +655,26 @@ impl Schedule {
                 };
                 if !catchup {
                     let end = match self.frequency {
-                        Frequency::Calendar(months) => {
-                            // Month-end clamping carries into each subsequent boundary.
-                            let mut end = earliest.unwrap_or(now);
-                            while let Some(next) =
-                                end.checked_add_months(months).filter(|next| *next <= now)
+                        Frequency::Calendar(ref delta) => {
+                            if delta.0.get("years").is_none()
+                                && delta.0.get("months").is_none()
+                                && delta.duration() > Duration::zero()
                             {
-                                end = next;
+                                let step = delta.duration().num_microseconds()?;
+                                Date::from_timestamp_micros(
+                                    now.timestamp_micros().div_euclid(step) * step,
+                                )?
+                            } else {
+                                // Month-end clamping carries into each subsequent boundary.
+                                let mut end = earliest.unwrap_or(now);
+                                while let Some(next) = delta
+                                    .shift(end, true)
+                                    .filter(|next| *next > end && *next <= now)
+                                {
+                                    end = next;
+                                }
+                                end
                             }
-                            end
                         }
                         Frequency::Delta(d) => {
                             let step = d.num_microseconds()?;

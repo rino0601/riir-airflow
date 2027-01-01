@@ -3,6 +3,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 pub(crate) struct Snapshot {
+    pub cipher: Option<fernet::MultiFernet>,
     pub custom: Option<crate::dag_schedule::Schedule>,
     pub id: String,
     pub bundle: String,
@@ -130,11 +131,64 @@ fn sync_task_assets(
     Ok(())
 }
 
+fn sync_watchers(
+    tx: &Transaction<'_>,
+    asset: i64,
+    watchers: &[serde_json::Value],
+    now: &str,
+    cipher: Option<&fernet::MultiFernet>,
+) -> Result<(), crate::dag_test::Error> {
+    let active:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM dag_schedule_asset_reference JOIN dag USING(dag_id) WHERE asset_id=? AND NOT is_paused AND NOT is_stale)",[asset],|r|r.get(0))?;
+    let mut keep = Vec::new();
+    if active {
+        for watcher in watchers {
+            let trigger = &watcher["trigger"];
+            let class = trigger["classpath"]
+                .as_str()
+                .ok_or(crate::dag_test::Error::Invalid("Missing trigger class"))?;
+            let kwargs = &trigger["kwargs"];
+            let queue = trigger["queue"].as_str();
+            let mut existing=tx.prepare("SELECT DISTINCT t.id,t.kwargs FROM trigger t JOIN asset_watcher w ON t.id=w.trigger_id WHERE t.classpath=? AND t.queue IS ?")?;
+            let mut matches = existing.query(params![class, queue])?;
+            let mut id = None;
+            while let Some(row) = matches.next()? {
+                let text: String = row.get(1)?;
+                let data = match cipher {
+                    Some(c) => c.decrypt(&text).map_err(|_| {
+                        crate::dag_test::Error::Invalid("Cannot decrypt watcher arguments")
+                    })?,
+                    None => text.into_bytes(),
+                };
+                if serde_json::from_slice::<serde_json::Value>(&data)
+                    .ok()
+                    .as_ref()
+                    == Some(kwargs)
+                {
+                    id = Some(row.get::<_, i64>(0)?);
+                    break;
+                }
+            }
+            let id = if let Some(id) = id {
+                id
+            } else {
+                let text = kwargs.to_string();
+                let payload = cipher.map_or_else(|| text.clone(), |c| c.encrypt(text.as_bytes()));
+                tx.query_row("INSERT INTO trigger(classpath,kwargs,queue,created_date) VALUES(?,?,?,?) RETURNING id",params![class,payload,queue,now],|r|r.get(0))?
+            };
+            tx.execute("INSERT INTO asset_watcher(asset_id,trigger_id,name) VALUES(?,?,?) ON CONFLICT(asset_id,trigger_id) DO UPDATE SET name=excluded.name",params![asset,id,watcher["name"].as_str()])?;
+            keep.push(id);
+        }
+    }
+    tx.execute("DELETE FROM asset_watcher WHERE asset_id=? AND trigger_id NOT IN (SELECT value FROM json_each(?))",params![asset,serde_json::json!(keep).to_string()])?;
+    Ok(())
+}
+
 fn sync_condition(
     tx: &Transaction<'_>,
     dag_id: &str,
     now: &str,
     condition: &crate::dag_schedule::Condition,
+    cipher: Option<&fernet::MultiFernet>,
 ) -> Result<serde_json::Value, crate::dag_test::Error> {
     use crate::dag_schedule::Condition;
     use serde_json::json;
@@ -159,12 +213,14 @@ fn sync_condition(
             group,
             extra,
             access_control,
+            watchers,
         } => {
             let id = store_asset(tx, now, name, uri, group, extra)?;
             tx.execute("INSERT INTO dag_schedule_asset_reference(asset_id,dag_id,allow_producer_teams,allow_global_producers,created_at,updated_at)
                 VALUES(?1,?2,?3,?4,?5,?5) ON CONFLICT(asset_id,dag_id) DO UPDATE SET
                 allow_producer_teams=excluded.allow_producer_teams,allow_global_producers=excluded.allow_global_producers,updated_at=excluded.updated_at",
                 params![id,dag_id,access_control.get("producer_teams").unwrap_or(&json!([])).to_string(),access_control["allow_global"].as_bool().unwrap_or(true),now])?;
+            sync_watchers(tx, id, watchers, now, cipher)?;
             Ok(json!({"asset":{"name":name,"uri":uri,"group":group,"id":id}}))
         }
         Condition::AssetAll { objects } | Condition::AssetAny { objects } => {
@@ -175,7 +231,7 @@ fn sync_condition(
             };
             let children = objects
                 .iter()
-                .map(|child| sync_condition(tx, dag_id, now, child))
+                .map(|child| sync_condition(tx, dag_id, now, child, cipher))
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(json!({(key): children}))
         }
@@ -312,7 +368,7 @@ impl Snapshot {
         }
         sync_task_assets(tx, &self.id, &now, dag)?;
         if let Some(condition) = &schedule.condition {
-            let expression = sync_condition(tx, &self.id, &now, condition)?;
+            let expression = sync_condition(tx, &self.id, &now, condition, self.cipher.as_ref())?;
             tx.execute(
                 "UPDATE dag SET asset_expression=?1 WHERE dag_id=?2",
                 params![expression.to_string(), self.id],

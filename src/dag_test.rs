@@ -999,7 +999,7 @@ fn read_secret(
         .transpose()
 }
 
-fn secret_cipher(keys: &str) -> Result<Option<fernet::MultiFernet>, Error> {
+pub(crate) fn secret_cipher(keys: &str) -> Result<Option<fernet::MultiFernet>, Error> {
     if keys.is_empty() {
         return Ok(None);
     }

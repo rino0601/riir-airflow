@@ -398,7 +398,7 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
         Work.partial(task_id="apply", on_retry_callback=notify).expand(item=items)
         transform.expand(item=items)
 with DAG("mapped",schedule=None) as dag:
-    source = Work(task_id="source", item=[1, 2])
+    source = Work(task_id="source", item=[1, 2], executor_config={"args":["a","b"]})
     mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
     mapped >> Work.partial(task_id="end").expand_kwargs([{"item":3},{"item":4}])
     Work.partial(task_id="other").expand_kwargs((source.output,))
@@ -541,6 +541,7 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
 
     tasks = refresh()
     original = constraints()
+    assert tasks["source"]["executor_config"]["__var"]["args"] == ["a", "b"]
     assert set(tasks["source"]["downstream_task_ids"]) == {"consume", "other"}
     assert tasks["other"]["expand_input"] == {
         "type": "list-of-dicts",
@@ -581,6 +582,10 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
     }
     assert tasks["ordered"]["expand_input"]["value"]["__var"]["item"] == ["a", "b"]
     if not stock:
+        source.write_text(
+            source.read_text().replace('"args":["a","b"]', '"args":["b","a"]', 1)
+        )
+        assert refresh()["source"]["executor_config"]["__var"]["args"] == ["b", "a"]
         source.write_text(source.read_text().replace('"a","b"', '"b","a"'))
         assert refresh()["ordered"]["expand_input"]["value"]["__var"]["item"] == [
             "b",

@@ -599,7 +599,7 @@ pub(crate) fn canonical(encoded: &str) -> Result<String, crate::dag_test::Error>
                 let mapped = map.get("_is_mapped") == Some(&Value::Bool(true));
                 for (key, child) in map {
                     match key.as_str() {
-                        "params" => (),
+                        "params" | "executor_config" | "start_trigger_args" => (),
                         "expand_input" | "op_kwargs_expand_input" | "partial_kwargs" if mapped => {
                             ()
                         }

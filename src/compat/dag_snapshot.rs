@@ -1101,6 +1101,10 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     if !value.is_instance_of::<PyDict>() {
         return Ok(value);
     }
+    // Resources.to_dict() is already a plain record in the v3 wire format.
+    if !value.contains("__type")? && !value.contains("__var")? {
+        return Ok(value);
+    }
     let kind = value.get_item("__type")?.extract::<String>()?;
     let inner = value.get_item("__var")?;
     match kind.as_str() {

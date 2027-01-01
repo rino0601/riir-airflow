@@ -9,6 +9,14 @@ impl ArgNotSet {
     fn new() -> Self {
         Self
     }
+
+    fn __copy__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyAny>) -> Py<Self> {
+        slf
+    }
 }
 
 #[pyclass(extends=ArgNotSet, module="airflow.sdk.definitions._internal.types")]

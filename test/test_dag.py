@@ -571,6 +571,17 @@ def test_provider_bundle(tmp_path, migrated_db_factory, provider_runtime):
             (Path(__file__).parent / "probes/dags" / name).read_bytes()
         )
 
+    (folder / "required.py").write_text("""
+from airflow.sdk import DAG, Param, task
+
+with DAG("required", schedule=None, params={"name": Param(type="string")}) as dag:
+    @task
+    def work():
+        pass
+
+    work()
+""")
+
     def collect(native):
         home = tmp_path / str(native)
         settings = dict(
@@ -601,6 +612,7 @@ def test_provider_bundle(tmp_path, migrated_db_factory, provider_runtime):
             assert [row[0] for row in rows] == [
                 "bundle_sibling",
                 "bundle_target",
+                "required",
                 "schedule_probe",
             ]
             return [(key, json.loads(data), *metadata) for key, data, *metadata in rows]

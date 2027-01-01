@@ -79,6 +79,10 @@ fn store_asset(
     Ok(id)
 }
 
+fn store_alias(tx: &Transaction<'_>, name: &str, group: &str) -> rusqlite::Result<i64> {
+    tx.query_row(r#"INSERT INTO asset_alias(name,"group") VALUES(?,?) ON CONFLICT(name) DO UPDATE SET "group"=excluded."group" RETURNING id"#,[name,group],|row|row.get(0))
+}
+
 fn sync_task_assets(
     tx: &Transaction<'_>,
     dag_id: &str,
@@ -99,6 +103,10 @@ fn sync_task_assets(
                         .map(str::to_owned)
                         .ok_or(crate::dag_test::Error::Invalid("Invalid task asset"))
                 };
+                if item["__type"] == "asset_alias" {
+                    store_alias(tx, &text(&asset["name"])?, &text(&asset["group"])?)?;
+                    continue;
+                }
                 let id = store_asset(
                     tx,
                     now,
@@ -131,6 +139,20 @@ fn sync_condition(
     use crate::dag_schedule::Condition;
     use serde_json::json;
     match condition {
+        Condition::AssetAlias { name, group } => {
+            let id = store_alias(tx, name, group)?;
+            tx.execute("INSERT INTO dag_schedule_asset_alias_reference(alias_id,dag_id,created_at,updated_at) VALUES(?1,?2,?3,?3) ON CONFLICT DO NOTHING",params![id,dag_id,now])?;
+            Ok(json!({"alias":{"name":name,"group":group}}))
+        }
+        Condition::AssetRef { name, uri } => {
+            let (field, value) = match (name, uri) {
+                (Some(v), None) => ("name", v),
+                (None, Some(v)) => ("uri", v),
+                _ => return Err(crate::dag_test::Error::Invalid("Invalid asset reference")),
+            };
+            tx.execute(&format!("INSERT INTO dag_schedule_asset_{field}_reference({field},dag_id,created_at) VALUES(?,?,?) ON CONFLICT DO NOTHING"),[value.as_str(),dag_id,now])?;
+            Ok(json!({"asset_ref":{(field):value}}))
+        }
         Condition::Asset {
             name,
             uri,
@@ -211,6 +233,15 @@ impl Snapshot {
             WHERE dag_id=? AND run_type IN ('scheduled','backfill') AND data_interval_end IS NOT NULL
             ORDER BY logical_date DESC LIMIT 1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let (start, end) = schedule.next(dag, &now, previous)?.unzip();
+        let (partition_key, partition_date) = if schedule.name == "CronPartitionTimetable" {
+            end.as_deref()
+                .map(|run| schedule.partition(&dag["timetable"]["__var"], run))
+                .transpose()?
+                .unzip()
+        } else {
+            (None, None)
+        };
+        let start = start.filter(|_| partition_key.is_none());
         let duplicate = tx
             .query_row(
                 "SELECT relative_fileloc,bundle_name FROM dag WHERE dag_id=?1 AND is_stale=0
@@ -227,26 +258,26 @@ impl Snapshot {
         tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,bundle_version,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
-        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,deadline,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end)
+        has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,deadline,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end,next_dagrun_partition_key,next_dagrun_partition_date)
         VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?12,?5,?4->>'$.dag.dag_display_name',
-        ?4->>'$.dag.description',?6,?7,?8,0,?9,0,'[]',
+        ?4->>'$.dag.description',?6,?7,?8,?13,?9,?14,?15,
         ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
         EXISTS(SELECT 1 FROM json_each(?4,'$.dag.tasks') WHERE
             value->>'$.__var.max_active_tis_per_dag' IS NOT NULL OR value->>'$.__var.max_active_tis_per_dagrun' IS NOT NULL OR
             value->>'$.__var.partial_kwargs.max_active_tis_per_dag' IS NOT NULL OR value->>'$.__var.partial_kwargs.max_active_tis_per_dagrun' IS NOT NULL),
-        0,coalesce(?4->>'$.dag.fail_fast',0),?4->'$.dag.allowed_run_types',?4->>'$.dag.deadline',?10,?11,?10,?11)
+        0,coalesce(?4->>'$.dag.fail_fast',0),?4->'$.dag.allowed_run_types',?4->>'$.dag.deadline',?10,?11,?10,CASE WHEN ?16 IS NULL THEN ?11 END,?16,?17)
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
         bundle_version=excluded.bundle_version,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
         asset_expression=NULL,deadline=excluded.deadline,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
         timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
-        timetable_partitioned=0,timetable_periodic=excluded.timetable_periodic,timetable_asset_gated=0,partition_mapper_info='[]',
+        timetable_partitioned=excluded.timetable_partitioned,timetable_periodic=excluded.timetable_periodic,timetable_asset_gated=excluded.timetable_asset_gated,partition_mapper_info=excluded.partition_mapper_info,
         max_active_tasks=excluded.max_active_tasks,max_active_runs=excluded.max_active_runs,
         max_consecutive_failed_dag_runs=excluded.max_consecutive_failed_dag_runs,has_task_concurrency_limits=excluded.has_task_concurrency_limits,
         has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types=excluded.allowed_run_types,next_dagrun=excluded.next_dagrun,
         next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
-        next_dagrun_partition_key=NULL,next_dagrun_partition_date=NULL",
-        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version])?;
+        next_dagrun_partition_key=excluded.next_dagrun_partition_key,next_dagrun_partition_date=excluded.next_dagrun_partition_date",
+        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version,schedule.partitioned,schedule.gated,schedule.mappers.to_string(),partition_key,partition_date])?;
         tx.execute(
             "DELETE FROM dag_warning WHERE dag_id=? AND warning_type!='asset conflict'",
             [&self.id],

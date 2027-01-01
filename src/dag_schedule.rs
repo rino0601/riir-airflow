@@ -30,6 +30,8 @@ enum Frequency {
     Cron(Box<croner::Cron>, Zone),
     Delta(Duration),
     Calendar(chrono::Months),
+    Events(Vec<Date>, bool),
+    Multiple(Vec<Schedule>),
     Simple,
     Plugin(bool),
 }
@@ -45,6 +47,14 @@ pub enum Condition {
         #[serde(default)]
         access_control: Value,
     },
+    AssetAlias {
+        name: String,
+        group: String,
+    },
+    AssetRef {
+        name: Option<String>,
+        uri: Option<String>,
+    },
     AssetAll {
         objects: Vec<Condition>,
     },
@@ -53,7 +63,61 @@ pub enum Condition {
     },
 }
 
+fn mapper_info(args: &Value) -> Value {
+    fn keys<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
+        match node["__type"].as_str() {
+            Some("asset" | "asset_ref") => out.push(node),
+            _ => {
+                for child in node["objects"].as_array().into_iter().flatten() {
+                    keys(child, out);
+                }
+            }
+        }
+    }
+    let mut mapping = std::collections::HashMap::new();
+    for pair in args["partition_mapper_config"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let mut assets = Vec::new();
+        keys(&pair[0], &mut assets);
+        for asset in assets {
+            for key in ["name", "uri"] {
+                if let Some(value) = asset[key].as_str() {
+                    mapping.insert((key, value), &pair[1]);
+                }
+            }
+        }
+    }
+    let mut assets = Vec::new();
+    keys(&args["asset_condition"], &mut assets);
+    assets.sort_by_key(|asset| asset["__type"] == "asset_ref");
+    Value::Array(
+        assets
+            .into_iter()
+            .map(|asset| {
+                let mut entry = serde_json::json!({});
+                let mut mapper = None;
+                for key in ["name", "uri"] {
+                    if let Some(value) = asset[key].as_str() {
+                        entry[key] = value.into();
+                        mapper = mapper.or_else(|| mapping.get(&(key, value)).copied());
+                    }
+                }
+                entry["is_rollup"] = (mapper.unwrap_or(&args["default_partition_mapper"])["__type"]
+                    == "airflow.partition_mappers.base.RollupMapper")
+                    .into();
+                entry
+            })
+            .collect(),
+    )
+}
+
 pub struct Schedule {
+    pub partitioned: bool,
+    pub gated: bool,
+    pub mappers: Value,
     pub condition: Option<Condition>,
     pub name: String,
     pub summary: String,
@@ -70,6 +134,9 @@ impl Schedule {
             summary,
             description,
             frequency: Frequency::Plugin(periodic),
+            partitioned: false,
+            gated: false,
+            mappers: serde_json::json!([]),
             condition: None,
             lookback: None,
         }
@@ -84,16 +151,91 @@ impl Schedule {
             .next()
             .ok_or(INVALID)?;
         let args = &timetable["__var"];
-        let mut condition = None;
+        let condition = args
+            .get("asset_condition")
+            .map(|v| serde_json::from_value(v.clone()).map_err(|_| INVALID))
+            .transpose()?;
+        if matches!(name, "AssetOrTimeSchedule" | "AssetAndTimeSchedule") {
+            let mut inner = Self::read(args)?;
+            inner.gated = name == "AssetAndTimeSchedule";
+            let op = if inner.gated { "and" } else { "or" };
+            inner.summary = format!("Asset {op} {}", inner.summary);
+            inner.description = format!("Triggered by assets {op} {}", inner.description);
+            inner.name = name.into();
+            inner.condition = condition;
+            return Ok(inner);
+        }
         let (frequency, summary, description) = match name {
-            "AssetTriggeredTimetable" => {
-                condition = Some(
-                    serde_json::from_value(args["asset_condition"].clone()).map_err(|_| INVALID)?,
-                );
+            "PartitionedAtRuntime" => (
+                Frequency::Simple,
+                name.into(),
+                "Never, partition key(s) set at runtime".into(),
+            ),
+            "AssetTriggeredTimetable" | "PartitionedAssetTimetable" => (
+                Frequency::Simple,
+                if name == "PartitionedAssetTimetable" {
+                    "Partitioned Asset"
+                } else {
+                    "Asset"
+                }
+                .into(),
+                "Triggered by assets".into(),
+            ),
+            "EventsTimetable" => {
+                let dates = args["event_dates"].as_array().ok_or(INVALID)?;
+                let summary = args["description"]
+                    .as_str()
+                    .map_or_else(|| format!("{} events", dates.len()), str::to_owned);
+                let description = if let Some(text) = args["description"].as_str() {
+                    text.to_owned()
+                } else if dates.is_empty() {
+                    "No events".into()
+                } else {
+                    format!(
+                        "{} events between {} and {}",
+                        dates.len(),
+                        dates[0].as_str().ok_or(INVALID)?,
+                        dates[dates.len() - 1].as_str().ok_or(INVALID)?
+                    )
+                };
+                let mut events = dates
+                    .iter()
+                    .map(|v| {
+                        DateTime::parse_from_rfc3339(v.as_str().ok_or(INVALID)?)
+                            .map(|date| date.to_utc())
+                            .map_err(|_| INVALID)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                events.sort();
                 (
-                    Frequency::Simple,
-                    "Asset".into(),
-                    "Triggered by assets".into(),
+                    Frequency::Events(events, args["restrict_to_events"] == true),
+                    summary,
+                    description,
+                )
+            }
+            "MultipleCronTriggerTimetable" => {
+                let expressions = args["expressions"]
+                    .as_array()
+                    .ok_or(INVALID)?
+                    .iter()
+                    .map(|v| v.as_str().ok_or(INVALID))
+                    .collect::<Result<Vec<_>>>()?;
+                let options = cronspeak::Options::new().time_format(cronspeak::TimeFormat::H24);
+                let descriptions = expressions
+                    .iter()
+                    .map(|expr| cronspeak::describe_with(expr, &options).unwrap_or_default())
+                    .collect::<Vec<_>>();
+                let mut schedules = Vec::new();
+                for expression in &expressions {
+                    let mut single = timetable.clone();
+                    single["__type"] = "airflow.timetables.trigger.CronTriggerTimetable".into();
+                    single["__var"]["expression"] = (*expression).into();
+                    schedules.push(Self::read(&serde_json::json!({"timetable":single}))?);
+                }
+                (
+                    Frequency::Multiple(schedules),
+                    expressions.join(", "),
+                    descriptions.join(", "),
                 )
             }
             "NullTimetable" => (
@@ -111,7 +253,7 @@ impl Schedule {
                 "@continuous".into(),
                 "As frequently as possible, but only one run at a time.".into(),
             ),
-            "CronTriggerTimetable" | "CronDataIntervalTimetable" => {
+            "CronPartitionTimetable" | "CronTriggerTimetable" | "CronDataIntervalTimetable" => {
                 let expression = args["expression"].as_str().ok_or(INVALID)?;
                 let zone = match &args["timezone"] {
                     Value::String(name) => Zone::Named(name.parse().map_err(|_| INVALID)?),
@@ -181,8 +323,19 @@ impl Schedule {
             }
             _ => return Err(INVALID),
         };
-        let lookback = args.get("interval").map(seconds).transpose()?;
+        let lookback = if name == "CronPartitionTimetable" {
+            Some(Duration::zero())
+        } else {
+            args.get("interval").map(seconds).transpose()?
+        };
         Ok(Self {
+            partitioned: matches!(name, "CronPartitionTimetable" | "PartitionedAssetTimetable"),
+            gated: false,
+            mappers: if name == "PartitionedAssetTimetable" {
+                mapper_info(args)
+            } else {
+                serde_json::json!([])
+            },
             condition,
             name: name.into(),
             frequency,
@@ -235,9 +388,37 @@ impl Schedule {
         }
     }
 
+    pub fn partition(&self, args: &Value, run: &str) -> Result<(String, String)> {
+        let mut date = parse(run)?;
+        let offset = args["run_offset"].as_i64().unwrap_or_default();
+        for _ in 0..offset.unsigned_abs() {
+            date = self.boundary(date, offset > 0, false).ok_or(INVALID)?;
+        }
+        let format = args["key_format"].as_str().ok_or(INVALID)?;
+        let key = match &self.frequency {
+            Frequency::Cron(_, Zone::Named(tz)) => {
+                date.with_timezone(tz).format(format).to_string()
+            }
+            Frequency::Cron(_, Zone::Fixed(tz)) => {
+                date.with_timezone(tz).format(format).to_string()
+            }
+            _ => return Err(INVALID),
+        };
+        Ok((key, date.format(FORMAT).to_string()))
+    }
+
     pub fn manual(&self, logical: &str) -> Result<(String, String)> {
         let date = parse(logical)?;
-        let (start, end) = if let Some(offset) = self.lookback {
+        let (start, end) = if let Frequency::Events(events, true) = &self.frequency {
+            let event = events
+                .iter()
+                .rev()
+                .find(|d| **d <= date)
+                .or(events.first())
+                .copied()
+                .unwrap_or(date);
+            (event, event)
+        } else if let Some(offset) = self.lookback {
             (date.checked_sub_signed(offset).ok_or(INVALID)?, date)
         } else {
             let end = self.boundary(date, false, true).ok_or(INVALID)?;
@@ -311,8 +492,29 @@ impl Schedule {
         catchup: bool,
         immediate: &Value,
     ) -> Option<(String, String)> {
+        if let Frequency::Events(events, _) = &self.frequency {
+            let event = events.iter().find(|d| {
+                (catchup || **d >= now)
+                    && earliest.is_none_or(|start| **d >= start)
+                    && previous.is_none_or(|(_, end)| **d > end)
+                    && latest.is_none_or(|end| **d <= end)
+            })?;
+            let text = event.format(FORMAT).to_string();
+            return Some((text.clone(), text));
+        }
+        if let Frequency::Multiple(items) = &self.frequency {
+            return items
+                .iter()
+                .filter_map(|schedule| {
+                    schedule.next_interval(now, earliest, latest, previous, catchup, immediate)
+                })
+                .min();
+        }
         let (start, end, check) = match self.name.as_str() {
-            "NullTimetable" | "AssetTriggeredTimetable" => return None,
+            "NullTimetable"
+            | "AssetTriggeredTimetable"
+            | "PartitionedAssetTimetable"
+            | "PartitionedAtRuntime" => return None,
             "OnceTimetable" if previous.is_some() => return None,
             "OnceTimetable" => {
                 let date = earliest.unwrap_or(now);
@@ -335,7 +537,9 @@ impl Schedule {
                     } else {
                         ((future - past) / 10).max(Duration::minutes(5))
                     };
-                    if immediate.as_bool() == Some(true) || now - past <= buffer {
+                    if immediate.as_bool() == Some(true)
+                        || (immediate != false && now - past <= buffer)
+                    {
                         past
                     } else {
                         future

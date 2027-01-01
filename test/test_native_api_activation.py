@@ -2657,6 +2657,27 @@ if os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] == "True":
                   start_date=pendulum.datetime(2024, 1, 31))
 assets = DAG("assets", schedule=[a, Asset("b") | Asset("c")])
 direct = DAG("direct", schedule=a)
+import airflow.sdk as sdk
+from airflow.triggers.base import BaseEventTrigger, TriggerEvent
+
+class WatchTrigger(BaseEventTrigger):
+    def serialize(self):
+        return "__main__.WatchTrigger", {"poll": 3}
+
+    async def run(self):
+        yield TriggerEvent("ready")
+
+alias = sdk.AssetAlias("feed")
+watched = Asset("watched", watchers=[sdk.AssetWatcher("signal", WatchTrigger())])
+by_name = Asset.ref(name="orders")
+by_uri = Asset.ref(uri="s3://bucket/orders")
+lookup = DAG("lookup", schedule=(alias | by_name) & (by_uri | watched))
+rollup = sdk.RollupMapper(upstream_mapper=sdk.StartOfDayMapper(), window=sdk.DayWindow())
+partitioned = DAG("partitioned", schedule=sdk.PartitionedAssetTimetable(
+    a & by_name, partition_mapper_config={a: rollup}))
+runtime_keys = DAG("runtime_keys", schedule=sdk.PartitionedAtRuntime())
+events = DAG("events", schedule=sdk.EventsTimetable([pendulum.datetime(2030, 2, 1)]))
+
 with DAG("grouped", schedule=None) as grouped:
     start = BaseOperator(task_id="start")
     with TaskGroup("outer", tooltip="group") as outer:
@@ -2671,6 +2692,11 @@ with DAG("grouped", schedule=None) as grouped:
 dates = dict(start_date=pendulum.datetime(2024, 1, 1, 9, 15, tz="Asia/Seoul"),
              end_date=pendulum.datetime(2025, 1, 1), catchup=True)
 scheduled = DAG("scheduled", schedule="@daily", **dates)
+cron = sdk.CronTriggerTimetable("0 3 * * *", timezone="UTC")
+either = DAG("either", schedule=sdk.AssetOrTimeSchedule(assets=a, timetable=cron), **dates)
+both = DAG("both", schedule=sdk.AssetAndTimeSchedule(assets=a, timetable=cron), **dates)
+keyed = DAG("keyed", schedule=sdk.CronPartitionTimetable("0 3 * * *", timezone="UTC", run_offset=-1), **dates)
+multi = DAG("multi", schedule=sdk.MultipleCronTriggerTimetable("0 3 * * *", "0 7 * * *", timezone="UTC"), **dates)
 dag = assets if os.environ["AIRFLOW__SCHEDULER__CREATE_CRON_DATA_INTERVALS"] == "True" else scheduled
 with DAG("delta", schedule=timedelta(hours=2), **dates) as sibling:
     policy = ExceptionRetryPolicy(rules=[RetryRule(
@@ -2717,7 +2743,7 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                 d.next_dagrun_data_interval_end FROM dag d JOIN serialized_dag s USING(dag_id)
                 JOIN dag_version v ON v.id=s.dag_version_id JOIN dag_code c ON c.dag_version_id=v.id
                 ORDER BY d.dag_id""").fetchall()
-            assert len(rows) == (1 if single else 10 + interval)
+            assert len(rows) == (1 if single else 18 + interval)
             if not single:
                 assert db.execute(
                     "SELECT next_dagrun, next_dagrun_create_after FROM dag WHERE dag_id='expired'"
@@ -2760,8 +2786,21 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                 )
                 if expr != "null"
             }
-            assert len(refs) == (0 if single else 4)
+            assert len(refs) == (0 if single else 8)
+            mappings = [
+                (key, json.loads(info), *flags)
+                for key, info, *flags in db.execute(
+                    "SELECT dag_id,partition_mapper_info,timetable_partitioned,next_dagrun_partition_key,next_dagrun_partition_date FROM dag ORDER BY dag_id"
+                )
+            ]
+            references = db.execute("""
+                SELECT dag_id,name FROM dag_schedule_asset_name_reference
+                UNION ALL SELECT dag_id,uri FROM dag_schedule_asset_uri_reference
+                UNION ALL SELECT dag_id,name FROM dag_schedule_asset_alias_reference JOIN asset_alias ON alias_id=id
+                ORDER BY 1,2""").fetchall()
             return (
+                mappings,
+                references,
                 [(json.loads(data), *metadata) for data, *metadata in rows],
                 runs,
                 refs,

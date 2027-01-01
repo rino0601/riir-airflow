@@ -41,35 +41,23 @@ fn active(obj: &Obj<'_>, names: &[&str]) -> PyResult<bool> {
 
 fn serialized_asset<'py>(
     item: &Obj<'py>,
-    products: Option<&mut Vec<(String, String)>>,
+    products: Option<&mut Vec<(String, String, &'static str)>>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let py = item.py();
-    let sdk = py.import("airflow.sdk.definitions.asset")?;
     let wrapper = PyDict::new(py);
-    if item.is_instance(&sdk.getattr("Asset")?)? {
-        let mut dependencies = Vec::new();
-        let Some(asset) = asset_condition(item, &mut dependencies)? else {
-            return Ok(None);
-        };
-        if let Some(products) = products {
-            products.extend(dependencies);
-        }
-        asset.del_item("__type")?;
-        wrapper.set_item("__type", "asset")?;
-        wrapper.set_item("__var", asset)?;
-    } else if products.is_none() && item.is_instance(&sdk.getattr("AssetRef")?)? {
-        let key = if item.is_instance(&sdk.getattr("AssetNameRef")?)? {
-            "name"
-        } else if item.is_instance(&sdk.getattr("AssetUriRef")?)? {
-            "uri"
-        } else {
-            return Ok(None);
-        };
-        wrapper.set_item("__type", "asset_ref")?;
-        wrapper.set_item("__var", fields(item, &[key])?)?;
-    } else {
+    let mut dependencies = Vec::new();
+    let Some(asset) = asset_condition(item, &mut dependencies)? else {
         return Ok(None);
+    };
+    let kind = asset.as_any().get_item("__type")?;
+    if let Some(products) = products
+        && (kind.eq("asset")? || kind.eq("asset_alias")?)
+    {
+        products.extend(dependencies);
     }
+    wrapper.set_item("__type", kind)?;
+    asset.del_item("__type")?;
+    wrapper.set_item("__var", asset)?;
     Ok(Some(wrapper))
 }
 
@@ -422,7 +410,7 @@ fn callable_name(mut callable: Obj<'_>) -> PyResult<Obj<'_>> {
 
 fn operator<'py>(
     task: &Obj<'py>,
-    products: &mut Vec<(String, String)>,
+    products: &mut Vec<(String, String, &'static str)>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let mapped = active(task, &["_is_mapped"])?;
     let py = task.py();
@@ -689,15 +677,37 @@ fn encode_zone(zone: Obj<'_>) -> PyResult<Obj<'_>> {
 
 fn asset_condition<'py>(
     asset: &Obj<'py>,
-    dependencies: &mut Vec<(String, String)>,
+    dependencies: &mut Vec<(String, String, &'static str)>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let py = asset.py();
     let sdk = py.import("airflow.sdk.definitions.asset")?;
     let ty = asset.get_type();
     let data = PyDict::new(py);
     if asset.is_instance(&sdk.getattr("Asset")?)? {
-        if asset.getattr("watchers")?.is_truthy()? {
-            return Ok(None);
+        let watchers = PyList::empty(py);
+        for watcher in asset.getattr("watchers")?.try_iter()? {
+            let watcher = watcher?;
+            let trigger = watcher.getattr("trigger")?;
+            let (path, kwargs): (String, Bound<PyDict>) =
+                trigger.call_method0("serialize")?.extract()?;
+            let encoded = PyDict::new(py);
+            let args = PyDict::new(py);
+            for (key, value) in kwargs.iter() {
+                args.set_item(key, serialized_value(value)?)?;
+            }
+            encoded.set_item("classpath", path)?;
+            encoded.set_item("kwargs", args)?;
+            if let Ok(queue) = trigger.getattr("queue")
+                && !queue.is_none()
+            {
+                encoded.set_item("queue", queue)?;
+            }
+            let entry = fields(&watcher, &["name"])?;
+            entry.set_item("trigger", encoded)?;
+            watchers.append(entry)?;
+        }
+        if !watchers.is_empty() {
+            data.set_item("watchers", watchers)?;
         }
         let identity = fields(asset, &["name", "uri"])?;
         dependencies.push((
@@ -705,6 +715,7 @@ fn asset_condition<'py>(
             py.import("json")?
                 .call_method1("dumps", (&identity,))?
                 .extract()?,
+            "asset",
         ));
         data.set_item("__type", "asset")?;
         data.update(identity.as_mapping())?;
@@ -714,11 +725,27 @@ fn asset_condition<'py>(
             || !ac.getattr("consumer_teams")?.is_none()
             || !ac.getattr("allow_global")?.is_truthy()?
         {
-            data.set_item(
-                "access_control",
-                fields(&ac, &["producer_teams", "allow_global", "consumer_teams"])?,
-            )?;
+            let access = fields(&ac, &["producer_teams", "allow_global"])?;
+            if !ac.getattr("consumer_teams")?.is_none() {
+                access.set_item("consumer_teams", ac.getattr("consumer_teams")?)?;
+            }
+            data.set_item("access_control", access)?;
         }
+    } else if asset.is_instance(&sdk.getattr("AssetAlias")?)? {
+        data.set_item("__type", "asset_alias")?;
+        data.update(fields(asset, &["name", "group"])?.as_mapping())?;
+        let name: String = asset.getattr("name")?.extract()?;
+        dependencies.push((name.clone(), name, "asset-alias"));
+    } else if asset.is_instance(&sdk.getattr("AssetRef")?)? {
+        let (field, kind) = if asset.hasattr("name")? {
+            ("name", "asset-name-ref")
+        } else {
+            ("uri", "asset-uri-ref")
+        };
+        let key: String = asset.getattr(field)?.extract()?;
+        data.set_item("__type", "asset_ref")?;
+        data.set_item(field, &key)?;
+        dependencies.push((key.clone(), key, kind));
     } else {
         let kind = if ty.is(&sdk.getattr("AssetAll")?) {
             "asset_all"
@@ -750,24 +777,80 @@ pub(super) fn registered_timetable<'py>(py: Python<'py>, name: &str) -> PyResult
         })
 }
 
+fn mapper(value: Obj<'_>) -> PyResult<Bound<'_, PyDict>> {
+    let py = value.py();
+    let path = qualified(&value)?.replace(
+        "airflow.sdk.definitions.partition_mappers.",
+        "airflow.partition_mappers.",
+    );
+    let result = PyDict::new(py);
+    result.set_item("__type", &path)?;
+    let args = PyDict::new(py);
+    for key in [
+        "max_downstream_keys",
+        "delimiter",
+        "downstream_key",
+        "allowed_keys",
+        "input_format",
+        "output_format",
+        "n",
+    ] {
+        if value.hasattr(key)? && !value.getattr(key)?.is_none() {
+            args.update(fields(&value, &[key])?.as_mapping())?;
+        }
+    }
+    if value.hasattr("_timezone")? {
+        args.set_item("timezone", encode_zone(value.getattr("_timezone")?)?)?;
+    }
+    if value.hasattr("mappers")? {
+        let children = PyList::empty(py);
+        for child in value.getattr("mappers")?.try_iter()? {
+            children.append(mapper(child?)?)?;
+        }
+        args.set_item("mappers", children)?;
+    }
+    for key in [
+        "upstream_mapper",
+        "downstream_mapper",
+        "window",
+        "wait_policy",
+    ] {
+        if value.hasattr(key)? {
+            args.set_item(key, mapper(value.getattr(key)?)?)?;
+        }
+    }
+    if path.ends_with(".SegmentWindow") {
+        args.set_item(
+            "segments",
+            py.import("builtins")?
+                .call_method1("sorted", (value.getattr("_segments")?,))?,
+        )?;
+    } else if path.contains(".window.") {
+        args.update(
+            value
+                .call_method0("serialize")?
+                .cast::<PyDict>()?
+                .as_mapping(),
+        )?;
+    }
+    result.set_item("__var", args)?;
+    Ok(result)
+}
+
 fn timetable<'py>(
-    dag: &Obj<'py>,
-    dependencies: &mut Vec<(String, String)>,
+    tt: Obj<'py>,
+    schedule: &Obj<'py>,
+    dependencies: &mut Vec<(String, String, &'static str)>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     use super::python::sdk::definitions::timetables::{interval, trigger};
-    let py = dag.py();
-    let schedule = dag.getattr("schedule")?;
-    let tt = dag.getattr("timetable")?;
+    let py = tt.py();
     let ty = tt.get_type();
     let path = super::objects::qualname(ty.as_any())?.extract::<String>()?;
-    if tt.is(&schedule)
+    if tt.is(schedule)
         && !path.starts_with("airflow.sdk.definitions.timetables.")
         && !path.starts_with("airflow.timetables.")
     {
         registered_timetable(py, &path)?;
-        if active(&tt, &["partitioned", "asset_gated"])? {
-            return Ok(None);
-        }
         let value = PyDict::new(py);
         value.set_item("__type", path)?;
         value.set_item("__var", tt.call_method0("serialize")?)?;
@@ -776,23 +859,81 @@ fn timetable<'py>(
     let args = PyDict::new(py);
     let (module, name) = if schedule.is_none() {
         ("simple", "NullTimetable")
-    } else if tt.get_type().is(&py
-        .import("airflow.sdk.definitions.timetables.assets")?
-        .getattr("AssetTriggeredTimetable")?)
-    {
-        let Some(condition) = asset_condition(&tt.getattr("asset_condition")?, dependencies)?
-        else {
+    } else if path.starts_with("airflow.sdk.definitions.timetables.assets.") {
+        let name = path.rsplit('.').next().unwrap_or_default();
+        if name != "PartitionedAtRuntime" {
+            let Some(condition) = asset_condition(&tt.getattr("asset_condition")?, dependencies)?
+            else {
+                return Ok(None);
+            };
+            args.set_item("asset_condition", condition)?;
+            if name != "AssetAndTimeSchedule" {
+                args.set_item("batch_asset_events", tt.getattr("batch_asset_events")?)?;
+            }
+        }
+        if name == "PartitionedAssetTimetable" {
+            args.set_item(
+                "default_partition_mapper",
+                mapper(tt.getattr("default_partition_mapper")?)?,
+            )?;
+            let config = PyList::empty(py);
+            for (key, value) in tt
+                .getattr("partition_mapper_config")?
+                .cast::<PyDict>()?
+                .iter()
+            {
+                let Some(key) = asset_condition(&key, &mut Vec::new())? else {
+                    return Ok(None);
+                };
+                config.append((key, mapper(value)?))?;
+            }
+            args.set_item("partition_mapper_config", config)?;
+        }
+        if matches!(name, "AssetAndTimeSchedule" | "AssetOrTimeSchedule") {
+            let inner = tt.getattr("timetable")?;
+            let Some(nested) = timetable(inner.clone(), &inner, dependencies)? else {
+                return Ok(None);
+            };
+            args.set_item("timetable", nested)?;
+            ("assets", name)
+        } else {
+            ("simple", name)
+        }
+    } else if path.ends_with(".EventsTimetable") {
+        let events = PyList::empty(py);
+        for event in tt.getattr("event_dates")?.try_iter()? {
+            events.append(event?.call_method0("isoformat")?)?;
+        }
+        args.set_item("event_dates", events)?;
+        args.update(fields(&tt, &["restrict_to_events", "description"])?.as_mapping())?;
+        ("events", "EventsTimetable")
+    } else if path.ends_with(".MultipleCronTriggerTimetable") {
+        let items = tt.getattr("timetables")?;
+        let first = items.get_item(0)?;
+        let Some(single) = timetable(first.clone(), &first, dependencies)? else {
             return Ok(None);
         };
-        args.set_item("asset_condition", condition)?;
-        args.set_item("batch_asset_events", tt.getattr("batch_asset_events")?)?;
-        ("simple", "AssetTriggeredTimetable")
+        args.update(
+            single
+                .as_any()
+                .get_item("__var")?
+                .cast::<PyDict>()?
+                .as_mapping(),
+        )?;
+        args.del_item("expression")?;
+        let expressions = PyList::empty(py);
+        for item in items.try_iter()? {
+            expressions.append(item?.getattr("expression")?)?;
+        }
+        args.set_item("expressions", expressions)?;
+        ("trigger", "MultipleCronTriggerTimetable")
     } else if schedule.eq("@once")? {
         ("simple", "OnceTimetable")
     } else if schedule.eq("@continuous")? {
         ("simple", "ContinuousTimetable")
     } else {
         let (module, name, cron) = match ty.name()?.to_str()? {
+            "CronPartitionTimetable" => ("trigger", "CronPartitionTimetable", true),
             "CronTriggerTimetable" => ("trigger", "CronTriggerTimetable", true),
             "CronDataIntervalTimetable" => ("interval", "CronDataIntervalTimetable", true),
             "DeltaTriggerTimetable" => ("trigger", "DeltaTriggerTimetable", false),
@@ -823,7 +964,11 @@ fn timetable<'py>(
                 )?;
             }
         }
-        for (key, required) in [("delta", !cron), ("interval", trigger)] {
+        let partition = name == "CronPartitionTimetable";
+        if partition {
+            args.update(fields(&tt, &["key_format", "run_offset"])?.as_mapping())?;
+        }
+        for (key, required) in [("delta", !cron), ("interval", trigger && !partition)] {
             if required {
                 let value = tt.getattr(key)?;
                 if value.is_instance(&py.import("datetime")?.getattr("timedelta")?)? {
@@ -965,7 +1110,12 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             }
         }
         let mut dependencies = Vec::new();
-        let Some(timetable) = timetable(&dag, &mut dependencies)? else {
+        let Some(timetable) = timetable(
+            dag.getattr("timetable")?,
+            &dag.getattr("schedule")?,
+            &mut dependencies,
+        )?
+        else {
             return Ok(None);
         };
         let custom = if crate::scheduler::is_core_scheduling_class(
@@ -974,12 +1124,21 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             None
         } else {
             let tt = dag.getattr("timetable")?;
-            Some(crate::dag_schedule::Schedule::plugin(
+            let mut custom = crate::dag_schedule::Schedule::plugin(
                 tt.getattr("type_name")?.extract()?,
                 tt.getattr("summary")?.extract()?,
                 tt.getattr("description")?.extract()?,
                 tt.getattr("periodic")?.extract()?,
-            ))
+            );
+            custom.partitioned = tt.getattr("partitioned")?.extract()?;
+            custom.gated = tt.getattr("asset_gated")?.extract()?;
+            let info: String = json
+                .call_method1("dumps", (tt.getattr("partition_mapper_info")?,))?
+                .extract()?;
+            custom.mappers = serde_json::from_str(&info).map_err(|_| {
+                pyo3::exceptions::PyValueError::new_err("Invalid partition mapper metadata")
+            })?;
+            Some(custom)
         };
         data.set_item("timetable", timetable)?;
         data.set_item("params", params(&dag)?)?;
@@ -988,11 +1147,11 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 data.set_item(name, true)?;
             }
         }
-        dependencies.sort();
+        dependencies.sort_by(|a, b| (a.2, &a.0, &a.1).cmp(&(b.2, &b.0, &b.1)));
         let mut edges = Vec::new();
-        products.sort();
+        products.sort_by(|a, b| (a.2, &a.0, &a.1).cmp(&(b.2, &b.0, &b.1)));
         products.dedup();
-        for ((label, id), outlet) in dependencies
+        for ((label, id, kind), outlet) in dependencies
             .into_iter()
             .map(|v| (v, false))
             .chain(products.into_iter().map(|v| (v, true)))
@@ -1000,13 +1159,13 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             let edge = PyDict::new(py);
             if outlet {
                 edge.set_item("source", &key)?;
-                edge.set_item("target", "asset")?;
+                edge.set_item("target", kind)?;
             } else {
-                edge.set_item("source", "asset")?;
+                edge.set_item("source", kind)?;
                 edge.set_item("target", &key)?;
             }
             edge.set_item("label", label)?;
-            edge.set_item("dependency_type", "asset")?;
+            edge.set_item("dependency_type", kind)?;
             edge.set_item("dependency_id", id)?;
             edges.push(edge);
         }
@@ -1190,6 +1349,10 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
                 Some(exc.get_item("kwargs")?.cast::<PyDict>()?),
             )
         }
+        "asset_alias" => py
+            .import("airflow.sdk.definitions.asset")?
+            .getattr("AssetAlias")?
+            .call((), Some(inner.cast::<PyDict>()?)),
         "asset_ref" => py
             .import("airflow.sdk.definitions.asset")?
             .getattr("Asset")?

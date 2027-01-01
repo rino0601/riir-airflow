@@ -2835,8 +2835,28 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
         'from airflow.sdk import DAG\nraise ValueError("parse failure")\n'
     )
     source = tmp_path / "a/dynamic.py"
-    keep = 'from airflow.sdk import DAG\nkeep = DAG("keep", schedule=None)\n'
-    source.write_text(keep + 'removed = DAG("removed", schedule=None)\n')
+    keep = """from airflow.sdk import DAG, TaskGroup, task
+
+@task
+def item():
+    return 1
+
+def grouped(name):
+    with DAG(name, schedule=None) as dag:
+        with TaskGroup("left"):
+            a = item.override(task_id="a")()
+            b = item.override(task_id="b")()
+        with TaskGroup("right"):
+            c = item.override(task_id="c")()
+            d = item.override(task_id="d")()
+        # Only the groups form a cycle.
+        a >> c
+        d >> b
+    return dag
+
+keep = grouped("keep")
+"""
+    source.write_text(keep + 'removed = grouped("removed")\n')
     env = dict(
         env,
         AIRFLOW_HOME=str(tmp_path),
@@ -2875,7 +2895,13 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
                 LEFT JOIN dag_run r ON r.created_dag_version_id=v.id
                 WHERE d.dag_id IN ('a','b','removed') ORDER BY d.dag_id""").fetchall()
 
+        def warnings():
+            return db.execute(
+                "SELECT dag_id FROM dag_warning WHERE warning_type='task group cycle' ORDER BY dag_id"
+            ).fetchall()
+
         refresh(0)
+        assert warnings() == [("keep",), ("removed",)]
         assert db.execute(
             "SELECT bundle_name, filename FROM import_error"
         ).fetchall() == [("a", "broken.py")]
@@ -2905,6 +2931,16 @@ def test_processor_removed_dags(tmp_path, compat_runtime, migrated_db_factory, s
                 ("removed", threshold == 0, 0),
             ]
             assert history() == before
+            assert warnings() == (
+                [("keep",)] if threshold == 0 else [("keep",), ("removed",)]
+            )
+
+        source.write_text('from airflow.sdk import DAG\nraise ValueError("broken")\n')
+        refresh(86400, selected=True)
+        assert warnings() == []
+        source.write_text(keep)
+        refresh(86400, selected=True)
+        assert warnings() == [("keep",)]
 
 
 def test_processor_unreadable_archive(tmp_path, compat_runtime):

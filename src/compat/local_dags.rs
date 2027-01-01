@@ -366,6 +366,7 @@ pub(crate) fn _prepare_local_bundle(
         }
     }
     let Some(target) = target else {
+        crate::dag_test::purge_inactive_dag_warnings(database)?;
         return Ok(None);
     };
     Err(pyo3::exceptions::PyValueError::new_err(format!(

@@ -402,6 +402,14 @@ pub(crate) fn sync_bundles(
     Ok(bundles)
 }
 
+pub(crate) fn purge_inactive_dag_warnings(database: &str) -> Result<(), Error> {
+    open_database(database)?.execute(
+        "DELETE FROM dag_warning WHERE dag_id IN (SELECT dag_id FROM dag WHERE is_stale=1)",
+        [],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn store_local_scan(
     database: &str,
     snapshots: &[crate::dag_store::Snapshot],

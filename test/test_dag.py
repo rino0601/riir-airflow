@@ -9,8 +9,6 @@ from pathlib import Path
 
 import pytest
 
-from .test_native_api_activation import _install_task_provider
-
 
 @pytest.mark.parametrize("mode", ["airflow", "riir"])
 @pytest.mark.parametrize("probe", ["dag.py", "importers.py"])
@@ -116,8 +114,6 @@ def test_execution_enums(tmp_path):
 @pytest.mark.parametrize("team", [None, "blue"])
 def test_bundle_run(tmp_path, migrated_db_factory, mode, compat_runtime, team, node):
     python, _, env = compat_runtime
-    if mode == "compat":
-        _install_task_provider(tmp_path)
     bundles = []
     for name in ("empty", "selected", "later"):
         root = tmp_path / name
@@ -507,8 +503,6 @@ assert schedule.localize_partition_datetime(triggered).utcoffset() == timedelta(
 def test_lifecycle_worker(
     tmp_path, compat_runtime, migrated_db_factory, fail_cleanup, fail_run, state
 ):
-    from .test_native_api_activation import _install_task_provider
-
     python, _, env = compat_runtime
     env = dict(
         env,
@@ -517,7 +511,6 @@ def test_lifecycle_worker(
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
     )
     database = migrated_db_factory.prepare(tmp_path, env)
-    _install_task_provider(tmp_path)
     dags = tmp_path / "dags"
     dags.mkdir()
     probe = tmp_path / "lifecycle.py"

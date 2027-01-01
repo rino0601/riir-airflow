@@ -39,6 +39,15 @@ pub(crate) struct Backoff {
     pub maximum: Option<f64>,
 }
 
+pub(crate) fn product_indices(mut index: usize, mut lengths: Vec<usize>) -> Option<Vec<usize>> {
+    for dimension in lengths.iter_mut().rev() {
+        let offset = index.checked_rem(*dimension)?;
+        index /= *dimension;
+        *dimension = offset;
+    }
+    (index == 0).then_some(lengths)
+}
+
 pub(crate) enum Input {
     Literal(usize),
     XCom { id: String, key: String },

@@ -221,6 +221,7 @@ from airflow.sdk import DAG, get_current_context, task
 with DAG("forms", schedule=None) as dag:
     @task
     def start(value):
+        yield from ()
         return value + 1
 
     @task()
@@ -233,10 +234,11 @@ with DAG("forms", schedule=None) as dag:
         return {"part": value * 2}
 
     @task.python()
-    def finish(value):
+    async def finish(value):
         return value - 1
 
     finish(split(add(start(2), amount=4))["part"])
+    add.override(task_id="mapped").partial(amount=2).expand(value=[1, 3])
 
 if __name__ == "__main__":
     assert dag.test().state == "success"
@@ -246,12 +248,17 @@ if __name__ == "__main__":
         assert db.execute(
             "SELECT dag_id FROM serialized_dag WHERE dag_id='forms'"
         ).fetchone() == ("forms",)
-        assert db.execute("""SELECT t.task_id, t.state, x.key, json(x.value)
+        assert (
+            db.execute("""SELECT t.task_id, t.state, x.key, json(x.value)
             FROM task_instance t JOIN xcom_v2 x ON x.task_instance_id=t.id
-            WHERE t.dag_id='forms' ORDER BY t.task_id, x.key""").fetchall() == [
-            ("add", "success", "return_value", "7"),
-            ("finish", "success", "return_value", "13"),
-            ("split", "success", "part", "14"),
-            ("split", "success", "return_value", '{"part":14}'),
-            ("start", "success", "return_value", "3"),
-        ]
+            WHERE t.dag_id='forms' ORDER BY t.task_id, t.region_index, x.key""").fetchall()
+            == [
+                ("add", "success", "return_value", "7"),
+                ("finish", "success", "return_value", "13"),
+                ("mapped", "success", "return_value", "3"),
+                ("mapped", "success", "return_value", "5"),
+                ("split", "success", "part", "14"),
+                ("split", "success", "return_value", '{"part":14}'),
+                ("start", "success", "return_value", "3"),
+            ]
+        )

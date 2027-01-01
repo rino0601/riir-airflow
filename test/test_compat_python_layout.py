@@ -75,13 +75,13 @@ def test_module_shape(tmp_path, source):
     [
         "migrations/mod.rs",
         "example_dags/mod.rs",
-        "sdk/definitions/_internal/mod.rs",
+        "sdk/definitions/_internal/node.rs",
         "sdk/definitions/_internal/setup_teardown.rs",
     ],
 )
 def test_unapproved_airflow_sources(tmp_path, path):
     files = {"mod.rs": "", "sdk/mod.rs": "", "sdk/definitions/mod.rs": "", path: ""}
-    if path.endswith("/setup_teardown.rs"):
+    if path.startswith("sdk/definitions/_internal/"):
         files["sdk/definitions/_internal/mod.rs"] = ""
     result = check(tmp_path, files)
     assert result.returncode != 0

@@ -138,6 +138,8 @@ def test_inline_execution_hooks(tmp_path, compat_runtime):
     probe.write_text("""
 from riir_airflow import _bootstrap
 _bootstrap.activate()
+from datetime import timedelta
+from threading import Event
 from airflow.sdk import Asset, BaseOperator, DAG
 asset = Asset("report")
 consumer = DAG("consumer", schedule=asset, is_paused_upon_creation=False)
@@ -154,12 +156,24 @@ class Work(BaseOperator):
         context["outlet_events"][asset].extra = {"rows":42}
         return 42
 
+class Blocked(BaseOperator):
+    def execute(self, context):
+        Event().wait()
+
+    def on_kill(self):
+        events.append("killed")
+
+with DAG("deadline", schedule=None) as deadline:
+    Blocked(task_id="blocked", execution_timeout=timedelta(milliseconds=100), outlets=[asset])
+
 with DAG("hooks", schedule=None) as dag:
     Work(task_id="work", outlets=[asset], pre_execute=before, post_execute=after)
 
 if __name__ == "__main__":
     assert dag.test().state == "success"
     assert events == ["work", "execute", 42]
+    assert deadline.test().state == "failed"
+    assert events[-1] == "killed"
 """)
     subprocess.run(
         [python, probe],

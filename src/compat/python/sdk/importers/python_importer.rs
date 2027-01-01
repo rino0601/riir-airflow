@@ -183,15 +183,6 @@ fn execute<'py>(definition: &Obj<'py>, name: &Obj<'py>, modules: &Obj<'py>) -> P
     Ok(module)
 }
 
-#[pyfunction]
-fn import_expired(py: Python<'_>, message: &str, _signal: i32, _frame: &Obj<'_>) -> PyResult<()> {
-    Err(PyErr::from_value(
-        py.import("airflow.sdk.exceptions")?
-            .getattr("AirflowTaskTimeout")?
-            .call1((message,))?,
-    ))
-}
-
 fn timeout<'py>(reference: &Obj<'py>) -> PyResult<Obj<'py>> {
     let py = reference.py();
     let args = PyDict::new(py);
@@ -207,42 +198,8 @@ fn timeout<'py>(reference: &Obj<'py>) -> PyResult<Obj<'py>> {
             format!("Value ({seconds}) from get_dagbag_import_timeout must be int or float"),
         ));
     }
-    let stack = py.import("contextlib")?.call_method0("ExitStack")?;
-    if seconds.le(0)? {
-        return Ok(stack);
-    }
-    let signal = py.import("signal")?;
-    let threads = py.import("threading")?;
-    if !signal.hasattr("SIGALRM")?
-        || !threads
-            .call_method0("current_thread")?
-            .is(&threads.call_method0("main_thread")?)
-    {
-        return Ok(stack);
-    }
-    let alarm = signal.getattr("SIGALRM")?;
-    let timer = signal.getattr("ITIMER_REAL")?;
     let message = format!("DagBag import timeout for {reference} after {seconds}s");
-    let handler = py
-        .import("functools")?
-        .call_method1("partial", (wrap_pyfunction!(import_expired, py)?, message))?;
-    let (delay, interval) = signal
-        .call_method1("getitimer", (&timer,))?
-        .extract::<(f64, f64)>()?;
-    let previous = signal.call_method1("signal", (&alarm, handler))?;
-    if delay > 0.0 {
-        stack.call_method1(
-            "callback",
-            (signal.getattr("setitimer")?, &timer, delay, interval),
-        )?;
-    }
-    stack.call_method1("callback", (signal.getattr("signal")?, alarm, previous))?;
-    stack.call_method1("callback", (signal.getattr("setitimer")?, &timer, 0))?;
-    if let Err(err) = signal.call_method1("setitimer", (&timer, seconds)) {
-        stack.call_method0("close")?;
-        return Err(err);
-    }
-    Ok(stack)
+    crate::compat::timeout::timer(seconds, message, false)
 }
 
 fn record_error(result: &Obj<'_>, reference: &Obj<'_>, e: PyErr, limited: bool) -> PyResult<()> {

@@ -1761,7 +1761,30 @@ fn run_operator(
         }
         task.call_method1("pre_execute", (context,))?;
         callbacks(task.getattr("on_execute_callback")?, context)?;
-        let value = task.call_method("execute", (), Some(&kwargs))?;
+        let limit = task.getattr("execution_timeout")?;
+        let value = if limit.is_none() {
+            task.call_method("execute", (), Some(&kwargs))?
+        } else {
+            let seconds = limit.call_method0("total_seconds")?;
+            let message = format!("Task execution exceeded {seconds}s");
+            let result = if seconds.le(0)? {
+                Err(exception(py, "AirflowTaskTimeout", message)?)
+            } else {
+                let timer = crate::compat::timeout::timer(seconds, message, true)?;
+                let value = task.call_method("execute", (), Some(&kwargs));
+                timer.call_method0("close")?;
+                value
+            };
+            if let Err(error) = &result
+                && error.is_instance(
+                    py,
+                    &attr(py, "airflow.sdk.exceptions", "AirflowTaskTimeout")?,
+                )
+            {
+                task.call_method0("on_kill")?;
+            }
+            result?
+        };
         let after = task.getattr("_post_execute_hook")?;
         if !after.is_none() {
             after.call1((context, &value))?;
@@ -1834,7 +1857,13 @@ fn run_operator(
         {
             Ok(InlineOutcome::Skipped)
         }
-        Err(e) if e.is_instance_of::<pyo3::exceptions::PyException>(py) => {
+        Err(e)
+            if e.is_instance_of::<pyo3::exceptions::PyException>(py)
+                || e.is_instance(
+                    py,
+                    &attr(py, "airflow.sdk.exceptions", "AirflowTaskTimeout")?,
+                ) =>
+        {
             context.set_item("exception", e.value(py))?;
             let retry = !e.is_instance(
                 py,

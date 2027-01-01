@@ -162,7 +162,7 @@ fn operator<'py>(
             let item = item?;
             let wrapper = PyDict::new(py);
             let ty = item.get_type();
-            if ty.is(&sdk.getattr("Asset")?) {
+            if item.is_instance(&sdk.getattr("Asset")?)? {
                 let mut dependencies = Vec::new();
                 let Some(asset) = asset_condition(&item, &mut dependencies)? else {
                     return Ok(None);
@@ -329,7 +329,7 @@ fn asset_condition<'py>(
     let sdk = py.import("airflow.sdk.definitions.asset")?;
     let ty = asset.get_type();
     let data = PyDict::new(py);
-    if ty.is(&sdk.getattr("Asset")?) {
+    if asset.is_instance(&sdk.getattr("Asset")?)? {
         if asset.getattr("watchers")?.is_truthy()? {
             return Ok(None);
         }

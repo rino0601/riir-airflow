@@ -717,7 +717,8 @@ pub(crate) fn inline_tasks(database: &str, run: i64) -> Result<String, Error> {
     Ok(open_database(database)?.query_row(
         "SELECT json_group_array(json_object('id',t.id,'task_id',t.task_id,'dag_id',t.dag_id,
           'run_id',t.run_id,'try_number',t.try_number,'max_tries',t.max_tries,'state',t.state,
-          'map_index',t.region_index)) FROM task_instance t JOIN dag_run r USING(dag_id,run_id)
+          'map_index',t.region_index,'dag_version_id',t.dag_version_id)
+          ORDER BY t.end_date DESC,t.rowid DESC) FROM task_instance t JOIN dag_run r USING(dag_id,run_id)
           WHERE r.id=? AND t.working_set",
         [run],
         |r| r.get(0),
@@ -742,13 +743,13 @@ pub(crate) fn run_inline<E: From<Error>>(
     database: &str,
     id: &str,
     execute: impl FnOnce(bool) -> Result<InlineOutcome, E>,
-) -> Result<(), E> {
+) -> Result<Option<InlineOutcome>, E> {
     let mut db = open_database(database)?;
     if db.execute("UPDATE task_instance SET state='running',start_date=strftime('%Y-%m-%d %H:%M:%f','now'),
         updated_at=CURRENT_TIMESTAMP,pid=? WHERE id=? AND working_set AND state='queued'",
         params![std::process::id(),id]).map_err(Error::Sql)? != 1 {
         if db.query_row("SELECT EXISTS(SELECT 1 FROM task_instance WHERE id=? AND working_set AND state='skipped')", [id], |r| r.get::<_, bool>(0)).map_err(Error::Sql)? {
-            return Ok(());
+            return Ok(None);
         }
         return Err(Error::Invalid("inactive inline task").into());
     }
@@ -804,7 +805,7 @@ pub(crate) fn run_inline<E: From<Error>>(
         }
     }
     tx.commit().map_err(Error::Sql)?;
-    outcome.map(drop)
+    outcome.map(Some)
 }
 
 fn write_xcom(db: &Connection, id: &str, key: &str, value: &str) -> Result<(), Error> {

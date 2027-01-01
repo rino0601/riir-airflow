@@ -9,21 +9,40 @@ if os.environ["DAG_TEST_NATIVE"] == "True":
 from airflow.sdk import DAG, get_current_context, task
 
 reasons = []
+results = []
+
+
+def returned(context):
+    results.append(context["ti"].xcom_pull(task_ids=context["task"].task_id))
 
 
 def record(context):
+    if (
+        os.environ["DAG_TEST_NATIVE"] == "True"
+        and context["dag"].dag_id == "manual_options"
+    ):
+        results.append(
+            (context["ti"].task_id, context["dag_run"].state, context["logical_date"])
+        )
     reasons.append(context["reason"])
 
 
-with DAG("manual_options", schedule=None, on_success_callback=record) as dag:
+with DAG(
+    "manual_options",
+    schedule=None,
+    params={"message": "default"},
+    on_success_callback=record,
+) as dag:
 
     @task
     def omit():
         raise AssertionError("mark_success_pattern was ignored")
 
-    @task
+    @task(on_success_callback=returned)
     def verify():
         assert get_current_context()["dag_run"].conf["message"] == "hello"
+        assert get_current_context()["params"]["message"] == "hello"
+        return "checked"
 
     @task(retries=1, retry_delay=0)
     def retry_once():
@@ -107,6 +126,7 @@ if __name__ == "__main__":
     assert result.run_after == after
     assert result.conf == {"message": "hello"}
     if os.environ["DAG_TEST_NATIVE"] == "True":
+        assert results == ["checked", ("verify", "success", None)]
         os.environ[key] = original
     failed = failed_dag.test(logical_date=after)
     assert failed.state == "failed"

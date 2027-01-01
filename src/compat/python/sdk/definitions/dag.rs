@@ -1637,14 +1637,12 @@ impl InlineTaskInstance {
     }
 }
 
-fn execute_inline(
-    can_retry: bool,
+fn inline_context<'py>(
     database: &str,
-    dag: &Obj<'_>,
-    run: &Obj<'_>,
-    fields: &Bound<'_, PyDict>,
-) -> PyResult<dag_test::InlineOutcome> {
-    use dag_test::InlineOutcome;
+    dag: &Obj<'py>,
+    run: &Obj<'py>,
+    fields: &Bound<'py, PyDict>,
+) -> PyResult<Bound<'py, PyDict>> {
     let py = dag.py();
     let task = dag
         .call_method1("get_task", (fields.as_any().get_item("task_id")?,))?
@@ -1667,7 +1665,9 @@ fn execute_inline(
     }
     fields.set_item("task", &task)?;
     fields.set_item("dag_run", run)?;
-    fields.set_item("state", "running")?;
+    if !fields.contains("state")? {
+        fields.set_item("state", "running")?;
+    }
     ti.getattr("__dict__")?.call_method1("update", (fields,))?;
     let context = PyDict::new(py);
     context.set_item("dag", dag)?;
@@ -1675,7 +1675,11 @@ fn execute_inline(
     context.set_item("ti", &ti)?;
     context.set_item("task_instance", &ti)?;
     context.set_item("dag_run", run)?;
-    context.set_item("params", task.getattr("params")?)?;
+    let options = PyDict::new(py);
+    options.set_item("suppress_exception", false)?;
+    let params = attr(py, PARAM, "process_params")?
+        .call((dag, &task, run.getattr("conf")?), Some(&options))?;
+    context.set_item("params", params)?;
     context.set_item("test_mode", true)?;
     for key in [
         "run_id",
@@ -1722,27 +1726,37 @@ fn execute_inline(
             ),
         )?;
     }
+    Ok(context)
+}
+
+fn run_operator(
+    task: &Obj<'_>,
+    context: &Bound<'_, PyDict>,
+    can_retry: bool,
+) -> PyResult<dag_test::InlineOutcome> {
+    use dag_test::InlineOutcome;
+    let py = task.py();
     let scope = attr(
         py,
         "airflow.sdk.execution_time.context",
         "set_current_context",
     )?
-    .call1((&context,))?;
+    .call1((context,))?;
     scope.call_method0("__enter__")?;
     let result = (|| -> PyResult<_> {
         let kwargs = PyDict::new(py);
-        kwargs.set_item("context", &context)?;
+        kwargs.set_item("context", context)?;
         let name = task.get_type().name()?;
         kwargs.set_item(
             format!("{name}__sentinel"),
             attr(py, "airflow.sdk.bases.operator", "ExecutorSafeguard")?
                 .getattr("sentinel_value")?,
         )?;
-        task.call_method1("render_template_fields", (&context,))?;
-        task.call_method1("pre_execute", (&context,))?;
-        callbacks(task.getattr("on_execute_callback")?, &context)?;
+        task.call_method1("render_template_fields", (context,))?;
+        task.call_method1("pre_execute", (context,))?;
+        callbacks(task.getattr("on_execute_callback")?, context)?;
         let value = task.call_method("execute", (), Some(&kwargs))?;
-        task.call_method1("post_execute", (&context, &value))?;
+        task.call_method1("post_execute", (context, &value))?;
         if value.is_none() || !task.getattr("do_xcom_push")?.is_truthy()? {
             return Ok(InlineOutcome::Success(Vec::new()));
         }
@@ -1756,7 +1770,7 @@ fn execute_inline(
         Ok(InlineOutcome::Success(outputs))
     })();
     scope.call_method1("__exit__", (py.None(), py.None(), py.None()))?;
-    let outcome = match result {
+    match result {
         Err(e)
             if e.is_instance(
                 py,
@@ -1803,7 +1817,27 @@ fn execute_inline(
             })
         }
         other => other,
-    }?;
+    }
+}
+
+fn execute_inline(
+    database: &str,
+    id: &str,
+    dag: &Obj<'_>,
+    run: &Obj<'_>,
+    fields: &Bound<'_, PyDict>,
+) -> PyResult<()> {
+    use dag_test::InlineOutcome;
+    let py = dag.py();
+    let context = inline_context(database, dag, run, fields)?;
+    let task = context.as_any().get_item("task")?;
+    let ti = context.as_any().get_item("ti")?;
+    let Some(outcome) = dag_test::run_inline(database, id, |can_retry| {
+        run_operator(&task, &context, can_retry)
+    })?
+    else {
+        return Ok(());
+    };
     let (state, callback) = match &outcome {
         InlineOutcome::Success(_) | InlineOutcome::SkipDownstream(_) => {
             ("success", "on_success_callback")
@@ -1814,7 +1848,7 @@ fn execute_inline(
     };
     ti.setattr("state", state)?;
     callbacks(task.getattr(callback)?, &context)?;
-    Ok(outcome)
+    Ok(())
 }
 
 #[pyfunction]
@@ -1834,9 +1868,7 @@ pub(crate) fn _execute_local_task(
     let target: String = fields.as_any().get_item("dag_id")?.extract()?;
     let dag = crate::compat::local_dags::worker_dag(py, bundle, &path, &target)?;
     let view = run_view(py, database, run)?;
-    dag_test::run_inline(database, id, |can_retry| {
-        execute_inline(can_retry, database, &dag, view.bind(py), &fields)
-    })
+    execute_inline(database, id, &dag, view.bind(py), &fields)
 }
 
 struct TestRuntime<'a, 'py> {
@@ -1927,9 +1959,7 @@ impl Runtime for TestRuntime<'_, '_> {
                 return Ok(py.detach(|| dag_test::run_worker(database, run, &id, &python))?);
             }
             let run = run_view(py, self.database, self.run)?;
-            return dag_test::run_inline(self.database, &id, |can_retry| {
-                execute_inline(can_retry, self.database, self.dag, run.bind(py), &fields)
-            });
+            return execute_inline(self.database, &id, self.dag, run.bind(py), &fields);
         }
         self.queue.call1((self.executor, payload, path, bundle))?;
         Ok(())
@@ -2035,9 +2065,21 @@ pub(crate) fn _run_test_tasks(
             "on_failure_callback"
         })?;
         if callback.is_truthy()? {
-            let context = PyDict::new(py);
-            context.set_item("dag", dag)?;
-            context.set_item("run_id", view.bind(py).getattr("run_id")?)?;
+            let instances =
+                task_instances(py, database, run, Some(view.bind(py).getattr("state")?))?;
+            let context = if let Some(instance) = instances.iter().next() {
+                inline_context(
+                    database,
+                    dag,
+                    view.bind(py),
+                    instance.getattr("__dict__")?.cast::<PyDict>()?,
+                )?
+            } else {
+                let context = PyDict::new(py);
+                context.set_item("dag", dag)?;
+                context.set_item("run_id", view.bind(py).getattr("run_id")?)?;
+                context
+            };
             context.set_item("reason", if success { "success" } else { "task_failure" })?;
             callbacks(callback, &context)?;
         }

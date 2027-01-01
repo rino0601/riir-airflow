@@ -137,6 +137,14 @@ pub(crate) struct MappedArgument {
 
 #[pymethods]
 impl MappedArgument {
+    fn resolve<'p>(&self, context: Obj<'p>) -> PyResult<Obj<'p>> {
+        self.input
+            .bind(context.py())
+            .call_method1("resolve", (context,))?
+            .get_item(0)?
+            .get_item(&self.key)
+    }
+
     fn iter_references<'p>(&self, py: Python<'p>) -> PyResult<Obj<'p>> {
         self.input.bind(py).call_method0("iter_references")
     }

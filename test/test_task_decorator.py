@@ -217,7 +217,7 @@ if os.environ["DAG_TEST_NATIVE"] == "True":
     from riir_airflow import _bootstrap
     _bootstrap.activate()
 
-from airflow.sdk import DAG, get_current_context, task
+from airflow.sdk import DAG, get_current_context, task, task_group
 
 with DAG("forms", schedule=None) as dag:
     @task
@@ -241,6 +241,12 @@ with DAG("forms", schedule=None) as dag:
     finish(split(add(start(2), amount=4))["part"])
     add.override(task_id="mapped").partial(amount=2).expand(value=[1, 3])
 
+    @task_group
+    def batch(value):
+        add(value, amount=1)
+
+    batch.expand(value=[6, 8])
+
 if __name__ == "__main__":
     assert dag.test().state == "success"
 """)
@@ -256,6 +262,7 @@ if __name__ == "__main__":
             "split": "split",
             "finish": "finish",
             "mapped": "add",
+            "batch.add": "add",
         }
         assert (
             db.execute("""SELECT t.task_id, t.state, x.key, json(x.value)
@@ -263,6 +270,8 @@ if __name__ == "__main__":
             WHERE t.dag_id='forms' ORDER BY t.task_id, t.region_index, x.key""").fetchall()
             == [
                 ("add", "success", "return_value", "7"),
+                ("batch.add", "success", "return_value", "7"),
+                ("batch.add", "success", "return_value", "9"),
                 ("finish", "success", "return_value", "13"),
                 ("mapped", "success", "return_value", "3"),
                 ("mapped", "success", "return_value", "5"),

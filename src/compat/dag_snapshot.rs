@@ -1284,7 +1284,12 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 .call_method1("getboolean", ("core", "dags_are_paused_at_creation"))?
                 .extract()?,
         };
-        let encoded = crate::dag_store::compact(&encoded)?;
+        let (encoded, mut owner) = crate::dag_store::compact(&encoded)?;
+        if owner.is_empty() {
+            owner = conf
+                .call_method1("get", ("operators", "default_owner"))?
+                .extract()?;
+        }
         snapshots.push(Snapshot {
             parse_duration: scan
                 .as_any()
@@ -1293,7 +1298,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 .extract()?,
             id: key.extract()?,
             bundle: dag.getattr("bundle_name")?.extract()?,
-            owner: dag.getattr("owner")?.extract()?,
+            owner,
             paused,
             custom,
             hash: String::new(),

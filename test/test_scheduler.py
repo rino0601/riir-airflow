@@ -465,6 +465,11 @@ with DAG("limits", schedule=None, allowed_run_types=["manual"], access_control={
         "zone": pendulum.timezone("Asia/Seoul")}, max_active_tis_per_dag=3)
     Deferred.partial(task_id="limited", max_active_tis_per_dagrun=2,
                      executor_config={"cpu":1}).expand(item=[1])
+with DAG("no_tasks", schedule=None):
+    pass
+with DAG("owners", schedule=None, owner_links={"ops":"https://example.org"}):
+    Work(task_id="default")
+    Work(task_id="explicit", owner="ops")
 with DAG("per_run", schedule=None, access_control={}) as per_run:
     Work.partial(task_id="limit", max_active_tis_per_dagrun=2).expand(item=[1])
 """)
@@ -501,6 +506,14 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
                     "SELECT dag_id,has_task_concurrency_limits FROM dag WHERE dag_id IN ('limits','per_run','mapped')"
                 )
             ) == {"limits": 1, "per_run": 1, "mapped": 0}
+            assert dict(
+                db.execute(
+                    "SELECT dag_id,owners FROM dag WHERE dag_id IN ('no_tasks','owners')"
+                )
+            ) == {"no_tasks": "airflow", "owners": "ops"}
+            assert db.execute(
+                "SELECT owner,link FROM dag_owner_attributes WHERE dag_id='owners'"
+            ).fetchall() == [("ops", "https://example.org")]
             empty = db.execute(
                 "SELECT data FROM serialized_dag WHERE dag_id='per_run'"
             ).fetchone()[0]
@@ -608,7 +621,15 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
                 digest = None
             assert dag_id not in snapshots
             snapshots[dag_id] = data, digest, metadata
-        assert set(snapshots) == {"composite", "mapped", "groups", "limits", "per_run"}
+        assert set(snapshots) == {
+            "composite",
+            "mapped",
+            "groups",
+            "limits",
+            "per_run",
+            "no_tasks",
+            "owners",
+        }
         if not stock:
             for dag_id, (data, digest, metadata) in snapshots.items():
                 expected_data, expected_digest, expected_metadata = reference[dag_id]

@@ -351,6 +351,7 @@ fn connect(database: &str, flags: OpenFlags) -> Result<Connection, Error> {
         rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
         true,
     )?;
+    crate::dag_store::register_reader(&db)?;
     Ok(db)
 }
 
@@ -418,6 +419,7 @@ pub(crate) fn store_local_scan(
     snapshots: &mut [crate::dag_store::Snapshot],
     scan: &crate::local_dags::BundleRefresh,
     threshold: Option<i32>,
+    compress: bool,
     keys: &str,
     hash: impl Fn(String) -> Result<String, Error>,
 ) -> Result<(), Error> {
@@ -468,7 +470,14 @@ pub(crate) fn store_local_scan(
         )?;
     }
     // Fresh snapshots reactivate their own IDs, including moves between files.
-    crate::dag_store::store_scan(&tx, snapshots, scan, secret_cipher(keys)?.as_ref(), hash)?;
+    crate::dag_store::store_scan(
+        &tx,
+        snapshots,
+        scan,
+        compress,
+        secret_cipher(keys)?.as_ref(),
+        hash,
+    )?;
     tx.commit()?;
     Ok(())
 }
@@ -500,7 +509,7 @@ fn workload(db: &Connection, id: &str) -> rusqlite::Result<Option<Workload>> {
            'pool_slots',t.pool_slots,'priority_weight',coalesce(t.priority_weight,0),
            'map_index',t.region_index,'region_id',CASE WHEN t.region_index>=0 THEN t.region_id END,
            'region_index',CASE WHEN t.region_index>=0 THEN t.region_index END,
-           'context_carrier',json(t.context_carrier)),coalesce(s.data->>'$.dag.relative_fileloc',d.relative_fileloc),coalesce(v.bundle_name,d.bundle_name),t.state,v.bundle_version,v.version_data
+           'context_carrier',json(t.context_carrier)),coalesce(dag_json(s.data,s.data_compressed)->>'$.dag.relative_fileloc',d.relative_fileloc),coalesce(v.bundle_name,d.bundle_name),t.state,v.bundle_version,v.version_data
          FROM task_instance t JOIN dag d USING(dag_id)
          LEFT JOIN dag_version v ON v.id=t.dag_version_id
          LEFT JOIN serialized_dag s ON s.dag_version_id=v.id WHERE t.id=? AND t.state IN ('queued','skipped')",
@@ -693,7 +702,7 @@ pub(crate) struct ManualRun {
 impl ManualRun {
     fn stored(&self, db: &Connection) -> Result<(String, String), Error> {
         Ok(db.query_row(
-            "SELECT v.id,s.data FROM dag_version v JOIN serialized_dag s ON s.dag_version_id=v.id
+            "SELECT v.id,dag_json(s.data,s.data_compressed) FROM dag_version v JOIN serialized_dag s ON s.dag_version_id=v.id
              WHERE v.dag_id=?1 AND v.version_number=(SELECT max(version_number) FROM dag_version WHERE dag_id=?1)
              AND s.dag_hash=?2 AND v.bundle_name=?3",params![self.dag,self.hash,self.bundle],|r|Ok((r.get(0)?,r.get(1)?)))?)
     }

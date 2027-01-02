@@ -317,6 +317,7 @@ impl NativeScheduler {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         )
         .map_err(sql_error)?;
+        crate::dag_store::register_reader(&connection).map_err(sql_error)?;
         connection
             .busy_timeout(Duration::from_secs(5))
             .map_err(sql_error)?;

@@ -3,11 +3,7 @@ use crate::{
     executor::error,
     scheduler::{LoadedDag, Task},
 };
-use pyo3::{
-    exceptions::PyValueError,
-    prelude::*,
-    types::{PyBytes, PyDict},
-};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use rusqlite::{Connection, OptionalExtension};
 use std::{
     cell::RefCell,
@@ -246,15 +242,14 @@ impl<'py> Inputs<'py> {
             }
             cache.remove(version);
         }
-        let Some((hash, data, compressed)) = db
+        let Some((hash, data)) = db
             .query_row(
-                "SELECT dag_hash, data, data_compressed FROM serialized_dag WHERE dag_version_id = ?1",
+                "SELECT dag_hash, dag_json(data,data_compressed) FROM serialized_dag WHERE dag_version_id = ?1",
                 [version],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, Option<Vec<u8>>>(2)?,
+                        row.get::<_, String>(1)?,
                     ))
                 },
             )
@@ -263,16 +258,7 @@ impl<'py> Inputs<'py> {
         else {
             return Ok(None);
         };
-        let py = self.python();
-        let raw: Vec<u8> = if let Some(bytes) = compressed {
-            py.import("zlib")?
-                .call_method1("decompress", (PyBytes::new(py, &bytes),))?
-                .extract()?
-        } else {
-            data.ok_or_else(|| PyValueError::new_err("missing serialized DAG"))?
-                .into_bytes()
-        };
-        let dag = std::rc::Rc::new(LoadedDag::restore(&raw)?);
+        let dag = std::rc::Rc::new(LoadedDag::restore(data.as_bytes())?);
         if self.ttl > 0 {
             cache.retain(|_, entry| entry.checked.elapsed().as_secs() < self.ttl);
         }

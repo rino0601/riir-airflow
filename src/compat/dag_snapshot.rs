@@ -94,7 +94,14 @@ fn deadline_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         }
         return Ok(items.into_any());
     }
-    let class = qualified(&value)?;
+    let class = if value.hasattr("_asdict")?
+        && value.hasattr("_fields")?
+        && value.hasattr("_field_defaults")?
+    {
+        String::from("builtins.tuple")
+    } else {
+        qualified(&value)?
+    };
     let (version, content) = match class.as_str() {
         "datetime.timedelta" => (2, value.call_method0("total_seconds")?),
         "datetime.date" | "pendulum.date.Date" => (2, value.call_method0("isoformat")?),
@@ -117,6 +124,15 @@ fn deadline_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         "builtins.set" | "builtins.tuple" | "builtins.frozenset" => {
             (1, py.import("builtins")?.call_method1("list", (&value,))?)
         }
+        "decimal.Decimal" => {
+            let exponent = value.call_method0("as_tuple")?.getattr("exponent")?;
+            let cast = if exponent.is_instance_of::<pyo3::types::PyInt>() && exponent.ge(0)? {
+                "int"
+            } else {
+                "float"
+            };
+            (1, py.import("builtins")?.call_method1(cast, (&value,))?)
+        }
         "uuid.UUID" => (1, value.str()?.into_any()),
         _ => {
             let data = if value.hasattr("serialize")? {
@@ -133,7 +149,20 @@ fn deadline_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
                 .call_method1("has", (value.get_type(),))?
                 .is_truthy()?
             {
-                py.import("attrs")?.call_method1("asdict", (&value,))?
+                // A recursive asdict would discard nested class names and versions.
+                let fields = PyDict::new(py);
+                for field in py
+                    .import("attrs")?
+                    .call_method1("fields", (value.get_type(),))?
+                    .try_iter()?
+                {
+                    let field = field?;
+                    if field.getattr("init")?.is_truthy()? {
+                        let name = field.getattr("name")?.extract::<String>()?;
+                        fields.set_item(&name, value.getattr(name.as_str())?)?;
+                    }
+                }
+                fields.into_any()
             } else {
                 return Err(pyo3::exceptions::PyTypeError::new_err(format!(
                     "Unsupported deadline value {class}"
@@ -141,6 +170,7 @@ fn deadline_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
             };
             (
                 value
+                    .get_type()
                     .getattr("__version__")
                     .map_or(Ok(0), |v| v.extract::<i32>())?,
                 data,

@@ -151,7 +151,7 @@ macro_rules! catalog {
             &[]);
         $add!(detect);
         if $standalone {
-            $add!(super::python::package, "airflow" => &[], &[]);
+            $add!(super::python::package, "airflow" => &["airflow.configuration"], &[]);
             $add!(super::python::dag_processing::module, "airflow.dag_processing" => &[], &[]);
             $add!(super::python::dag_processing::bundles::module, "airflow.dag_processing.bundles" => &[], &[]);
             $add!(super::python::dag_processing::bundles::base::module, "airflow.dag_processing.bundles.base" => &["airflow.configuration"], &[]);

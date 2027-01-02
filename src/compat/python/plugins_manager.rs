@@ -225,6 +225,61 @@ fn register_plugins(
     errors.update(discovered_errors.as_mapping())
 }
 
+fn collect_plugin(plugin: &Bound<'_, PyAny>, discovered: &Bound<'_, PyList>) -> PyResult<()> {
+    let py = plugin.py();
+    if let Ok(class) = plugin.cast::<PyType>()
+        && class.is_subclass_of::<AirflowPlugin>()?
+        && !class.is(&py.get_type::<AirflowPlugin>())
+    {
+        class.call_method0("validate")?;
+        discovered.append(class.call0()?)?;
+    }
+    Ok(())
+}
+
+fn directory_plugins<'py>(
+    py: Python<'py>,
+    discovered: &Bound<'py, PyList>,
+    failures: &Bound<'py, PyDict>,
+    log: &Bound<'py, PyAny>,
+) -> PyResult<()> {
+    let folder: std::path::PathBuf = super::configuration::plugins_folder(py)?.extract()?;
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    let regexp = super::configuration::ignore_syntax(py)?.eq("regexp")?;
+    let util = py.import("importlib.util")?;
+    let modules = py.import("sys")?.getattr("modules")?;
+    for path in crate::compat::discovery::files(py, &folder, regexp)? {
+        if path.extension().is_none_or(|ext| ext != "py") || !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_stem() else {
+            continue;
+        };
+        let load = || -> PyResult<()> {
+            let spec = util.call_method1("spec_from_file_location", (name, &path))?;
+            let module = util.call_method1("module_from_spec", (&spec,))?;
+            modules.set_item(name, &module)?;
+            spec.getattr("loader")?
+                .call_method1("exec_module", (&module,))?;
+            for value in module.cast::<PyModule>()?.dict().values().iter() {
+                collect_plugin(&value, discovered)?;
+            }
+            Ok(())
+        };
+        match load() {
+            Err(error) if error.is_instance_of::<PyException>(py) => {
+                let file = path.as_os_str().into_pyobject(py)?;
+                log_error(log, "Failed to import plugin %s", file.as_any(), &error)?;
+                failures.set_item(file, error.value(py).str()?)?;
+            }
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
 // Standalone compat has no Core settings or shared plugin loader.
 fn installed_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, PyDict>)> {
     let log = logger(py)?;
@@ -235,6 +290,7 @@ fn installed_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, P
             .call_method("entry_points", (), Some(&filter))?;
     let discovered = PyList::empty(py);
     let failures = PyDict::new(py);
+    directory_plugins(py, &discovered, &failures, &log)?;
     for entry in entries.try_iter()? {
         let entry = entry?;
         let module = entry.getattr("module")?;
@@ -246,14 +302,7 @@ fn installed_plugins(py: Python<'_>) -> PyResult<(Bound<'_, PyList>, Bound<'_, P
         }
         let load = || -> PyResult<()> {
             let plugin = entry.call_method0("load")?;
-            if let Ok(class) = plugin.cast::<PyType>()
-                && class.is_subclass_of::<AirflowPlugin>()?
-                && !class.is(&py.get_type::<AirflowPlugin>())
-            {
-                class.call_method0("validate")?;
-                discovered.append(class.call0()?)?;
-            }
-            Ok(())
+            collect_plugin(&plugin, &discovered)
         };
         match load() {
             Err(error) if error.is_instance_of::<PyException>(py) => {

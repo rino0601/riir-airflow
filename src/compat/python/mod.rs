@@ -27,6 +27,11 @@ fn _riir_exec_module(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "DeprecatedImportWarning",
         module.py().get_type::<DeprecatedImportWarning>(),
     )?;
+    let folder = configuration::plugins_folder(module.py())?;
+    let paths = module.py().import("sys")?.getattr("path")?;
+    if folder.is_truthy()? && !paths.contains(&folder)? {
+        paths.call_method1("append", (folder,))?;
+    }
     module.add("__version__", "3.4.0")?;
     module.add("__all__", vec!["__version__", "DAG", "Asset", "XComArg"])?;
     module.add_function(wrap_pyfunction!(__getattr__, module)?)?;

@@ -864,6 +864,10 @@ fn get<'py>(
     )?)
 }
 
+pub(super) fn plugins_folder(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+    core(py, "plugins_folder", None)
+}
+
 pub(super) fn ignore_syntax(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     core(py, "dag_ignore_file_syntax", Some("glob"))
 }

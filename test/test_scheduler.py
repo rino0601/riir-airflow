@@ -429,6 +429,10 @@ with DAG("groups",schedule=None) as groups:
     batch.override(group_id="rows").expand_kwargs([{"item":"b"},{"item":"a"}])
     Work(task_id="end",item=groups.get_task("outer.body.step").output)
 with DAG("mapped",schedule=None) as dag:
+    with TaskGroup("inputs"):
+        up = BaseOperator(task_id="up", retries=2, inlets=[{"table":"orders"}],
+                          outlets=[{"table":"summary"}])
+    BaseOperator(task_id="work", executor_config={"upstream": up})
     source = Work(task_id="source", item=[1, 2], executor="LocalExecutor", executor_config={"args":["a","b"]})
     mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
     mapped >> Work.partial(task_id="end").expand_kwargs([{"item":3},{"item":4}])
@@ -572,6 +576,8 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
 
     tasks = refresh()
     original = constraints()
+    nested = tasks["work"]["executor_config"]["__var"]["upstream"]
+    assert nested == {"__type": "operator", "__var": tasks["inputs.up"]}
     assert tasks["source"]["executor"] == "LocalExecutor"
     with closing(sqlite3.connect(database)) as db:
         snapshots = {}

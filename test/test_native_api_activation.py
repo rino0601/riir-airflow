@@ -1435,6 +1435,7 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
     import pickle
     import sqlite3
     from contextlib import closing
+    from datetime import timedelta
     from pathlib import Path
 
     python, _, env = compat_runtime
@@ -1615,9 +1616,17 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         assert not db.execute(
             "SELECT 1 FROM xcom_v2 WHERE task_instance_id=?", (failed[0],)
         ).fetchall()
-        pipeline = source.read_text().replace(
-            "    run()",
-            """
+        pipeline = (
+            source.read_text()
+            .replace(
+                "from airflow.sdk import DAG, task",
+                """from airflow.sdk import DAG, BaseOperator, task
+up = BaseOperator(task_id="inputs.up", retries=2, inlets=[{"table":"orders"}], outlets=[{"table":"summary"}])
+""",
+            )
+            .replace(
+                "    run()",
+                """
     @task
     def consume(message, day, timestamp, tomorrow) -> dict:
         from airflow.sdk import get_current_context
@@ -1632,9 +1641,10 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
     from airflow.sdk import Label, TaskGroup
     with TaskGroup("outer"), TaskGroup("inner", doc_md="source"):
         producer = run.override(resources={"cpus": 2}, max_retry_delay=timedelta(seconds=2.5))()
-    consume = consume.override(executor_config={"requested": producer.operator.resources})
+    consume = consume.override(executor_config={"requested": producer.operator.resources, "upstream": up})
     producer >> Label("approved") >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
 """,
+            )
         )
         probe.write_text(pipeline)
         (folder / probe.name).write_text(
@@ -1652,7 +1662,13 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
         [(consumer,)] = db.execute(
             "SELECT executor_config FROM task_instance WHERE task_id='consume'"
         ).fetchall()
-        assert pickle.loads(consumer)["requested"]["cpus"]["qty"] == 2
+        config = pickle.loads(consumer)
+        assert config["requested"]["cpus"]["qty"] == 2
+        upstream = config["upstream"]
+        assert upstream.task_id == "inputs.up" and upstream.task_type == "BaseOperator"
+        assert upstream.retries == 2 and upstream.retry_delay == timedelta(minutes=5)
+        assert upstream.inlets == [{"table": "orders"}]
+        assert upstream.outlets == [{"table": "summary"}]
         assert db.execute(
             """SELECT x.key, x.value FROM xcom_v2 x
                JOIN task_instance t ON t.id=x.task_instance_id

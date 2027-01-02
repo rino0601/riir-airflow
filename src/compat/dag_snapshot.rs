@@ -175,6 +175,13 @@ fn deadline<'py>(alert: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
 }
 
 fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
+    encode_value(value, None)
+}
+
+fn encode_value<'py>(
+    value: Obj<'py>,
+    products: Option<&mut Vec<(String, String, &'static str)>>,
+) -> PyResult<Obj<'py>> {
     let py = value.py();
     if value.is_instance_of::<pyo3::types::PyFloat>() && !value.extract::<f64>()?.is_finite() {
         return Ok(value.str()?.into_any());
@@ -307,7 +314,25 @@ fn serialized_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         || value.is_instance(&py.import("pendulum")?.getattr("FixedTimezone")?)?
     {
         ("timezone", encode_zone(value)?)
-    } else if let Some(asset) = serialized_asset(&value, None)? {
+    } else if value.is_instance(
+        &py.import("airflow.sdk.bases.operator")?
+            .getattr("BaseOperator")?,
+    )? {
+        // Operator values can refer back to themselves through executor_config.
+        thread_local! {
+            static ACTIVE: std::cell::RefCell<Vec<Py<PyAny>>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        if ACTIVE.with_borrow(|stack| stack.iter().any(|op| value.is(op))) {
+            return Err(pyo3::exceptions::PyRecursionError::new_err(
+                "Circular operator reference",
+            ));
+        }
+        ACTIVE.with_borrow_mut(|stack| stack.push(value.clone().unbind()));
+        // Only top-level tasks contribute outlet dependencies.
+        let result = operator(&value, &mut Vec::new());
+        ACTIVE.with_borrow_mut(Vec::pop);
+        return Ok(result?.into_any());
+    } else if let Some(asset) = serialized_asset(&value, products)? {
         return Ok(asset.into_any());
     } else {
         return Ok(value.str()?.into_any());
@@ -418,7 +443,7 @@ fn callable_name(mut callable: Obj<'_>) -> PyResult<Obj<'_>> {
 fn operator<'py>(
     task: &Obj<'py>,
     products: &mut Vec<(String, String, &'static str)>,
-) -> PyResult<Option<Bound<'py, PyDict>>> {
+) -> PyResult<Bound<'py, PyDict>> {
     let mapped = active(task, &["_is_mapped"])?;
     let py = task.py();
     let data = PyDict::new(py);
@@ -508,16 +533,14 @@ fn operator<'py>(
         if !active(task, &[field])? {
             continue;
         }
-        let assets = PyList::empty(py);
+        let entries = PyList::empty(py);
         for item in task.getattr(field)?.try_iter()? {
-            let Some(asset) =
-                serialized_asset(&item?, (field == "outlets").then_some(&mut *products))?
-            else {
-                return Ok(None);
-            };
-            assets.append(asset)?;
+            entries.append(encode_value(
+                item?,
+                (field == "outlets").then_some(&mut *products),
+            )?)?;
         }
-        data.set_item(field, assets)?;
+        data.set_item(field, entries)?;
     }
     let parameters = params(task)?;
     if !parameters.is_empty() {
@@ -591,7 +614,7 @@ fn operator<'py>(
     let wrapper = PyDict::new(py);
     wrapper.set_item("__type", "operator")?;
     wrapper.set_item("__var", data)?;
-    Ok(Some(wrapper))
+    Ok(wrapper)
 }
 
 pub(super) fn task_group<'py>(
@@ -1091,10 +1114,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         };
         for task in dag.getattr("tasks")?.try_iter()? {
             let task = task?;
-            let Some(op) = operator(&task, &mut products)? else {
-                return Ok(None);
-            };
-            tasks.push(op);
+            tasks.push(operator(&task, &mut products)?);
         }
         let data = fields(
             &dag,
@@ -1296,6 +1316,20 @@ pub(super) fn dag_hash(
     hash().map_err(|err| crate::dag_test::Error::Unsupported(err.to_string()))
 }
 
+fn restored_param(inner: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = inner.py();
+    let kwargs = PyDict::new(py);
+    for field in ["description", "schema", "source"] {
+        kwargs.set_item(field, restored_value(inner.get_item(field)?)?)?;
+    }
+    py.import("airflow.sdk.definitions.param")?
+        .getattr("Param")?
+        .call(
+            (restored_value(inner.get_item("default")?)?,),
+            Some(&kwargs),
+        )
+}
+
 // Unwrap only v3 value nodes. Keys in a user dictionary are never type tags.
 fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = value.py();
@@ -1346,18 +1380,55 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         "arg_not_set" => py
             .import("airflow.sdk.definitions.param")?
             .getattr("NOTSET"),
-        "param" => {
+        "operator" => {
+            // Restore a detached SDK task without importing classes from DAG metadata.
+            let base = py
+                .import("airflow.sdk.bases.operator")?
+                .getattr("BaseOperator")?;
+            let names = base
+                .getattr("__init__")?
+                .getattr("_BaseOperatorMeta__param_names")?;
             let kwargs = PyDict::new(py);
-            for field in ["description", "schema", "source"] {
-                kwargs.set_item(field, restored_value(inner.get_item(field)?)?)?;
+            for (key, value) in inner.cast::<PyDict>()?.iter() {
+                let name = key.extract::<&str>()?;
+                let name = match name {
+                    "_task_display_name" => "task_display_name",
+                    "_logger_name" => "logger_name",
+                    other => other,
+                };
+                if !names.contains(name)? {
+                    continue;
+                }
+                let decoded = match name {
+                    "retry_delay" | "max_retry_delay" | "execution_timeout" => py
+                        .import("datetime")?
+                        .call_method1("timedelta", (0, value))?,
+                    "start_date" | "end_date" => py
+                        .import("pendulum")?
+                        .call_method1("from_timestamp", (value,))?,
+                    "params" => {
+                        let params = PyDict::new(py);
+                        for entry in value.try_iter()? {
+                            let entry = entry?;
+                            params.set_item(
+                                entry.get_item(0)?,
+                                restored_param(entry.get_item(1)?)?,
+                            )?;
+                        }
+                        params.into_any()
+                    }
+                    _ => restored_value(value)?,
+                };
+                kwargs.set_item(name, decoded)?;
             }
-            py.import("airflow.sdk.definitions.param")?
-                .getattr("Param")?
-                .call(
-                    (restored_value(inner.get_item("default")?)?,),
-                    Some(&kwargs),
-                )
+            let task = base.call((), Some(&kwargs))?;
+            if let Some(ids) = inner.cast::<PyDict>()?.get_item("downstream_task_ids")? {
+                task.getattr("downstream_task_ids")?
+                    .call_method1("update", (ids,))?;
+            }
+            Ok(task)
         }
+        "param" => restored_param(inner),
         "k8s.V1Pod" => {
             // A provider that supplies a pod also supplies its client.
             let client = py

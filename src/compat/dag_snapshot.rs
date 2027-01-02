@@ -1347,6 +1347,54 @@ fn restored_param(inner: Obj<'_>) -> PyResult<Obj<'_>> {
 
 // Unwrap only v3 value nodes. Keys in a user dictionary are never type tags.
 // A stored watcher describes a trigger. Do not import its class or construct a live trigger.
+fn restored_deadline(data: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = data.py();
+    let sdk = py.import("airflow.sdk.definitions.deadline")?;
+    let invalid = || pyo3::exceptions::PyValueError::new_err("Invalid stored deadline alert");
+    let reference = data.get_item("reference")?;
+    let kind = reference.get_item("reference_type")?;
+    let class = match kind.extract::<&str>()? {
+        name @ ("DagRunLogicalDateDeadline"
+        | "DagRunQueuedAtDeadline"
+        | "FixedDatetimeDeadline"
+        | "AverageRuntimeDeadline") => sdk.getattr(name)?,
+        _ => py
+            .import("airflow.plugins_manager")?
+            .call_method0("get_deadline_references_plugins")?
+            .cast::<PyDict>()?
+            .get_item(reference.get_item("__class_path")?)?
+            .ok_or_else(invalid)?,
+    };
+    let reference = class.call_method1("deserialize_reference", (reference,))?;
+    let interval = data.get_item("interval")?;
+    let value = interval.get_item("__data__")?;
+    let interval = match interval.get_item("__classname__")?.extract::<&str>()? {
+        "datetime.timedelta" => py
+            .import("datetime")?
+            .call_method1("timedelta", (0, value))?,
+        "airflow.sdk.definitions.deadline.VariableInterval" => sdk.call_method1(
+            "VariableInterval",
+            (value.get_item("key")?.extract::<String>()?,),
+        )?,
+        _ => return Err(invalid()),
+    };
+    // The callback runner decodes kwargs. Keep the SDK serde envelope intact here.
+    let callback = data.get_item("callback")?;
+    let name = match callback.get_item("__classname__")?.extract::<&str>()? {
+        "airflow.sdk.definitions.callback.SyncCallback" => "SyncCallback",
+        "airflow.sdk.definitions.callback.AsyncCallback" => "AsyncCallback",
+        _ => return Err(invalid()),
+    };
+    let fields = callback.get_item("__data__")?;
+    let callback = sdk
+        .getattr(name)?
+        .call_method1("deserialize", (fields, callback.get_item("__version__")?))?;
+    sdk.call_method1(
+        "DeadlineAlert",
+        (reference, interval, callback, data.get_item("name")?),
+    )
+}
+
 fn restored_watcher(watcher: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = watcher.py();
     let trigger = watcher.get_item("trigger")?;
@@ -1466,6 +1514,7 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
             }
             Ok(task)
         }
+        "deadline_alert" => restored_deadline(inner),
         "param" => restored_param(inner),
         "k8s.V1Pod" => {
             // A provider that supplies a pod also supplies its client.

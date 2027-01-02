@@ -70,12 +70,46 @@ fn qualified(value: &Obj<'_>) -> PyResult<String> {
     ))
 }
 
+fn kubernetes_data<'py>(value: &Obj<'py>, client: &Obj<'py>) -> PyResult<Obj<'py>> {
+    client
+        .getattr("ApiClient")?
+        .call0()?
+        .call_method1("sanitize_for_serialization", (value,))
+}
+
+fn table_properties(options: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = options.py();
+    let keys = super::python::sdk::definitions::variable::fernet_keys(py)?;
+    let Ok(cipher) = crate::dag_test::secret_cipher(&keys) else {
+        return Err(PyErr::from_value(
+            py.import("airflow.exceptions")?
+                .getattr("AirflowException")?
+                .call1(("Invalid Fernet key",))?,
+        ));
+    };
+    let result = PyDict::new(py);
+    if !options.is_none() {
+        for entry in options.call_method0("items")?.try_iter()? {
+            let entry = entry?;
+            let bytes = entry.get_item(1)?.call_method1("encode", ("utf-8",))?;
+            let value = match &cipher {
+                Some(cipher) => cipher.encrypt(bytes.cast::<PyBytes>()?.as_bytes()),
+                None => bytes
+                    .call_method1("decode", ("utf-8",))?
+                    .extract::<String>()?,
+            };
+            result.set_item(entry.get_item(0)?, value)?;
+        }
+    }
+    Ok(result.into_any())
+}
+
 // Deadline intervals and callback arguments use SDK serde, not v3 field tags.
 fn deadline_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = value.py();
     if value.is_none()
         || value.is_instance_of::<pyo3::types::PyInt>()
-        || value.is_instance_of::<pyo3::types::PyFloat>()
+        || value.is_exact_instance_of::<pyo3::types::PyFloat>()
         || value.is_instance_of::<pyo3::types::PyString>()
     {
         return Ok(value);
@@ -123,6 +157,56 @@ fn deadline_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
         }
         "builtins.set" | "builtins.tuple" | "builtins.frozenset" => {
             (1, py.import("builtins")?.call_method1("list", (&value,))?)
+        }
+        // Optional SDK serializers operate on values supplied by the DAG.
+        "numpy.int8" | "numpy.int16" | "numpy.int32" | "numpy.int64" | "numpy.uint8"
+        | "numpy.uint16" | "numpy.uint32" | "numpy.uint64" | "numpy.bool" | "numpy.bool_" => {
+            (1, value.call_method0("item")?)
+        }
+        "numpy.float16" | "numpy.float32" | "numpy.float64" | "numpy.complex64"
+        | "numpy.complex128" => (1, py.import("builtins")?.call_method1("float", (&value,))?),
+        _ if value.is_instance_of::<pyo3::types::PyFloat>() => return Ok(value),
+        "pandas.DataFrame" | "pandas.core.frame.DataFrame" => {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("engine", "pyarrow")?;
+            kwargs.set_item("compression", "snappy")?;
+            let parquet = value.call_method("to_parquet", (), Some(&kwargs))?;
+            (1, parquet.call_method0("hex")?.call_method0("upper")?)
+        }
+        "kubernetes.client.models.v1_pod.V1Pod"
+        | "kubernetes.client.models.v1_resource_requirements.V1ResourceRequirements" => {
+            let client = py
+                .import("sys")?
+                .getattr("modules")?
+                .get_item("kubernetes.client")?;
+            (1, kubernetes_data(&value, &client)?)
+        }
+        "deltalake.table.DeltaTable" => {
+            let data = PyDict::new(py);
+            data.set_item("table_uri", value.getattr("table_uri")?)?;
+            data.set_item("version", value.call_method0("version")?)?;
+            data.set_item(
+                "storage_options",
+                table_properties(value.getattr("_storage_options")?)?,
+            )?;
+            (1, data.into_any())
+        }
+        "pyiceberg.table.Table" => {
+            let data = PyDict::new(py);
+            data.set_item("identifier", value.getattr("_identifier")?)?;
+            data.set_item(
+                "catalog_properties",
+                table_properties(value.getattr("catalog")?.getattr("properties")?)?,
+            )?;
+            (1, data.into_any())
+        }
+        _ if value.hasattr("__pydantic_fields__")?
+            && value.hasattr("__pydantic_validator__")?
+            && !value.hasattr("__dataclass_fields__")? =>
+        {
+            let kwargs = PyDict::new(py);
+            kwargs.set_item("mode", "json")?;
+            (1, value.call_method("model_dump", (), Some(&kwargs))?)
         }
         "decimal.Decimal" => {
             let exponent = value.call_method0("as_tuple")?.getattr("exponent")?;
@@ -305,13 +389,7 @@ fn encode_value<'py>(
             .get_item("kubernetes.client")?
         && value.is_instance(&client.getattr("V1Pod")?)?
     {
-        (
-            "k8s.V1Pod",
-            client
-                .getattr("ApiClient")?
-                .call0()?
-                .call_method1("sanitize_for_serialization", (&value,))?,
-        )
+        ("k8s.V1Pod", kubernetes_data(&value, &client)?)
     } else if value.is_callable() {
         return hook_source(&value);
     } else if value.is_instance(

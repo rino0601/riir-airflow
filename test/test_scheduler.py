@@ -362,6 +362,20 @@ def test_scheduler_rejects_local_settings(tmp_path, compat_runtime, directory):
 def test_mapped_snapshot(tmp_path, compat_runtime, migrated_db_factory):
     dags = tmp_path / "dags"
     dags.mkdir()
+    # Install optional DAG dependencies separately from both Airflow runtimes.
+    subprocess.run(
+        [
+            "uv",
+            "pip",
+            "install",
+            "--target",
+            tmp_path / "packages",
+            "numpy",
+            "pydantic>=2,<3",
+        ],
+        check=True,
+        timeout=90,
+    )
     source = dags / "mapped.py"
     expected = _mapped_snapshot(
         tmp_path / "stock", source, compat_runtime, migrated_db_factory, None
@@ -375,7 +389,11 @@ def _mapped_snapshot(tmp_path, source, compat_runtime, migrated_db_factory, refe
     stock = reference is None
     python, _, env = compat_runtime
     database = migrated_db_factory.prepare(tmp_path, env)
-    env = dict(env, AIRFLOW__CORE__DAGS_FOLDER=str(source.parent))
+    env = dict(
+        env,
+        AIRFLOW__CORE__DAGS_FOLDER=str(source.parent),
+        PYTHONPATH=str(tmp_path.parent / "packages"),
+    )
     source.write_text("""
 import pendulum
 from datetime import timedelta
@@ -460,6 +478,12 @@ import attrs
 from decimal import Decimal
 from typing import NamedTuple
 
+import numpy as np
+from pydantic import BaseModel
+
+class Price(BaseModel):
+    amount: Decimal
+
 class Window(NamedTuple):
     start: int
     end: int
@@ -477,7 +501,7 @@ class Options:
 
 options = Options(Rate(Decimal("2.5")), Window(1, 4))
 alert = DeadlineAlert(DeadlineReference.DAGRUN_LOGICAL_DATE, timedelta(hours=1),
-                      SyncCallback("builtins.print", kwargs={"delay": timedelta(seconds=2), "options": options}), name="test")
+                      SyncCallback("builtins.print", kwargs={"delay": timedelta(seconds=2), "options": options, "price": Price(amount="1.25"), "ratio": np.float64(1.5)}), name="test")
 with DAG("limits", schedule=None, allowed_run_types=["manual"], access_control={"x": {"can_read"}},
          dagrun_timeout=timedelta(minutes=2), deadline=alert) as limits:
     Deferred(task_id="work", executor_config={"options": options, "alert": alert, "s": {2,1}, "param": Param(4),
@@ -596,6 +620,16 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
             "path": "builtins.print",
             "kwargs": {
                 "options": options,
+                "price": {
+                    "__classname__": f"{module}.Price",
+                    "__version__": 1,
+                    "__data__": {"amount": "1.25"},
+                },
+                "ratio": {
+                    "__classname__": "numpy.float64",
+                    "__version__": 1,
+                    "__data__": 1.5,
+                },
                 "delay": {
                     "__classname__": "datetime.timedelta",
                     "__version__": 2,

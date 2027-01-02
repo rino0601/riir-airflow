@@ -332,10 +332,10 @@ fn encode_value<'py>(
             return Ok(items.into_any());
         }
         ("tuple", items.into_any())
-    } else if value.is(&py
-        .import(crate::compat::python::sdk::definitions::param::MODULE_PATH)?
-        .getattr("NOTSET")?)
-    {
+    } else if value.is_instance(
+        &py.import(crate::compat::python::sdk::definitions::param::MODULE_PATH)?
+            .getattr("ArgNotSet")?,
+    )? {
         ("arg_not_set", py.None().into_bound(py))
     } else if value.is_instance(&py.import("datetime")?.getattr("datetime")?)? {
         ("datetime", value.call_method0("timestamp")?)

@@ -415,7 +415,8 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
          on_success_callback=notify) as composite:
     with TaskGroup("process"):
         @task(resources={"cpus":2,"ram":512}, on_failure_callback=notify,
-              params={"labels": ["a","b"], "payload": {"__type": "customer"}})
+              params={"labels": ["a","b"], "payload": {"__type": "customer"},
+                      "optional": Param(None), "missing": Param()})
         def seed():
             return [{"__type":"customer","__class":"record"}]
 
@@ -434,7 +435,13 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
 def done():
     return LoopDecision(True)
 
-with DAG("groups",schedule=None) as groups:
+from airflow.sdk.definitions.param import ParamsDict
+params = ParamsDict({
+    "missing": Param(type="string"),
+    "config": Param(None, anyOf=[{"type":"null"}, {"type":"object",
+                    "properties":{"ids":{"type":"array", "items":{"type":"integer"}}}}]),
+})
+with DAG("groups", schedule=None, params=params) as groups:
     origin = Work(task_id="origin")
     @task_group
     def batch(item):

@@ -1097,11 +1097,9 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         {
             warnings.push(("task group cycle".to_owned(), message));
         }
+        let path = dag.getattr("fileloc")?;
         let by_path = scan.as_any().get_item("warnings")?;
-        if let Some(items) = by_path
-            .cast::<PyDict>()?
-            .get_item(dag.getattr("fileloc")?)?
-        {
+        if let Some(items) = by_path.cast::<PyDict>()?.get_item(&path)? {
             for item in items.try_iter()? {
                 let item = item?;
                 warnings.push((
@@ -1288,6 +1286,11 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         };
         let encoded = crate::dag_store::compact(&encoded)?;
         snapshots.push(Snapshot {
+            parse_duration: scan
+                .as_any()
+                .get_item("durations")?
+                .get_item(path)?
+                .extract()?,
             id: key.extract()?,
             bundle: dag.getattr("bundle_name")?.extract()?,
             owner: dag.getattr("owner")?.extract()?,

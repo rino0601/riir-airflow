@@ -51,6 +51,7 @@ struct BundleResults<'py> {
     dags: Bound<'py, PyDict>,
     sources: Bound<'py, PyDict>,
     warnings: Bound<'py, PyDict>,
+    durations: Bound<'py, PyDict>,
     cycles: Bound<'py, PyDict>,
 }
 
@@ -217,6 +218,7 @@ fn import<'py>(
             }
         }
     }
+    let started = std::time::Instant::now();
     let result = importer.call_method1("import_definition", (item, bundle))?;
     for error in result.getattr("errors")?.try_iter()? {
         record(scan, bundle, &error?)?;
@@ -271,6 +273,10 @@ fn import<'py>(
             }
             Err(err) => return Err(err),
         }
+    }
+    if let Some(out) = output {
+        out.durations
+            .set_item(path, started.elapsed().as_secs_f64())?;
     }
     scan.imported(path.to_owned(), token);
     Ok(())
@@ -493,6 +499,7 @@ fn collect_bundle<'py>(
         dags: PyDict::new(py),
         sources: PyDict::new(py),
         warnings: PyDict::new(py),
+        durations: PyDict::new(py),
         cycles: PyDict::new(py),
     };
     let scan = scan_folder(
@@ -506,6 +513,7 @@ fn collect_bundle<'py>(
     data.set_item("dags", out.dags)?;
     data.set_item("sources", out.sources)?;
     data.set_item("warnings", out.warnings)?;
+    data.set_item("durations", out.durations)?;
     data.set_item("cycles", out.cycles)?;
     let files = scan.sync_files(&out.name, &out.root, |path| {
         match claimed(py, &out.name, path) {
@@ -593,6 +601,7 @@ pub(super) fn worker_dag<'py>(
         dags: PyDict::new(py),
         sources: PyDict::new(py),
         warnings: PyDict::new(py),
+        durations: PyDict::new(py),
         cycles: PyDict::new(py),
     };
     let scan = scan_folder(py, &file, Some(&out), None, instance.as_ref())?;

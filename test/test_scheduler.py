@@ -398,7 +398,7 @@ def _mapped_snapshot(tmp_path, source, compat_runtime, migrated_db_factory, refe
 import pendulum
 from datetime import timedelta
 from airflow.sdk import DAG, BaseOperator, CronTriggerTimetable, Param, TaskGroup, task
-from airflow.sdk import task_group, LoopDecision
+from airflow.sdk import Asset, task_group, LoopDecision
 class Work(BaseOperator):
     template_fields = ("item",)
     def __init__(self, *, item=None, **kwargs):
@@ -407,8 +407,26 @@ class Work(BaseOperator):
     def execute(self, context):
         return self.item
 
+class Settings:
+    def serialize(self):
+        return {"flags": frozenset({"two", "one"})}
+
+class Marker:
+    pass
+
 def notify(context):
     pass
+
+with DAG("fields", schedule=None):
+    origin = Work(task_id="origin")
+    payload = {2: ({"z", "a", 3}, Settings()), "callbacks": [notify, Marker()],
+               "refs": [origin.output["key"], "{{ ds }}", Param(2), Asset("s3://bucket/file")]}
+    Work(task_id="consumer", item=payload)
+    @task.python
+    def consume(value):
+        return value
+    consume(payload)
+
 with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=timedelta(hours=2)),
          start_date=pendulum.datetime(2025,1,1),
          params={"batch": Param(3, type="integer", minimum=1)},
@@ -709,6 +727,7 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
             snapshots[dag_id] = data, digest, metadata
         assert set(snapshots) == {
             "composite",
+            "fields",
             "mapped",
             "groups",
             "limits",
@@ -772,6 +791,21 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
             "b",
             "a",
         ]
+
+    # Reparse in a fresh process, with a new hash seed and new object identities.
+    refresh()
+    with closing(sqlite3.connect(database)) as db:
+        [(raw, digest)] = db.execute(
+            "SELECT data,dag_hash FROM serialized_dag WHERE dag_id='fields'"
+        ).fetchall()
+        assert digest == snapshots["fields"][1]
+        stored = {
+            t["__var"]["task_id"]: t["__var"] for t in json.loads(raw)["dag"]["tasks"]
+        }
+        payload = stored["consumer"]["item"]
+        assert stored["consume"]["op_args"] == [payload]
+        assert payload["2"] == [[3, "a", "z"], {"flags": ["one", "two"]}]
+        assert payload["refs"][2]["value"] == 2
 
     # Both processors must produce rows that the stock scheduler can use without source.
     source.unlink()

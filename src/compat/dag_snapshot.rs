@@ -721,7 +721,7 @@ fn operator<'py>(
             let name = field?.extract::<String>()?;
             let value = task.getattr(&name)?;
             if !value.is_none() {
-                data.set_item(&name, template_field(value)?)?;
+                data.set_item(&name, template_field(value, 0)?)?;
             }
         }
     }
@@ -789,7 +789,7 @@ pub(super) fn task_group<'py>(
 
 // Template values are display metadata. Preserve native JSON values and use
 // the provider's textual representation only inside these fields.
-fn template_field(value: Obj<'_>) -> PyResult<Obj<'_>> {
+fn template_field(value: Obj<'_>, depth: usize) -> PyResult<Obj<'_>> {
     use pyo3::types::{PyFloat, PyInt, PyString, PyTuple};
     let py = value.py();
     if value.is_none()
@@ -799,35 +799,80 @@ fn template_field(value: Obj<'_>) -> PyResult<Obj<'_>> {
     {
         return Ok(value);
     }
+    if depth >= 256 {
+        return Err(pyo3::exceptions::PyRecursionError::new_err(
+            "Recursive template value",
+        ));
+    }
+    let normalize = |item| template_field(item, depth + 1);
     if let Ok(dict) = value.cast::<PyDict>() {
+        let mut pairs = Vec::with_capacity(dict.len());
+        for (key, item) in dict.iter() {
+            pairs.push((
+                normalize(key)?.str()?.extract::<String>()?,
+                normalize(item)?,
+            ));
+        }
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
         let result = PyDict::new(py);
-        for (k, v) in dict.iter() {
-            result.set_item(template_field(k)?.str()?, template_field(v)?)?;
+        for (key, item) in pairs {
+            result.set_item(key, item)?;
         }
         return Ok(result.into_any());
     }
     if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
         let values = PyList::empty(py);
         for v in value.try_iter()? {
-            values.append(template_field(v?)?)?;
+            values.append(normalize(v?)?)?;
         }
         return Ok(values.into_any());
     }
-    if value.is_callable() {
-        let name = callable_name(value)?;
-        return Ok(PyString::new(py, &format!("<callable {name}>")).into_any());
+    if value.is_instance_of::<PySet>() || value.is_instance_of::<pyo3::types::PyFrozenSet>() {
+        let mut items = Vec::new();
+        for v in value.try_iter()? {
+            let item = normalize(v?)?;
+            let key = (item.get_type().name()?.to_string(), item.str()?.to_string());
+            items.push((key, item));
+        }
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        return Ok(PyList::new(py, items.into_iter().map(|(_, item)| item))?.into_any());
     }
     let ty = value.get_type();
+    // Probe without invoking dynamic attributes such as XCom lookups.
+    let inspect = py.import("inspect")?;
+    let serializer = inspect.call_method1("getattr_static", (&value, "serialize", py.None()))?;
+    if serializer.is_callable()
+        || serializer.is_instance(&py.import("functools")?.getattr("partialmethod")?)?
+    {
+        return normalize(value.call_method0("serialize")?);
+    }
+    let module = ty.getattr("__module__")?.extract::<String>()?;
+    if (module.starts_with("kubernetes.") || module.starts_with("kubernetes_asyncio."))
+        && inspect
+            .call_method1("getattr_static", (&value, "to_dict", py.None()))?
+            .is_callable()
+    {
+        return normalize(value.call_method0("to_dict")?);
+    }
+    if value.is_callable() {
+        let name = match (
+            value.getattr_opt("__module__")?,
+            value
+                .getattr_opt("__qualname__")?
+                .or(value.getattr_opt("__name__")?),
+        ) {
+            (Some(module), Some(name)) => format!("{module}.{name}"),
+            _ => qualified(&value)?,
+        };
+        return Ok(PyString::new(py, &format!("<callable {name}>")).into_any());
+    }
     let base = py.import("builtins")?.getattr("object")?;
     for method in ["__str__", "__repr__"] {
         if !ty.getattr(method)?.is(&base.getattr(method)?) {
             return Ok(value.str()?.into_any());
         }
     }
-    Err(pyo3::exceptions::PyTypeError::new_err(format!(
-        "Unsupported DAG template value of type {}",
-        ty.name()?
-    )))
+    Ok(PyString::new(py, &format!("<{} object>", qualified(&value)?)).into_any())
 }
 
 fn timezone<'py>(obj: &Obj<'py>) -> PyResult<Obj<'py>> {

@@ -788,7 +788,7 @@ fn grouped_tasks<'a>(
         .then_some(tasks)
 }
 
-// Airflow v3 omits constructor defaults and dates inherited from the DAG.
+// Airflow v3 omits constructor defaults.
 // Only strip equal values. Overrides must survive serialization and hashing.
 pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
     use serde_json::{Value, json};
@@ -813,31 +813,63 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
         "downstream_task_ids":[],"allow_nested_operators":true,"multiple_outputs":false,
         "_is_sensor":false,"start_from_trigger":false,"is_setup":false,"is_teardown":false,"on_failure_fail_dagrun":false,
         "has_on_execute_callback":false,"has_on_failure_callback":false,"has_on_skipped_callback":false,
-        "has_on_success_callback":false,"has_on_retry_callback":false,
-        "start_date":dag["start_date"],"end_date":dag["end_date"]
+        "has_on_success_callback":false,"has_on_retry_callback":false
     });
     for task in dag["tasks"]
         .as_array_mut()
         .ok_or(crate::dag_test::Error::Invalid("Invalid DAG tasks"))?
     {
-        let op = &mut task["__var"];
-        if let Some(partial) = op.get_mut("partial_kwargs").and_then(Value::as_object_mut) {
-            partial.retain(|key, value| defaults.get(key) != Some(value));
-        }
-        // The SDK's built-in @task adapter represents the standard Python provider on the wire.
-        if op["task_type"] == "_PythonDecoratedOperator"
-            && op["_task_module"] == "airflow.sdk.bases.decorator"
-        {
-            op["_task_module"] = json!("airflow.providers.standard.decorators.python");
-        }
-        let same_name = op["_operator_name"] == op["task_type"];
-        if let Some(fields) = op.as_object_mut() {
-            fields.retain(|key, value| {
-                !(same_name && key == "_operator_name") && defaults.get(key) != Some(value)
-            });
-        }
+        compact_operator(&mut task["__var"], &defaults);
     }
     Ok(payload.to_string())
+}
+
+fn compact_value(value: &mut serde_json::Value, defaults: &serde_json::Value) {
+    if let Some(items) = value.as_array_mut() {
+        for item in items {
+            compact_value(item, defaults);
+        }
+        return;
+    }
+    match value["__type"].as_str() {
+        Some("operator") => compact_operator(&mut value["__var"], defaults),
+        Some("dict") => {
+            if let Some(fields) = value["__var"].as_object_mut() {
+                for item in fields.values_mut() {
+                    compact_value(item, defaults);
+                }
+            }
+        }
+        Some("tuple" | "set") => compact_value(&mut value["__var"], defaults),
+        _ => {}
+    }
+}
+
+fn compact_operator(op: &mut serde_json::Value, defaults: &serde_json::Value) {
+    use serde_json::{Value, json};
+    for field in ["executor_config", "inlets", "outlets"] {
+        if let Some(value) = op.get_mut(field) {
+            compact_value(value, defaults);
+        }
+        if let Some(value) = op.get_mut("partial_kwargs").and_then(|p| p.get_mut(field)) {
+            compact_value(value, defaults);
+        }
+    }
+    if let Some(partial) = op.get_mut("partial_kwargs").and_then(Value::as_object_mut) {
+        partial.retain(|key, value| defaults.get(key) != Some(value));
+    }
+    // The SDK's built-in @task adapter represents the standard Python provider on the wire.
+    if op["task_type"] == "_PythonDecoratedOperator"
+        && op["_task_module"] == "airflow.sdk.bases.decorator"
+    {
+        op["_task_module"] = json!("airflow.providers.standard.decorators.python");
+    }
+    let same_name = op["_operator_name"] == op["task_type"];
+    if let Some(fields) = op.as_object_mut() {
+        fields.retain(|key, value| {
+            !(same_name && key == "_operator_name") && defaults.get(key) != Some(value)
+        });
+    }
 }
 
 // Airflow hashes the relative path, compares the bundle separately, and sorts

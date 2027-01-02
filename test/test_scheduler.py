@@ -449,7 +449,8 @@ with DAG("composite", schedule=CronTriggerTimetable("@daily", "UTC", interval=ti
         transform.expand(item=items)
         @task_group
         def slice_group(item):
-            Work(task_id="read", item=item)
+            Work(task_id="read", item=item, inlets=[Asset("s3://bucket/input")],
+                 outlets=[Asset("s3://bucket/output")])
         slice_group.expand(item=items)
 
 def done():

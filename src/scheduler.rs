@@ -1362,6 +1362,10 @@ struct Operator {
     _is_mapped: bool,
     #[serde(default)]
     is_stub: bool,
+    #[serde(default)]
+    inlets: Vec<Value>,
+    #[serde(default)]
+    outlets: Vec<Value>,
 }
 
 fn inactive(obj: &Value, fields: &[&str]) -> bool {
@@ -1562,8 +1566,6 @@ impl LoadedDag {
                         "_is_empty",
                         "is_setup",
                         "is_teardown",
-                        "inlets",
-                        "outlets",
                         "executor",
                         "executor_config",
                         "start_from_trigger",
@@ -1584,7 +1586,11 @@ impl LoadedDag {
                     value[key] = dag[key].clone();
                 }
             }
-            tasks.insert(id, serde_json::from_value(value).map_err(executor::error)?);
+            let task: Operator = serde_json::from_value(value).map_err(executor::error)?;
+            for asset in task.inlets.iter().chain(&task.outlets) {
+                validate_value(asset)?;
+            }
+            tasks.insert(id, task);
         }
         if tasks.is_empty() {
             return Err(invalid());
@@ -1853,7 +1859,10 @@ fn prepare_workload(
     if dag.dag["dag_id"] != task.dag_id
         || dag.graph.callbacks
         || dag.graph.mapped.contains(&task.task_id)
-        || !dag.tasks.contains_key(&task.task_id)
+        // Asset event handling is required only when dispatching the owning task.
+        || !dag.tasks.get(&task.task_id).is_some_and(|op| {
+            op.inlets.is_empty() && op.outlets.is_empty()
+        })
     {
         return Ok(None);
     }

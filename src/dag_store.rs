@@ -17,6 +17,28 @@ pub(crate) struct Snapshot {
     pub paused: bool,
 }
 
+// Compression is a property of each stored version, independent of the current setting.
+pub(crate) fn register_reader(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    use rusqlite::{Error::UserFunctionError, functions::FunctionFlags};
+    db.create_scalar_function(
+        "dag_json",
+        2,
+        FunctionFlags::SQLITE_UTF8
+            | FunctionFlags::SQLITE_DETERMINISTIC
+            | FunctionFlags::SQLITE_DIRECTONLY,
+        |ctx| {
+            if let rusqlite::types::ValueRef::Blob(bytes) = ctx.get_raw(1) {
+                let data = miniz_oxide::inflate::decompress_to_vec_zlib(bytes)
+                    .map_err(|e| UserFunctionError(Box::new(e)))?;
+                return String::from_utf8(data)
+                    .map(Some)
+                    .map_err(|e| UserFunctionError(Box::new(e)));
+            }
+            ctx.get::<Option<String>>(0)
+        },
+    )
+}
+
 type WatchedAssets = std::collections::BTreeSet<i64>;
 
 fn key() -> String {
@@ -27,12 +49,13 @@ pub(crate) fn store_scan(
     tx: &Transaction<'_>,
     snapshots: &mut [Snapshot],
     scan: &crate::local_dags::BundleRefresh,
+    compress: bool,
     cipher: Option<&fernet::MultiFernet>,
     hash: impl Fn(String) -> Result<String, crate::dag_test::Error>,
 ) -> Result<(), crate::dag_test::Error> {
     let mut watchers = WatchedAssets::new();
     for snapshot in snapshots.iter_mut() {
-        snapshot.write(tx, &scan.version, &hash, &mut watchers)?;
+        snapshot.write(tx, &scan.version, compress, &hash, &mut watchers)?;
     }
     let files = &scan.files;
     for file @ (bundle, path) in &files.parsed {
@@ -182,7 +205,7 @@ fn sync_watchers(
             UNION SELECT dag_id FROM task_outlet_asset_reference WHERE asset_id=?1
             UNION SELECT dag_id FROM task_inlet_asset_reference WHERE asset_id=?1
         ), definitions AS (
-            SELECT d.dag_id, s.data->'$.dag' AS dag FROM owners JOIN dag d USING(dag_id)
+            SELECT d.dag_id, dag_json(s.data,s.data_compressed)->'$.dag' AS dag FROM owners JOIN dag d USING(dag_id)
             JOIN serialized_dag s ON s.dag_version_id=(
                 SELECT id FROM dag_version v WHERE v.dag_id=d.dag_id ORDER BY version_number DESC LIMIT 1
             ) WHERE NOT d.is_stale
@@ -335,6 +358,7 @@ impl Snapshot {
         &mut self,
         tx: &Transaction<'_>,
         revision: &crate::local_dags::BundleVersion,
+        compress: bool,
         hash: &impl Fn(String) -> Result<String, crate::dag_test::Error>,
         collected: &mut WatchedAssets,
     ) -> Result<(), crate::dag_test::Error> {
@@ -447,7 +471,7 @@ impl Snapshot {
         )?;
         let latest = tx
             .query_row(
-                "SELECT v.id,v.version_number,s.dag_hash,v.bundle_name,s.data,
+                "SELECT v.id,v.version_number,s.dag_hash,v.bundle_name,dag_json(s.data,s.data_compressed),
             EXISTS(SELECT 1 FROM task_instance WHERE dag_id=v.dag_id AND dag_version_id=v.id)
             FROM dag_version v LEFT JOIN serialized_dag s ON s.dag_version_id=v.id
             WHERE v.dag_id=?1 ORDER BY v.version_number DESC LIMIT 1",
@@ -470,13 +494,13 @@ impl Snapshot {
             .unwrap_or_default();
         let mut ids = Vec::new();
         let mut matched = Vec::new();
-        if let Some((version, ..)) = &latest
+        if let Some((version, .., data)) = &latest
             && !alerts.is_empty()
         {
             let mut stmt=tx.prepare("SELECT j.value,a.reference,a.interval,a.callback_def FROM serialized_dag s,
-                json_each(s.data,'$.dag.deadline') j JOIN deadline_alert a ON a.serialized_dag_id=s.id AND a.id=replace(j.value,'-','')
-                WHERE s.dag_version_id=? ORDER BY j.key")?;
-            let mut rows = stmt.query([version])?;
+                json_each(?2,'$.dag.deadline') j JOIN deadline_alert a ON a.serialized_dag_id=s.id AND a.id=replace(j.value,'-','')
+                WHERE s.dag_version_id=?1 ORDER BY j.key")?;
+            let mut rows = stmt.query(params![version, data])?;
             while let Some(row) = rows.next()? {
                 let stored = ["reference", "interval", "callback"]
                     .into_iter()
@@ -543,10 +567,18 @@ impl Snapshot {
                 id
             }
         };
-        tx.execute("INSERT INTO serialized_dag(id,dag_id,dag_version_id,data,dag_hash,created_at,last_updated)
-        VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(dag_version_id) DO UPDATE SET
-        data=excluded.data,data_compressed=NULL,dag_hash=excluded.dag_hash,last_updated=excluded.last_updated
-        WHERE NOT ?7",params![key(),self.id,version,self.data,self.hash,now,unchanged])?;
+        // Airflow stores JSON null in the JSON column alongside the zlib BLOB.
+        let compressed = (compress && !unchanged)
+            .then(|| miniz_oxide::deflate::compress_to_vec_zlib(self.data.as_bytes(), 6));
+        let data = if compressed.is_some() {
+            "null"
+        } else {
+            &self.data
+        };
+        tx.execute("INSERT INTO serialized_dag(id,dag_id,dag_version_id,data,data_compressed,dag_hash,created_at,last_updated)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?7) ON CONFLICT(dag_version_id) DO UPDATE SET
+        data=excluded.data,data_compressed=excluded.data_compressed,dag_hash=excluded.dag_hash,last_updated=excluded.last_updated
+        WHERE NOT ?8",params![key(),self.id,version,data,compressed,self.hash,now,unchanged])?;
         if !reuse && !unchanged {
             tx.execute("DELETE FROM deadline_alert WHERE serialized_dag_id=(SELECT id FROM serialized_dag WHERE dag_version_id=?)",[&version])?;
         }

@@ -318,6 +318,9 @@ pub(crate) fn _prepare_local_bundle(
         filename: template.extract()?,
         elasticsearch_id: elasticsearch.extract()?,
     };
+    let compress = conf
+        .call_method1("getboolean", ("core", "compress_serialized_dags"))?
+        .extract()?;
     let threshold = target
         .is_none()
         .then(|| {
@@ -371,6 +374,7 @@ pub(crate) fn _prepare_local_bundle(
             &mut snapshots,
             &refresh,
             threshold,
+            compress,
             &keys,
             |text| super::dag_snapshot::dag_hash(py, text),
         )?;

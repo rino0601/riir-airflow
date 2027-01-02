@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import zlib
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -244,6 +245,7 @@ def test_manual_snapshot_dependencies(tmp_path, compat_runtime, migrated_db_fact
     env = dict(
         env,
         AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__COMPRESS_SERIALIZED_DAGS="True",
         AIRFLOW__CORE__LOAD_EXAMPLES="False",
         AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION="False",
     )
@@ -975,3 +977,81 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
             assert result.returncode != 0 and "ValueError" in result.stderr
             assert db.execute(query).fetchall() == expected
     return snapshots
+
+
+def test_snapshot_compression(tmp_path, compat_runtime, migrated_db_factory):
+    python, _, env = compat_runtime
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    source = dags / "compression.py"
+    results = []
+    for name, command in [
+        (
+            "stock",
+            [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"],
+        ),
+        ("compat", [python, "-m", "riir_airflow", "dag-processor"]),
+    ]:
+        home = tmp_path / name
+        database = migrated_db_factory.prepare(home, env)
+        snapshots = []
+        with closing(sqlite3.connect(database)) as db:
+            for description, compress in [
+                ("one", False),
+                ("second", True),
+                ("second", False),
+                ("third", False),
+            ]:
+                source.write_text(f"""
+from airflow.sdk import DAG, BaseOperator
+class Work(BaseOperator):
+    def execute(self, context):
+        pass
+with DAG("compression", schedule=None, description={description!r}):
+    Work(task_id="work")
+""")
+                subprocess.run(
+                    command,
+                    cwd=home,
+                    env=dict(
+                        env,
+                        AIRFLOW_HOME=str(home),
+                        AIRFLOW__CORE__DAGS_FOLDER=str(dags),
+                        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+                        AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL="0",
+                        AIRFLOW__CORE__COMPRESS_SERIALIZED_DAGS=str(compress),
+                    ),
+                    check=True,
+                    timeout=90,
+                )
+                rows = db.execute("""SELECT version_number,dag_hash,data,data_compressed
+                    FROM serialized_dag s JOIN dag_version v ON s.dag_version_id=v.id
+                    WHERE s.dag_id='compression' ORDER BY version_number""").fetchall()
+                version, digest, raw, blob = rows[-1]
+                data = json.loads(zlib.decompress(blob) if blob else raw)
+                assert (
+                    data["__version"] == 3 and data["dag"]["description"] == description
+                )
+                snapshots.append(
+                    (version, digest, raw if blob else None, blob is not None, data)
+                )
+                if compress:
+                    db.execute(
+                        """INSERT INTO dag_run(dag_id,run_id,run_type,run_after) VALUES ('compression','used','manual',CURRENT_TIMESTAMP)"""
+                    )
+                    db.execute("""INSERT INTO task_instance
+                        (id,dag_id,run_id,task_id,try_number,pool,pool_slots,dag_version_id)
+                        SELECT id,dag_id,'used','work',1,'default_pool',1,id FROM dag_version
+                        WHERE dag_id='compression'""")
+                    db.commit()
+                    original = rows[0]
+                elif len(snapshots) > 2:
+                    assert rows[0] == original
+        assert [(v, raw, blob) for v, _, raw, blob, _ in snapshots] == [
+            (1, None, False),
+            (1, "null", True),
+            (1, "null", True),
+            (2, None, False),
+        ]
+        results.append(snapshots)
+    assert results[0] == results[1]

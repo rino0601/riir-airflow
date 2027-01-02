@@ -288,3 +288,67 @@ assert pm.hook.get_airflow_context_vars(context={}) == {}
         timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("plugin", [False, True])
+def test_local_bundle_policies(
+    tmp_path, compat_runtime, migrated_db_factory, plugin, request
+):
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    python, _, env = compat_runtime
+    env = env.copy()
+    database = migrated_db_factory.prepare(tmp_path, env)
+    config = tmp_path / "config"
+    config.mkdir()
+    if plugin:
+        request.getfixturevalue("policy_plugin")
+        env["PYTHONPATH"] = str(tmp_path)
+    (config / "airflow_local_settings.py").write_text(
+        ('__all__ = ["dag_policy", "task_policy"]\n' if plugin else "")
+        + """
+from airflow.exceptions import AirflowClusterPolicySkipDag, AirflowClusterPolicyViolation
+
+def dag_policy(loaded_dag):
+    if loaded_dag.dag_id == "skip":
+        raise AirflowClusterPolicySkipDag()
+    loaded_dag.tags.add("local")
+
+def task_policy(task):
+    if task.task_id == "reject":
+        raise AirflowClusterPolicyViolation("rejected")
+    task.queue = "local"
+    task.retries = 7
+"""
+    )
+    dags = tmp_path / "dags"
+    dags.mkdir()
+    for name in ("accept", "skip", "reject"):
+        (dags / f"{name}.py").write_text(f"""
+from airflow.sdk import DAG, BaseOperator
+class Work(BaseOperator):
+    def execute(self, context): pass
+with DAG("{name}", schedule=None):
+    Work(task_id="{name}")
+""")
+    subprocess.run(
+        [python, "-m", "riir_airflow", "dag-processor"],
+        cwd=tmp_path,
+        env=dict(env, AIRFLOW_HOME=str(tmp_path), AIRFLOW__CORE__LOAD_EXAMPLES="False"),
+        check=True,
+        timeout=90,
+    )
+    with closing(sqlite3.connect(database)) as db:
+        [(filename, error)] = db.execute(
+            "SELECT filename, stacktrace FROM import_error"
+        )
+        assert filename == "reject.py" and "AirflowClusterPolicyViolation" in error
+        [(dag_id, data)] = db.execute("SELECT dag_id, data FROM serialized_dag")
+        assert dag_id == "accept"
+        tags = {tag for (tag,) in db.execute("SELECT name FROM dag_tag")}
+        assert tags == ({"local", "plugin"} if plugin else {"local"})
+        task = json.loads(data)["dag"]["tasks"][0]["__var"]
+        assert task["queue"] == ("plugin" if plugin else "local")
+        assert task["retries"] == 7

@@ -222,6 +222,41 @@ fn forward_policy<'py>(
     target.call1(positional.get_slice(0, arity))
 }
 
+// Load the user extension before DAG imports can modify the search path.
+fn local_settings(py: Python<'_>) -> PyResult<Option<Bound<'_, PyAny>>> {
+    let sys = py.import("sys")?;
+    let path = sys.getattr("path")?.cast_into::<PyList>()?;
+    let home: std::path::PathBuf = py
+        .import("airflow.configuration")?
+        .getattr("AIRFLOW_HOME")?
+        .extract()?;
+    let config = home.join("config");
+    let config = config.to_string_lossy();
+    if !path.contains(config.as_ref())? {
+        path.append(config.as_ref())?;
+    }
+    let name = "airflow_local_settings";
+    let modules = sys.getattr("modules")?.cast_into::<PyDict>()?;
+    if let Some(module) = modules.get_item(name)? {
+        return Ok(Some(module));
+    }
+    let util = py.import("importlib.util")?;
+    let spec = util.call_method1("find_spec", (name,))?;
+    if spec.is_none() {
+        return Ok(None);
+    }
+    let module = util.call_method1("module_from_spec", (&spec,))?;
+    modules.set_item(name, &module)?;
+    if let Err(err) = spec
+        .getattr("loader")?
+        .call_method1("exec_module", (&module,))
+    {
+        modules.del_item(name)?;
+        return Err(err);
+    }
+    Ok(Some(module))
+}
+
 // Airflow initializes its policy manager during activation. Without that
 // runtime, bind the same public hooks and policy entry points once.
 pub(crate) fn collection_hooks(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
@@ -244,6 +279,21 @@ pub(crate) fn collection_hooks(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
         manager.call_method1("add_hookspecs", (&policies,))?;
         manager.call_method1("register", (policies.getattr("DefaultPolicy")?,))?;
         manager.call_method1("load_setuptools_entrypoints", ("airflow.policy",))?;
+        // Pluggy calls ordinary hooks in reverse registration order.
+        if let Some(module) = local_settings(py)? {
+            let exports = if module.hasattr("__all__")? {
+                module.getattr("__all__")?
+            } else {
+                module.getattr("__dict__")?
+            };
+            let names = PySet::empty(py)?;
+            for name in ["dag_policy", "task_policy"] {
+                if exports.contains(name)? {
+                    names.add(name)?;
+                }
+            }
+            make_plugin_from_local_settings(&policies, &manager, &module, &names)?;
+        }
         Ok(manager.unbind())
     })?;
     manager.bind(py).getattr("hook")

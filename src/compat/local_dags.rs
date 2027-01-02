@@ -16,9 +16,9 @@ fn record(scan: &mut LocalDags, bundle: &Obj<'_>, error: &Obj<'_>) -> PyResult<(
     Ok(())
 }
 
-fn policies(dag: &Obj<'_>) -> PyResult<()> {
+fn policies(dag: &Obj<'_>, hook: &Obj<'_>) -> PyResult<()> {
     let py = dag.py();
-    let hook = super::python::policies::collection_hooks(py)?;
+
     let args = PyDict::new(py);
     args.set_item("dag", dag)?;
     hook.call_method("dag_policy", (), Some(&args))?;
@@ -94,6 +94,7 @@ fn check_bundle_dag<'py>(dag: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 fn validate<'py>(
+    hook: &Obj<'_>,
     dag: &Obj<'py>,
     path: &str,
     output: Option<&BundleResults<'py>>,
@@ -169,7 +170,7 @@ fn validate<'py>(
         "last_loaded",
         py.import("pendulum")?.call_method1("now", ("UTC",))?,
     )?;
-    if let Err(err) = policies(dag) {
+    if let Err(err) = policies(dag, hook) {
         let value = err.value(py);
         if !err.is_instance_of::<PyException>(py)
             || value.is_instance(&exceptions.getattr("AirflowClusterPolicyViolation")?)?
@@ -196,6 +197,7 @@ fn reject(scan: &mut LocalDags, path: &str, err: &PyErr, py: Python<'_>) -> PyRe
 }
 
 fn import<'py>(
+    hook: &Obj<'_>,
     output: Option<&BundleResults<'py>>,
     scan: &mut LocalDags,
     importer: &Obj<'_>,
@@ -247,7 +249,7 @@ fn import<'py>(
         .getattr("AirflowClusterPolicySkipDag")?;
     for dag in result.getattr("dags")?.try_iter()? {
         let dag = dag?;
-        match validate(&dag, path, output) {
+        match validate(hook, &dag, path, output) {
             Ok(cycle) => {
                 let id = dag.getattr("dag_id")?.extract::<String>()?;
                 if scan.accept(id.clone(), dag.getattr("fileloc")?.extract()?)
@@ -634,6 +636,7 @@ fn scan_folder<'py>(
         let local = local_bundle_factory(py, bundle_name)?;
         (local(root)?, local(scope)?)
     };
+    let hook = super::python::policies::collection_hooks(py)?;
     let sdk = py.import("airflow.sdk.importers")?;
     let registry = sdk.call_method1("get_importer_registry", (name,))?;
     let error = sdk.getattr("DagImportError")?;
@@ -672,7 +675,7 @@ fn scan_folder<'py>(
         if scope != folder && std::path::Path::new(&path) != folder {
             continue;
         }
-        if let Err(err) = import(output, &mut scan, &importer, &item, &bundle, &path) {
+        if let Err(err) = import(&hook, output, &mut scan, &importer, &item, &bundle, &path) {
             if !err.is_instance_of::<PyException>(py) {
                 return Err(err);
             }

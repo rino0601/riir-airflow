@@ -362,12 +362,7 @@ pub(crate) fn _prepare_local_bundle(
             instance,
         )?;
         refresh.version = version;
-        let mut snapshots = super::dag_snapshot::prepare(&scan, &conf)?.ok_or_else(|| {
-            pyo3::exceptions::PyValueError::new_err(format!(
-                "Cannot serialize DAG bundle {}",
-                bundle.name
-            ))
-        })?;
+        let mut snapshots = super::dag_snapshot::prepare(&scan, &conf, &mut refresh)?;
         let keys: String = conf
             .call_method1("get", ("core", "fernet_key"))?
             .extract()?;

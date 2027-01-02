@@ -3340,3 +3340,75 @@ def test_external_bundle_worker(tmp_path, compat_runtime):
         check=True,
         timeout=90,
     )
+
+
+@pytest.mark.parametrize("stock", [True, False], ids=["airflow", "compat"])
+def test_processor_serialization_failure(
+    tmp_path, compat_runtime, migrated_db_factory, stock
+):
+    import sqlite3
+    from contextlib import closing
+
+    python, _, env = compat_runtime
+    root = tmp_path / "dags"
+    root.mkdir()
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__CORE__DAGS_FOLDER=str(root),
+    )
+    database = migrated_db_factory.prepare(tmp_path, env)
+    command = (
+        [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
+        if stock
+        else [python, "-m", "riir_airflow", "dag-processor"]
+    )
+
+    def refresh():
+        subprocess.run(command, env=env, cwd=tmp_path, check=True, timeout=90)
+
+    source = root / "schedule.py"
+    valid = 'from airflow.sdk import DAG\ndag = DAG("scheduled", schedule=None)\n'
+    source.write_text(valid)
+    with closing(sqlite3.connect(database)) as db:
+
+        def history():
+            return db.execute("""SELECT v.id,s.id,s.dag_hash,d.last_parsed_time
+                FROM dag d JOIN dag_version v USING(dag_id)
+                JOIN serialized_dag s ON s.dag_version_id=v.id
+                WHERE d.dag_id='scheduled'""").fetchall()
+
+        refresh()
+        before = history()
+        assert len(before) == 1
+        source.write_text("""from airflow.sdk import DAG
+from airflow.sdk.bases.timetable import BaseTimetable
+from airflow.timetables.base import Timetable
+
+class Unregistered(Timetable, BaseTimetable):
+    def next_dagrun_info(self, *, last_automated_data_interval, restriction):
+        return None
+
+dag = DAG("scheduled", schedule=Unregistered())
+""")
+        (root / "healthy.py").write_text(
+            'from airflow.sdk import DAG\ndag = DAG("healthy", schedule=None)\n'
+        )
+        refresh()
+        assert db.execute(
+            "SELECT dag_id,is_stale,has_import_errors FROM dag ORDER BY dag_id"
+        ).fetchall() == [("healthy", 0, 0), ("scheduled", 1, 1)]
+        assert history() == before
+        assert db.execute(
+            "SELECT dag_id FROM serialized_dag ORDER BY dag_id"
+        ).fetchall() == [("healthy",), ("scheduled",)]
+        [(filename, trace)] = db.execute("SELECT filename,stacktrace FROM import_error")
+        assert filename == "schedule.py" and "Unregistered" in trace
+        source.write_text(valid)
+        refresh()
+        assert not db.execute("SELECT 1 FROM import_error").fetchall()
+        assert history()[0][-1] != before[0][-1]
+        assert db.execute(
+            "SELECT is_stale,has_import_errors FROM dag WHERE dag_id='scheduled'"
+        ).fetchone() == (0, 0)

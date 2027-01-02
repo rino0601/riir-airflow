@@ -1621,7 +1621,9 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
             .replace(
                 "from airflow.sdk import DAG, task",
                 """from airflow.sdk import DAG, BaseOperator, task
-up = BaseOperator(task_id="inputs.up", retries=2, inlets=[{"table":"orders"}], outlets=[{"table":"summary"}])
+import pendulum
+up = BaseOperator(task_id="inputs.up", retries=2, resources={"cpus": 2},
+                  start_date=pendulum.datetime(2025,1,1), inlets=[{"table":"orders"}], outlets=[{"table":"summary"}])
 """,
             )
             .replace(
@@ -1667,6 +1669,8 @@ up = BaseOperator(task_id="inputs.up", retries=2, inlets=[{"table":"orders"}], o
         upstream = config["upstream"]
         assert upstream.task_id == "inputs.up" and upstream.task_type == "BaseOperator"
         assert upstream.retries == 2 and upstream.retry_delay == timedelta(minutes=5)
+        assert upstream.resources.cpus.qty == 2
+        assert upstream.start_date.timestamp() == 1735689600
         assert upstream.inlets == [{"table": "orders"}]
         assert upstream.outlets == [{"table": "summary"}]
         assert db.execute(

@@ -513,7 +513,14 @@ fn operator<'py>(
                     hook_source(&value)?
                 }
                 "resources" => value.call_method0("to_dict")?,
-                "start_date" | "end_date" => value.call_method0("timestamp")?,
+                "start_date" | "end_date" => {
+                    // A nested task may be detached or belong to a different DAG.
+                    let dag = task.call_method0("get_dag")?;
+                    if !dag.is_none() && value.eq(dag.getattr(&name)?)? {
+                        continue;
+                    }
+                    value.call_method0("timestamp")?
+                }
                 "execution_timeout" | "retry_delay" | "max_retry_delay" => {
                     value.call_method0("total_seconds")?
                 }
@@ -1400,6 +1407,9 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
                     continue;
                 }
                 let decoded = match name {
+                    "resources" => py
+                        .get_type::<crate::compat::operator_resources::Resources>()
+                        .call_method1("from_dict", (value,))?,
                     "retry_delay" | "max_retry_delay" | "execution_timeout" => py
                         .import("datetime")?
                         .call_method1("timedelta", (0, value))?,

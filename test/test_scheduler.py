@@ -428,11 +428,13 @@ with DAG("groups",schedule=None) as groups:
         batch.expand(item=origin.output) >> body.loop(max_iterations=3,until=done)
     batch.override(group_id="rows").expand_kwargs([{"item":"b"},{"item":"a"}])
     Work(task_id="end",item=groups.get_task("outer.body.step").output)
-with DAG("mapped",schedule=None) as dag:
+date = pendulum.datetime(2025,1,1)
+detached = BaseOperator(task_id="detached", start_date=date)
+with DAG("mapped",schedule=None, start_date=date) as dag:
     with TaskGroup("inputs"):
-        up = BaseOperator(task_id="up", retries=2, inlets=[{"table":"orders"}],
+        up = BaseOperator(task_id="up", retries=2, resources={"cpus": 2}, inlets=[{"table":"orders"}],
                           outlets=[{"table":"summary"}])
-    BaseOperator(task_id="work", executor_config={"upstream": up})
+    BaseOperator(task_id="work", executor_config={"upstream": up, "detached": detached})
     source = Work(task_id="source", item=[1, 2], executor="LocalExecutor", executor_config={"args":["a","b"]})
     mapped = Work.partial(task_id="consume", retries=2).expand(item=source.output)
     mapped >> Work.partial(task_id="end").expand_kwargs([{"item":3},{"item":4}])
@@ -576,7 +578,10 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
 
     tasks = refresh()
     original = constraints()
-    nested = tasks["work"]["executor_config"]["__var"]["upstream"]
+    config = tasks["work"]["executor_config"]["__var"]
+    assert config["detached"]["__var"]["start_date"] == 1735689600
+    nested = config["upstream"]
+    assert "start_date" not in nested["__var"]
     assert nested == {"__type": "operator", "__var": tasks["inputs.up"]}
     assert tasks["source"]["executor"] == "LocalExecutor"
     with closing(sqlite3.connect(database)) as db:

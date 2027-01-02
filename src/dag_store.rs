@@ -788,7 +788,7 @@ fn grouped_tasks<'a>(
         .then_some(tasks)
 }
 
-// Airflow v3 omits constructor defaults and dates inherited from the DAG.
+// Airflow v3 omits constructor defaults.
 // Only strip equal values. Overrides must survive serialization and hashing.
 pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
     use serde_json::{Value, json};
@@ -813,8 +813,7 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
         "downstream_task_ids":[],"allow_nested_operators":true,"multiple_outputs":false,
         "_is_sensor":false,"start_from_trigger":false,"is_setup":false,"is_teardown":false,"on_failure_fail_dagrun":false,
         "has_on_execute_callback":false,"has_on_failure_callback":false,"has_on_skipped_callback":false,
-        "has_on_success_callback":false,"has_on_retry_callback":false,
-        "start_date":dag["start_date"],"end_date":dag["end_date"]
+        "has_on_success_callback":false,"has_on_retry_callback":false
     });
     for task in dag["tasks"]
         .as_array_mut()

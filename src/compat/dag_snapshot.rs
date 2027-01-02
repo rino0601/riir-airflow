@@ -1184,17 +1184,22 @@ fn timetable<'py>(
     Ok(Some(value))
 }
 
-pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Option<Vec<Snapshot>>> {
+pub(super) fn prepare(
+    scan: &Bound<'_, PyDict>,
+    conf: &Obj<'_>,
+    refresh: &mut crate::local_dags::BundleRefresh,
+) -> PyResult<Vec<Snapshot>> {
     let py = scan.py();
     let json = py.import("json")?;
 
     let mut snapshots = Vec::new();
     let dags = scan.as_any().get_item("dags")?;
     let sources = scan.as_any().get_item("sources")?;
-    // Keep the complete scan on one persistence path for unsupported SDK types.
-    for (key, dag) in dags.cast::<PyDict>()?.iter() {
+    let convert = |key: Obj<'_>, dag: Obj<'_>| -> PyResult<Snapshot> {
         if !sources.contains(&key)? {
-            return Ok(None);
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Missing DAG source",
+            ));
         }
         let mut warnings = Vec::new();
         if let Some(message) = scan
@@ -1223,7 +1228,9 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
         let mut products = Vec::new();
         let Some(root) = task_group(&dag.getattr("task_group")?, &dag.getattr("task_dict")?)?
         else {
-            return Ok(None);
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Cannot serialize task group",
+            ));
         };
         for task in dag.getattr("tasks")?.try_iter()? {
             let task = task?;
@@ -1291,7 +1298,9 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             &mut dependencies,
         )?
         else {
-            return Ok(None);
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "Cannot serialize timetable",
+            ));
         };
         let mut tt = dag.getattr("timetable")?;
         let mut wire = timetable.clone().into_any();
@@ -1398,7 +1407,7 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
                 .call_method1("get", ("operators", "default_owner"))?
                 .extract()?;
         }
-        snapshots.push(Snapshot {
+        Ok(Snapshot {
             parse_duration: scan
                 .as_any()
                 .get_item("durations")?
@@ -1415,9 +1424,24 @@ pub(super) fn prepare(scan: &Bound<'_, PyDict>, conf: &Obj<'_>) -> PyResult<Opti
             source_hash: digest(py, &source)?,
             source,
             data: encoded,
-        });
+        })
+    };
+    for (key, dag) in dags.cast::<PyDict>()?.iter() {
+        match convert(key.clone(), dag.clone()) {
+            Ok(snapshot) => snapshots.push(snapshot),
+            Err(err) if err.is_instance_of::<pyo3::exceptions::PyException>(py) => {
+                let path = dag.getattr("relative_fileloc")?.extract::<String>()?;
+                let file = (refresh.name.clone(), path);
+                refresh.files.parsed.insert(file.clone());
+                refresh
+                    .files
+                    .errors
+                    .insert(file, format!("Cannot serialize DAG {key}: {err}"));
+            }
+            Err(err) => return Err(err),
+        }
     }
-    Ok(Some(snapshots))
+    Ok(snapshots)
 }
 
 pub(super) fn dag_hash(

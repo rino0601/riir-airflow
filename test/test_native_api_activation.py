@@ -1626,6 +1626,10 @@ from datetime import timedelta
 from airflow.sdk import Asset, AssetWatcher
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
+from airflow.sdk import DeadlineAlert, DeadlineReference, SyncCallback
+alert = DeadlineAlert(DeadlineReference.DAGRUN_LOGICAL_DATE, timedelta(hours=1),
+                      SyncCallback("builtins.print", kwargs={"delay": timedelta(seconds=2)}), name="test")
+
 class Ready(BaseEventTrigger):
     def serialize(self):
         return "reports.Ready", {"policy": {"delay": timedelta(seconds=7), "keys": ("a", "b")}}
@@ -1664,7 +1668,7 @@ up = BaseOperator(task_id="inputs.up", retries=2, resources={"cpus": 2},
         (folder / probe.name).write_text(
             pipeline.replace(
                 "run.override(",
-                "run.override(executor='LocalExecutor', executor_config={'tags': {'a', 'b'}, 'cpu': 2}, ",
+                "run.override(executor='LocalExecutor', executor_config={'alert': alert, 'tags': {'a', 'b'}, 'cpu': 2}, ",
             )
         )
         parse()
@@ -1672,7 +1676,27 @@ up = BaseOperator(task_id="inputs.up", retries=2, resources={"cpus": 2},
             "SELECT executor,executor_config FROM task_instance WHERE task_id='outer.inner.run'"
         ).fetchall()
         assert executor == "LocalExecutor"
-        assert pickle.loads(config) == {"tags": {"a", "b"}, "cpu": 2}
+        bundled = folder / probe.name
+        content = bundled.read_bytes()
+        bundled.unlink()
+        restored = pickle.loads(config)
+        alert = restored.pop("alert")
+        assert alert.name == "test" and alert.interval == timedelta(hours=1)
+        assert alert.reference.serialize_reference() == {
+            "reference_type": "DagRunLogicalDateDeadline"
+        }
+        assert (
+            alert.callback.path == "builtins.print" and alert.callback.executor is None
+        )
+        assert alert.callback.kwargs == {
+            "delay": {
+                "__classname__": "datetime.timedelta",
+                "__version__": 2,
+                "__data__": 2,
+            }
+        }
+        bundled.write_bytes(content)
+        assert restored == {"tags": {"a", "b"}, "cpu": 2}
         [(consumer,)] = db.execute(
             "SELECT executor_config FROM task_instance WHERE task_id='consume'"
         ).fetchall()

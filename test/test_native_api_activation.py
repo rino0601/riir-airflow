@@ -3076,7 +3076,20 @@ keep = grouped("keep")
                 "SELECT filename,id,stacktrace,bundle_name FROM import_error ORDER BY filename"
             ).fetchall()
 
+        def parsed():
+            return {
+                dag: (stamp, duration)
+                for dag, stamp, duration in db.execute(
+                    "SELECT dag_id,last_parsed_time,last_parse_duration FROM dag"
+                )
+            }
+
         refresh(0)
+        initial = parsed()
+        assert all(stamp and duration > 0 for stamp, duration in initial.values())
+        assert initial["keep"][1] == initial["removed"][1]
+        db.execute("UPDATE dag SET last_parse_duration=NULL WHERE dag_id='keep'")
+        db.commit()
         assert warnings() == [("keep",), ("removed",)]
         original = errors()
         assert [(row[3], row[0]) for row in original] == [
@@ -3101,6 +3114,10 @@ keep = grouped("keep")
         source.write_text(keep)
         for threshold in (86400, 0):
             refresh(threshold, selected=True)
+            latest = parsed()
+            assert latest["keep"][1] > 0
+            for dag in ("a", "b", "removed"):
+                assert latest[dag] == initial[dag]
             current = errors()
             assert [row[:2] for row in current] == [row[:2] for row in original]
             assert "updated failure" in current[0][2]
@@ -3123,6 +3140,7 @@ keep = grouped("keep")
         )
         source.write_text('from airflow.sdk import DAG\nraise ValueError("broken")\n')
         refresh(86400, selected=True)
+        assert parsed()["keep"] == latest["keep"]
         assert warnings() == []
         remaining = errors()
         assert [row[0] for row in remaining] == ["dynamic.py", "sibling.py"]
@@ -3130,6 +3148,8 @@ keep = grouped("keep")
         sibling.unlink()
         source.write_text(keep)
         refresh(86400, selected=True)
+        recovered = parsed()["keep"]
+        assert recovered[0] > latest["keep"][0] and recovered[1] > 0
         assert errors() == []
         assert warnings() == [("keep",)]
 

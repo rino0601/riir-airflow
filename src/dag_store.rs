@@ -3,6 +3,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use uuid::Uuid;
 
 pub(crate) struct Snapshot {
+    pub parse_duration: f64,
     pub custom: Option<crate::dag_schedule::Schedule>,
     pub id: String,
     pub bundle: String,
@@ -371,11 +372,11 @@ impl Snapshot {
                 },
             )
             .optional()?;
-        tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,fileloc,relative_fileloc,bundle_name,bundle_version,owners,dag_display_name,
+        tx.execute("INSERT INTO dag(dag_id,is_paused,is_stale,last_parsed_time,last_parse_duration,fileloc,relative_fileloc,bundle_name,bundle_version,owners,dag_display_name,
         description,timetable_type,timetable_summary,timetable_description,timetable_partitioned,timetable_periodic,
         timetable_asset_gated,partition_mapper_info,max_active_tasks,max_active_runs,max_consecutive_failed_dag_runs,
         has_task_concurrency_limits,has_import_errors,fail_fast,allowed_run_types,deadline,next_dagrun,next_dagrun_create_after,next_dagrun_data_interval_start,next_dagrun_data_interval_end,next_dagrun_partition_key,next_dagrun_partition_date)
-        VALUES(?1,?2,0,?3,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?12,?5,?4->>'$.dag.dag_display_name',
+        VALUES(?1,?2,0,?3,?18,?4->>'$.dag.fileloc',?4->>'$.dag.relative_fileloc',?4->>'$.dag.bundle_name',?12,?5,?4->>'$.dag.dag_display_name',
         ?4->>'$.dag.description',?6,?7,?8,?13,?9,?14,?15,
         ?4->>'$.dag.max_active_tasks',?4->>'$.dag.max_active_runs',?4->>'$.dag.max_consecutive_failed_dag_runs',
         EXISTS(SELECT 1 FROM json_each(?4,'$.dag.tasks') WHERE
@@ -385,7 +386,7 @@ impl Snapshot {
         ON CONFLICT(dag_id) DO UPDATE SET is_stale=0,last_parsed_time=excluded.last_parsed_time,
         fileloc=excluded.fileloc,relative_fileloc=excluded.relative_fileloc,bundle_name=excluded.bundle_name,
         bundle_version=excluded.bundle_version,owners=excluded.owners,description=excluded.description,dag_display_name=excluded.dag_display_name,
-        asset_expression=NULL,deadline=excluded.deadline,last_parse_duration=NULL,timetable_type=excluded.timetable_type,
+        asset_expression=NULL,deadline=excluded.deadline,last_parse_duration=excluded.last_parse_duration,timetable_type=excluded.timetable_type,
         timetable_summary=excluded.timetable_summary,timetable_description=excluded.timetable_description,
         timetable_partitioned=excluded.timetable_partitioned,timetable_periodic=excluded.timetable_periodic,timetable_asset_gated=excluded.timetable_asset_gated,partition_mapper_info=excluded.partition_mapper_info,
         max_active_tasks=excluded.max_active_tasks,max_active_runs=excluded.max_active_runs,
@@ -393,7 +394,7 @@ impl Snapshot {
         has_import_errors=0,fail_fast=excluded.fail_fast,allowed_run_types=excluded.allowed_run_types,next_dagrun=excluded.next_dagrun,
         next_dagrun_create_after=excluded.next_dagrun_create_after,next_dagrun_data_interval_start=excluded.next_dagrun_data_interval_start,next_dagrun_data_interval_end=excluded.next_dagrun_data_interval_end,
         next_dagrun_partition_key=excluded.next_dagrun_partition_key,next_dagrun_partition_date=excluded.next_dagrun_partition_date",
-        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version,schedule.partitioned,schedule.gated,schedule.mappers.to_string(),partition_key,partition_date])?;
+        params![self.id,self.paused,now,self.data,self.owner,schedule.name,schedule.summary,schedule.description,schedule.periodic(),start,end,revision.version,schedule.partitioned,schedule.gated,schedule.mappers.to_string(),partition_key,partition_date,self.parse_duration])?;
         tx.execute(
             "DELETE FROM dag_warning WHERE dag_id=? AND warning_type!='asset conflict'",
             [&self.id],

@@ -1341,6 +1341,26 @@ fn restored_param(inner: Obj<'_>) -> PyResult<Obj<'_>> {
 }
 
 // Unwrap only v3 value nodes. Keys in a user dictionary are never type tags.
+// A stored watcher describes a trigger. Do not import its class or construct a live trigger.
+fn restored_watcher(watcher: Obj<'_>) -> PyResult<Obj<'_>> {
+    let py = watcher.py();
+    let trigger = watcher.get_item("trigger")?;
+    let kwargs = trigger.get_item("kwargs")?;
+    for (key, value) in kwargs.cast::<PyDict>()?.iter() {
+        if value.is_instance_of::<PyDict>()
+            && value.contains("__type")?
+            && value.contains("__var")?
+        {
+            kwargs.set_item(key, restored_value(value)?)?;
+        }
+    }
+    let record = PyDict::new(py);
+    record.set_item("name", watcher.get_item("name")?)?;
+    record.set_item("trigger", trigger)?;
+    py.import("types")?
+        .call_method("SimpleNamespace", (), Some(&record))
+}
+
 fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
     let py = value.py();
     if value.is_instance_of::<PyList>() {
@@ -1508,10 +1528,19 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
             .import("airflow.sdk.definitions.asset")?
             .getattr("Asset")?
             .call_method("ref", (), Some(inner.cast::<PyDict>()?)),
-        "asset" => py
-            .import("airflow.sdk.definitions.asset")?
-            .getattr("Asset")?
-            .call((), Some(inner.cast::<PyDict>()?)),
+        "asset" => {
+            let args = inner.cast::<PyDict>()?.copy()?;
+            if let Some(watchers) = args.get_item("watchers")? {
+                let records = PyList::empty(py);
+                for watcher in watchers.try_iter()? {
+                    records.append(restored_watcher(watcher?)?)?;
+                }
+                args.set_item("watchers", records)?;
+            }
+            py.import("airflow.sdk.definitions.asset")?
+                .getattr("Asset")?
+                .call((), Some(&args))
+        }
         "base_exc_ser" => {
             let exc = restored_value(inner)?;
             let class = match exc.get_item("exc_cls_name")?.extract::<String>()?.as_str() {

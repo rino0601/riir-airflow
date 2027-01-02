@@ -1622,6 +1622,18 @@ def test_local_test_bundle(tmp_path, compat_runtime, migrated_db_factory):
                 "from airflow.sdk import DAG, task",
                 """from airflow.sdk import DAG, BaseOperator, task
 import pendulum
+from datetime import timedelta
+from airflow.sdk import Asset, AssetWatcher
+from airflow.triggers.base import BaseEventTrigger, TriggerEvent
+
+class Ready(BaseEventTrigger):
+    def serialize(self):
+        return "reports.Ready", {"policy": {"delay": timedelta(seconds=7), "keys": ("a", "b")}}
+
+    async def run(self):
+        yield TriggerEvent("ready")
+
+feed = Asset("feed", watchers=[AssetWatcher("signal", Ready(queue="reports"))])
 up = BaseOperator(task_id="inputs.up", retries=2, resources={"cpus": 2},
                   start_date=pendulum.datetime(2025,1,1), inlets=[{"table":"orders"}], outlets=[{"table":"summary"}])
 """,
@@ -1643,7 +1655,7 @@ up = BaseOperator(task_id="inputs.up", retries=2, resources={"cpus": 2},
     from airflow.sdk import Label, TaskGroup
     with TaskGroup("outer"), TaskGroup("inner", doc_md="source"):
         producer = run.override(resources={"cpus": 2}, max_retry_delay=timedelta(seconds=2.5))()
-    consume = consume.override(executor_config={"requested": producer.operator.resources, "upstream": up})
+    consume = consume.override(executor_config={"feed": feed, "requested": producer.operator.resources, "upstream": up})
     producer >> Label("approved") >> consume("{{ dag_run.conf['message'] }}", "{{ ds }}", "{{ ts }}", "{{ macros.ds_add(ds, 1) }}")
 """,
             )
@@ -1666,6 +1678,13 @@ up = BaseOperator(task_id="inputs.up", retries=2, resources={"cpus": 2},
         ).fetchall()
         config = pickle.loads(consumer)
         assert config["requested"]["cpus"]["qty"] == 2
+        [signal] = config["feed"].watchers
+        assert signal.name == "signal"
+        assert signal.trigger == {
+            "classpath": "reports.Ready",
+            "queue": "reports",
+            "kwargs": {"policy": {"delay": timedelta(seconds=7), "keys": ("a", "b")}},
+        }
         upstream = config["upstream"]
         assert upstream.task_id == "inputs.up" and upstream.task_type == "BaseOperator"
         assert upstream.retries == 2 and upstream.retry_delay == timedelta(minutes=5)

@@ -2843,6 +2843,29 @@ expired = DAG("expired", schedule="0 0 1 1 * 0 2024", catchup=False)
                 assert event[6] == "2 events"
                 assert event[7].startswith("2 events between 2030-02-01")
                 assert event[-1] == "2030-02-01 00:00:00.000000"
+                restored = _child(
+                    """
+import json
+import sqlite3
+from airflow.models.serialized_dag import SerializedDagModel
+from airflow.serialization.serialized_objects import DagSerialization
+
+with sqlite3.connect("airflow.db") as db:
+    data, = db.execute("SELECT data FROM serialized_dag WHERE dag_id='events'").fetchone()
+payload = json.loads(data)
+timetable = DagSerialization.from_dict(payload).timetable
+print(json.dumps([SerializedDagModel.hash(payload), timetable.summary, timetable.description,
+                  [date.isoformat() for date in timetable.event_dates], timetable.restrict_to_events]))
+""",
+                    cwd=home,
+                )
+                assert restored == [
+                    event[1],
+                    event[6],
+                    event[7],
+                    ["2030-02-01T00:00:00+00:00", "2030-03-01T00:00:00+00:00"],
+                    False,
+                ]
                 rows.remove(event)
                 midnight = next(
                     row

@@ -1131,12 +1131,17 @@ fn timetable<'py>(
             ("simple", name)
         }
     } else if path.ends_with(".EventsTimetable") {
-        let events = PyList::empty(py);
+        let mut events = Vec::new();
         for event in tt.getattr("event_dates")?.try_iter()? {
-            events.append(event?.call_method0("isoformat")?)?;
+            events.push(event?.call_method0("isoformat")?.extract::<String>()?);
         }
+        let description = tt.getattr("description")?.extract::<Option<String>>()?;
+        let (summary, description) =
+            crate::dag_schedule::event_labels(&events, description.as_deref());
         args.set_item("event_dates", events)?;
-        args.update(fields(&tt, &["restrict_to_events", "description"])?.as_mapping())?;
+        args.set_item("restrict_to_events", tt.getattr("restrict_to_events")?)?;
+        args.set_item("description", description)?;
+        args.set_item("_summary", summary)?;
         ("events", "EventsTimetable")
     } else if path.ends_with(".MultipleCronTriggerTimetable") {
         let items = tt.getattr("timetables")?;

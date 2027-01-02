@@ -153,3 +153,44 @@ def test_listener_manager_identity(tmp_path):
         assert original.hook.on_starting(component="scheduler") == ["scheduler"]
         """,
     )
+
+
+def test_installed_listener(tmp_path, compat_runtime):
+    python, _, env = compat_runtime
+    dist = tmp_path / "listener_probe-1.0.dist-info"
+    dist.mkdir()
+    (dist / "METADATA").write_text("Name: listener-probe\nVersion: 1.0\n")
+    (dist / "entry_points.txt").write_text(
+        "[airflow.plugins]\nprobe = listener_probe:Plugin\n"
+    )
+    (tmp_path / "listener_probe.py").write_text("""
+from airflow.listeners import hookimpl
+from airflow.plugins_manager import AirflowPlugin
+
+class Listener:
+    @hookimpl
+    def on_starting(self, component):
+        return component
+
+class Plugin(AirflowPlugin):
+    name = "listener_probe"
+    listeners = [Listener()]
+""")
+    subprocess.run(
+        [
+            python,
+            "-c",
+            dedent("""
+                from riir_airflow import _bootstrap
+                _bootstrap.activate()
+                from airflow.listeners.listener import get_listener_manager
+                manager = get_listener_manager()
+                assert manager.has_listeners
+                assert manager.hook.on_starting(component="probe") == ["probe"]
+            """),
+        ],
+        cwd=tmp_path,
+        env=dict(env, AIRFLOW_HOME=str(tmp_path)),
+        check=True,
+        timeout=60,
+    )

@@ -59,14 +59,6 @@ impl ListenerManager {
             .import("pluggy")?
             .getattr("PluginManager")?
             .call1(("airflow",))?;
-        let monitoring = py.import("airflow._shared.listeners.listener")?;
-        pm.call_method1(
-            "add_hookcall_monitoring",
-            (
-                monitoring.getattr("_before_hookcall")?,
-                monitoring.getattr("_after_hookcall")?,
-            ),
-        )?;
         Ok(Self { pm: pm.unbind() })
     }
 

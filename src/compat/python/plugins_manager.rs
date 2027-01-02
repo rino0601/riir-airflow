@@ -523,10 +523,14 @@ fn integrate_listener_plugins(
     m: &Bound<'_, PyModule>,
     listener_manager: &Bound<'_, PyAny>,
 ) -> PyResult<()> {
-    m.py().import(SHARED)?.call_method1(
-        "integrate_listener_plugins",
-        (listener_manager, loaded_plugins(m)?),
-    )?;
+    for plugin in loaded_plugins(m)?.iter() {
+        if plugin.getattr("name")?.is_none() {
+            plugin.call_method0("validate")?;
+        }
+        for listener in plugin.getattr("listeners")?.try_iter()? {
+            listener_manager.call_method1("add_listener", (listener?,))?;
+        }
+    }
     Ok(())
 }
 

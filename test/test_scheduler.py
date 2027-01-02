@@ -452,6 +452,7 @@ class Link(BaseOperatorLink):
         return ""
 
 class Deferred(Work):
+    end_from_trigger = True
     operator_extra_links = (Link(),)
     start_trigger_args = StartTriggerArgs("a.b", "complete", {"key": 1}, None, timedelta(seconds=5))
 

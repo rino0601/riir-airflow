@@ -83,6 +83,7 @@ macro_rules! catalog {
         $add!(xcom_backend::module, "airflow.sdk.execution_time.xcom" =>
             &["airflow.sdk.bases.xcom"],
             &[]);
+        $add!(super::python::listeners::module, "airflow.listeners" => &[], &[]);
         $add!(listener::module, "airflow.listeners.listener" => &[], &[]);
         $add!(asset::module, "airflow.sdk.definitions.asset" => &[], &[]);
         $add!(asset::decorators::module, "airflow.sdk.definitions.asset.decorators" =>

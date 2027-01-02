@@ -1627,8 +1627,17 @@ from airflow.sdk import Asset, AssetWatcher
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
 from airflow.sdk import DeadlineAlert, DeadlineReference, SyncCallback
+import attrs
+from decimal import Decimal
+
+@attrs.define
+class Budget:
+    __version__ = 3
+    amount: Decimal
+    cache: int = attrs.field(init=False, default=0)
+
 alert = DeadlineAlert(DeadlineReference.DAGRUN_LOGICAL_DATE, timedelta(hours=1),
-                      SyncCallback("builtins.print", kwargs={"delay": timedelta(seconds=2)}), name="test")
+                      SyncCallback("builtins.print", kwargs={"delay": timedelta(seconds=2), "budget": Budget(Decimal("42"))}), name="test")
 
 class Ready(BaseEventTrigger):
     def serialize(self):
@@ -1688,6 +1697,16 @@ up = BaseOperator(task_id="inputs.up", retries=2, resources={"cpus": 2},
         assert (
             alert.callback.path == "builtins.print" and alert.callback.executor is None
         )
+        budget = alert.callback.kwargs.pop("budget")
+        assert budget["__classname__"].endswith(".Budget")
+        assert budget["__version__"] == 3
+        assert budget["__data__"] == {
+            "amount": {
+                "__classname__": "decimal.Decimal",
+                "__version__": 1,
+                "__data__": 42,
+            }
+        }
         assert alert.callback.kwargs == {
             "delay": {
                 "__classname__": "datetime.timedelta",

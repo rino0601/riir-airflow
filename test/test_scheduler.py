@@ -456,11 +456,31 @@ class Deferred(Work):
     operator_extra_links = (Link(),)
     start_trigger_args = StartTriggerArgs("a.b", "complete", {"key": 1}, None, timedelta(seconds=5))
 
+import attrs
+from decimal import Decimal
+from typing import NamedTuple
+
+class Window(NamedTuple):
+    start: int
+    end: int
+
+@attrs.define
+class Rate:
+    amount: Decimal
+
+@attrs.define
+class Options:
+    __version__ = 7
+    rate: Rate
+    window: Window
+    cache: int = attrs.field(init=False, default=9)
+
+options = Options(Rate(Decimal("2.5")), Window(1, 4))
 alert = DeadlineAlert(DeadlineReference.DAGRUN_LOGICAL_DATE, timedelta(hours=1),
-                      SyncCallback("builtins.print", kwargs={"delay": timedelta(seconds=2)}), name="test")
+                      SyncCallback("builtins.print", kwargs={"delay": timedelta(seconds=2), "options": options}), name="test")
 with DAG("limits", schedule=None, allowed_run_types=["manual"], access_control={"x": {"can_read"}},
          dagrun_timeout=timedelta(minutes=2), deadline=alert) as limits:
-    Deferred(task_id="work", executor_config={"s": {2,1}, "param": Param(4),
+    Deferred(task_id="work", executor_config={"options": options, "alert": alert, "s": {2,1}, "param": Param(4),
         "delta": relativedelta(days=3, weekday=MO(2)), "key": KeyError("missing"),
         "zone": pendulum.timezone("Asia/Seoul")}, max_active_tis_per_dag=3)
     Deferred.partial(task_id="limited", max_active_tis_per_dagrun=2,
@@ -550,14 +570,37 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
             "__version__": 2,
             "__data__": 3600,
         }
-        assert json.loads(callback)["__data__"] == {
+        fields = json.loads(callback)["__data__"]
+        options = fields["kwargs"]["options"]
+        module, name = options["__classname__"].rsplit(".", 1)
+        assert name == "Options" and options["__version__"] == 7
+        assert options["__data__"] == {
+            "rate": {
+                "__classname__": f"{module}.Rate",
+                "__version__": 0,
+                "__data__": {
+                    "amount": {
+                        "__classname__": "decimal.Decimal",
+                        "__version__": 1,
+                        "__data__": 2.5,
+                    }
+                },
+            },
+            "window": {
+                "__classname__": "builtins.tuple",
+                "__version__": 1,
+                "__data__": [1, 4],
+            },
+        }
+        assert fields == {
             "path": "builtins.print",
             "kwargs": {
+                "options": options,
                 "delay": {
                     "__classname__": "datetime.timedelta",
                     "__version__": 2,
                     "__data__": 2,
-                }
+                },
             },
             "executor": None,
         }
@@ -568,6 +611,8 @@ with DAG("per_run", schedule=None, access_control={}) as per_run:
             "__var": [1, 2],
         }
         config = ops["work"]["executor_config"]["__var"]
+        assert config["options"].startswith("Options(")
+        assert config["alert"]["__var"]["callback"] == json.loads(callback)
         assert config["param"]["__var"]["default"] == 4
         assert config["delta"] == {
             "__type": "relativedelta",

@@ -1702,9 +1702,20 @@ fn restored_value(value: Obj<'_>) -> PyResult<Obj<'_>> {
             let api = client
                 .getattr("ApiClient")?
                 .call1((client.getattr("Configuration")?.call0()?,))?;
-            let response = py.import("types")?.getattr("SimpleNamespace")?.call0()?;
-            response.setattr("data", py.import("json")?.call_method1("dumps", (inner,))?)?;
-            api.call_method1("deserialize", (response, "V1Pod"))
+            let deserialize = api.getattr("deserialize")?;
+            let data = py.import("json")?.call_method1("dumps", (inner,))?;
+            // Newer Kubernetes clients accept JSON text and its media type directly.
+            let parameters = py
+                .import("inspect")?
+                .call_method1("signature", (&deserialize,))?
+                .getattr("parameters")?;
+            if parameters.contains("content_type")? {
+                deserialize.call1((data, "V1Pod", "application/json"))
+            } else {
+                let response = py.import("types")?.getattr("SimpleNamespace")?.call0()?;
+                response.setattr("data", data)?;
+                deserialize.call1((response, "V1Pod"))
+            }
         }
         "airflow_exc_ser" => {
             let exc = restored_value(inner)?;

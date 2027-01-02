@@ -791,7 +791,7 @@ fn grouped_tasks<'a>(
 
 // Airflow v3 omits constructor defaults.
 // Only strip equal values. Overrides must survive serialization and hashing.
-pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
+pub(crate) fn compact(encoded: &str) -> Result<(String, String), crate::dag_test::Error> {
     use serde_json::{Value, json};
     let mut payload: Value = serde_json::from_str(encoded)
         .map_err(|_| crate::dag_test::Error::Invalid("Invalid serialized DAG"))?;
@@ -816,13 +816,19 @@ pub(crate) fn compact(encoded: &str) -> Result<String, crate::dag_test::Error> {
         "has_on_execute_callback":false,"has_on_failure_callback":false,"has_on_skipped_callback":false,
         "has_on_success_callback":false,"has_on_retry_callback":false
     });
+    // Airflow indexes only owners present on the compact v3 operators.
+    let mut owners = std::collections::BTreeSet::new();
     for task in dag["tasks"]
         .as_array_mut()
         .ok_or(crate::dag_test::Error::Invalid("Invalid DAG tasks"))?
     {
         compact_operator(&mut task["__var"], &defaults);
+        if let Some(owner) = task["__var"]["owner"].as_str().filter(|s| !s.is_empty()) {
+            owners.insert(owner);
+        }
     }
-    Ok(payload.to_string())
+    let owner = owners.into_iter().collect::<Vec<_>>().join(", ");
+    Ok((payload.to_string(), owner))
 }
 
 fn compact_value(value: &mut serde_json::Value, defaults: &serde_json::Value) {

@@ -397,6 +397,9 @@ pub(crate) fn sync_bundles(
         {
             bundles.retain(|bundle| Some(&bundle.name) == owner.as_ref());
         }
+    } else {
+        // A fresh processor puts each newly discovered bundle's files at the queue front.
+        bundles.reverse();
     }
     tx.commit()?;
     Ok(bundles)

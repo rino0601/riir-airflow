@@ -553,3 +553,73 @@ if __name__ == "__main__":
             None if fail_cleanup else 43,
         )
         assert all(row[4] and row[4] != parent.pid for row in (prepare, cleanup))
+
+
+@pytest.mark.parametrize("stock", [True, False], ids=["airflow", "compat"])
+def test_duplicate_dag_across_bundles(
+    tmp_path, migrated_db_factory, compat_runtime, stock
+):
+    python, _, env = compat_runtime
+    database = migrated_db_factory.prepare(tmp_path, env)
+    bundles = []
+    for name in ("west", "east"):
+        root = tmp_path / name
+        root.mkdir()
+        bundles.append(
+            dict(
+                name=name,
+                classpath="airflow.dag_processing.bundles.local.LocalDagBundle",
+                kwargs={"path": str(root)},
+            )
+        )
+    env = dict(
+        env,
+        AIRFLOW_HOME=str(tmp_path),
+        AIRFLOW__CORE__LOAD_EXAMPLES="False",
+        AIRFLOW__DAG_PROCESSOR__PARSING_PROCESSES="1",
+        AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST=json.dumps(bundles),
+        AIRFLOW__CORE__MIN_SERIALIZED_DAG_UPDATE_INTERVAL="0",
+    )
+    command = (
+        [sys.executable, "-m", "airflow", "dag-processor", "--num-runs", "1"]
+        if stock
+        else [python, "-m", "riir_airflow", "dag-processor"]
+    )
+    with closing(sqlite3.connect(database)) as db:
+        for step, owner in enumerate(("west", "east", "east")):
+            for name in ("west", "east"):
+                source = f'from airflow.sdk import DAG\nunique = DAG("{name}", schedule=None)\n'
+                if step == 0 or name == "east":
+                    source += (
+                        f'shared = DAG("shared", schedule=None, description="{name}")\n'
+                    )
+                (tmp_path / name / "probe.py").write_text(source)
+            subprocess.run(command, env=env, cwd=tmp_path, check=True, timeout=90)
+            assert (
+                db.execute("""SELECT d.dag_id,d.bundle_name,v.bundle_name,v.version_number,
+                    d.fileloc,d.relative_fileloc,d.description
+                FROM dag d JOIN dag_version v USING(dag_id)
+                JOIN serialized_dag s ON s.dag_version_id=v.id
+                JOIN dag_code c ON c.dag_version_id=v.id
+                WHERE c.fileloc=d.fileloc AND NOT d.is_stale AND NOT d.has_import_errors ORDER BY d.dag_id""").fetchall()
+                == [
+                    (
+                        dag,
+                        bundle,
+                        bundle,
+                        1,
+                        str(tmp_path / bundle / "probe.py"),
+                        "probe.py",
+                        description,
+                    )
+                    for dag, bundle, description in [
+                        ("east", "east", None),
+                        ("shared", owner, owner),
+                        ("west", "west", None),
+                    ]
+                ]
+            )
+            assert db.execute("SELECT 1 FROM import_error").fetchall() == []
+            assert db.execute(
+                "SELECT dag_id,warning_type FROM dag_warning"
+            ).fetchall() == ([("shared", "duplicate dag id")] if step < 2 else [])

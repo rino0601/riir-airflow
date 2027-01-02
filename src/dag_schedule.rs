@@ -9,6 +9,23 @@ type Result<T> = std::result::Result<T, Error>;
 const INVALID: Error = Error::Invalid("invalid DAG timetable");
 const FORMAT: &str = "%Y-%m-%d %H:%M:%S%.6f";
 
+pub(crate) fn event_labels(
+    dates: &[impl AsRef<str>],
+    description: Option<&str>,
+) -> (String, String) {
+    if let Some(text) = description {
+        return (text.to_owned(), text.to_owned());
+    }
+    let summary = format!("{} events", dates.len());
+    let description = match (dates.first(), dates.last()) {
+        (Some(first), Some(last)) => {
+            format!("{summary} between {} and {}", first.as_ref(), last.as_ref())
+        }
+        _ => "No events".into(),
+    };
+    (summary, description)
+}
+
 fn parse(value: &str) -> Result<Date> {
     chrono::NaiveDateTime::parse_from_str(value, FORMAT)
         .map(|d| d.and_utc())
@@ -301,26 +318,23 @@ impl Schedule {
                 "Triggered by assets".into(),
             ),
             "EventsTimetable" => {
-                let dates = args["event_dates"].as_array().ok_or(INVALID)?;
-                let summary = args["description"]
-                    .as_str()
-                    .map_or_else(|| format!("{} events", dates.len()), str::to_owned);
-                let description = if let Some(text) = args["description"].as_str() {
-                    text.to_owned()
-                } else if dates.is_empty() {
-                    "No events".into()
-                } else {
-                    format!(
-                        "{} events between {} and {}",
-                        dates.len(),
-                        dates[0].as_str().ok_or(INVALID)?,
-                        dates[dates.len() - 1].as_str().ok_or(INVALID)?
-                    )
-                };
-                let mut events = dates
+                let dates = args["event_dates"]
+                    .as_array()
+                    .ok_or(INVALID)?
                     .iter()
+                    .map(|date| date.as_str().ok_or(INVALID))
+                    .collect::<Result<Vec<_>>>()?;
+                let (summary, description) =
+                    match (args["_summary"].as_str(), args["description"].as_str()) {
+                        (Some(summary), Some(description)) => {
+                            (summary.to_owned(), description.to_owned())
+                        }
+                        _ => event_labels(&dates, args["description"].as_str()),
+                    };
+                let mut events = dates
+                    .into_iter()
                     .map(|v| {
-                        DateTime::parse_from_rfc3339(v.as_str().ok_or(INVALID)?)
+                        DateTime::parse_from_rfc3339(v)
                             .map(|date| date.to_utc())
                             .map_err(|_| INVALID)
                     })
